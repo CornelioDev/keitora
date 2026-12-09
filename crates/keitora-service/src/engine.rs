@@ -229,8 +229,9 @@ struct Session {
     /// session, strict ones included, enforces nothing (ADR-0018).
     blocklist: Option<Arc<Blocklist>>,
     /// Who started the session, as the pipe identified them: the monitor
-    /// ends only their processes, in their session (ADR-0018). Not
-    /// persisted yet: T-2.7 must store it with the snapshot.
+    /// ends only processes of their SID (ADR-0018); the session id is kept
+    /// for information, and the installed service doesn't enforce by it.
+    /// Not persisted yet: T-2.7 must store the SID with the snapshot.
     owner: ClientIdentity,
     /// Its durations and cycles.
     preset: PomodoroPreset,

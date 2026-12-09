@@ -29,19 +29,21 @@
 //!
 //! # Which processes it ends (`keitora_core::app`, "What the service must do")
 //!
-//! Only the processes of the user who started the session, in the Windows
-//! session they started it from: the pipe server reads both from the
-//! client's token when the session starts (ADR-0018). [`Owner`] narrows
-//! that further: [`Owner::InteractiveUser`], what the installed service
-//! uses, takes the starter as they are; [`Owner::User`] ends nothing
-//! unless the starter is that user in that session. For each process id
-//! (`K32EnumProcesses`), it:
+//! Only the processes of the user who started the session: the pipe server
+//! reads the starter's SID from the client's token when the session starts
+//! (ADR-0018). [`Owner`] says where: [`Owner::InteractiveUser`], what the
+//! installed service uses, ends the starter's processes in every Windows
+//! session, so signing out and in again, which gives a new session id, or
+//! a second session of the same user (Remote Desktop, fast user switching)
+//! never escapes a session; [`Owner::User`] ends that user's processes in
+//! its own session only, and nothing unless the starter has that SID. For
+//! each process id (`K32EnumProcesses`), it:
 //!
 //! 1. opens the process with `PROCESS_QUERY_LIMITED_INFORMATION` and
 //!    `SYNCHRONIZE` only, and keeps that handle until it is done with the
 //!    process, so that its id can't be reused meanwhile;
-//! 2. reads its token: the process must run in the starter's session and
-//!    as the starter's SID, never as `SYSTEM`, `LOCAL SERVICE` or `NETWORK
+//! 2. reads its token: the process must run as the starter's SID (and,
+//!    for an [`Owner::User`], in its session), never as `SYSTEM`, `LOCAL SERVICE` or `NETWORK
 //!    SERVICE` (#10). Elevated processes of that user are ended too: a
 //!    session can't be escaped by running a program as administrator;
 //! 3. reads its image path from the kernel (`QueryFullProcessImageNameW`
@@ -100,6 +102,8 @@ use crate::engine::ServiceEngine;
 mod recorder;
 mod rules;
 mod scan;
+#[cfg(test)]
+mod testing;
 
 use self::recorder::Recorder;
 use self::scan::Scanner;
@@ -116,20 +120,24 @@ pub const STALL_CHECKS: u32 = 10;
 /// Whose processes the monitor may end (#10).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Owner {
-    /// The user who started the running session, in the Windows session
-    /// they started it from, as the pipe server read them from the client's
-    /// token (ADR-0018): what the installed service uses. Whoever is at the
-    /// console, or signed in elsewhere, matters only if they started the
-    /// session. With no session, nothing is ended.
+    /// The user who started the running session, by the SID the pipe
+    /// server read from the client's token (ADR-0018), in **every** Windows
+    /// session: what the installed service uses. Despite the name, it is
+    /// not whoever sits at the console: another user never matches, signed
+    /// in or not, while the starter's processes are ended in the session
+    /// they started from, in a session they sign in to later (signing out
+    /// and in gives a new session id) and in any other session of theirs
+    /// (Remote Desktop, fast user switching). The starter's session id
+    /// plays no part. With no session, nothing is ended.
     ///
-    /// T-2.7: a session restored after a restart must restore its starter
-    /// too, or it ends nothing.
+    /// T-2.7: a session restored after a restart must restore its starter's
+    /// SID too, or it ends nothing; the session id isn't needed.
     InteractiveUser,
     /// Only processes whose token user is `sid` (text form, as
     /// [`keitora_sys::security::current_process_sid`] returns it) and that
     /// run in Terminal Services session `session_id`, and only while the
-    /// running session was started by that user in that session: what
-    /// `--console` uses, with its own user.
+    /// running session was started by that user (the starter's SID is
+    /// `sid`): what `--console` uses, with its own user and session.
     User {
         /// The SID, such as `S-1-5-21-…-1001`.
         sid: String,
@@ -325,7 +333,70 @@ fn scan_until_stopped(mut scanner: Scanner, stop: &Receiver<()>, scans: &AtomicU
 
 #[cfg(test)]
 mod tests {
+    use keitora_core::engine::{LockKind, PomodoroPreset};
+    use keitora_ipc::{Request, Response};
+
+    use super::testing::{self, DUMMY_ENV, Dummy};
     use super::*;
+    use crate::pipe::{ClientIdentity, RequestHandler as _};
+
+    /// What a dummy runs: it sleeps, but only as a dummy, so that running
+    /// the ignored tests doesn't wait for it.
+    #[test]
+    #[ignore = "run by the monitor's tests as a dummy program to block"]
+    fn dummy_process_waits() {
+        if std::env::var_os(DUMMY_ENV).is_some() {
+            thread::sleep(Duration::from_secs(30));
+        }
+    }
+
+    fn start_request() -> Request {
+        Request::StartSession {
+            blocklist_id: "work".to_owned(),
+            preset: PomodoroPreset::default(),
+            lock: LockKind::None,
+        }
+    }
+
+    #[test]
+    fn the_interactive_owner_ends_the_starters_programs_and_no_one_elses() {
+        let dir = testing::sandbox("interactive-owner");
+        let exe = format!("zq-t26-unit-{}.exe", std::process::id());
+        let engine = testing::engine(&dir, &[testing::blocking(&exe)]);
+        let monitor =
+            ProcessMonitor::start(Arc::clone(&engine), Owner::InteractiveUser).expect("starts");
+        let own = ClientIdentity::of_current_process().expect("the identity");
+        let mut dummy = Dummy::launch(&dir, &exe, "monitor::tests::dummy_process_waits");
+
+        // Started by another user, in this very session: nothing of this
+        // user is ended.
+        let foreign = ClientIdentity {
+            sid: "S-1-5-21-1-2-3-1001".to_owned(),
+            ..own
+        };
+        assert_eq!(
+            engine.handle_from(Some(&foreign), start_request()),
+            Response::Ok
+        );
+        assert!(
+            !dummy.exits_within(Duration::from_millis(1500)),
+            "another user's session ends nothing of this user's"
+        );
+        assert_eq!(
+            engine.handle(Request::StopSession { text: None }),
+            Response::Ok
+        );
+
+        // Started in the process itself: this user's program is ended.
+        assert_eq!(engine.handle(start_request()), Response::Ok);
+        assert!(
+            dummy.exits_within(Duration::from_secs(3)),
+            "the starter's blocked program is ended"
+        );
+        monitor.shutdown();
+        drop(dummy);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn the_current_process_owner_is_its_own_user_and_session() {

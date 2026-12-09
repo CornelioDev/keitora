@@ -51,6 +51,48 @@ const SERVICE_ACCOUNT_SIDS: [&str; 3] = ["S-1-5-18", "S-1-5-19", "S-1-5-20"];
 /// device are opened to expand their short names.
 const LOCAL_VOLUME_PREFIX: &str = r"\device\harddiskvolume";
 
+/// Whose processes a scan may end.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Candidates {
+    /// The token user's SID, in text form: the session's starter's.
+    sid: String,
+    /// The Terminal Services session the process must run in, or `None`
+    /// for any session.
+    session_id: Option<u32>,
+}
+
+impl Candidates {
+    /// Whose processes the monitor for `owner` may end in a session
+    /// started by `starter`; `None` if no one's.
+    ///
+    /// - [`Owner::InteractiveUser`]: the starter's SID, in every Windows
+    ///   session, so that signing out and in again, which gives a new
+    ///   session id, or a second session of the same user, never escapes a
+    ///   session. Another user never has that SID.
+    /// - [`Owner::User`]: its SID in its session, and only if the starter
+    ///   has that SID.
+    fn of(owner: &Owner, starter: &ClientIdentity) -> Option<Self> {
+        match owner {
+            Owner::InteractiveUser => Some(Self {
+                sid: starter.sid.clone(),
+                session_id: None,
+            }),
+            Owner::User { sid, session_id } => (*sid == starter.sid).then(|| Self {
+                sid: sid.clone(),
+                session_id: Some(*session_id),
+            }),
+        }
+    }
+
+    /// Whether a process whose token user is `sid`, in session
+    /// `session_id`, is one of them. A service account's never is.
+    fn include(&self, sid: &str, session_id: u32) -> bool {
+        sid == self.sid
+            && !SERVICE_ACCOUNT_SIDS.contains(&sid)
+            && self.session_id.is_none_or(|wanted| wanted == session_id)
+    }
+}
+
 /// Whether a scan goes on after one process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Next {
@@ -141,7 +183,7 @@ impl Scanner {
             self.long_forms.get_mut().clear();
             return;
         };
-        let Some(owner) = self.resolve_owner(blocking.owner()) else {
+        let Some(candidates) = self.resolve_owner(blocking.owner()) else {
             return;
         };
         if !self.update_rules(blocking.blocklist()) {
@@ -174,7 +216,7 @@ impl Scanner {
             // One process that makes a call panic is skipped; the others
             // are still looked at.
             let looked = catch_unwind(AssertUnwindSafe(|| {
-                self.enforce_on(id, rules, owner, &enforcement)
+                self.enforce_on(id, rules, &candidates, &enforcement)
             }));
             match looked {
                 Ok(Next::Continue) => {}
@@ -245,27 +287,19 @@ impl Scanner {
         self.protected.clone()
     }
 
-    /// Whose processes this scan may end: the session's `starter`, if the
-    /// monitor's owner allows them; `None` if no one's.
-    fn resolve_owner<'a>(&self, starter: &'a ClientIdentity) -> Option<&'a ClientIdentity> {
-        let allowed = match &self.owner {
-            Owner::InteractiveUser => true,
-            Owner::User { sid, session_id } => {
-                *sid == starter.sid && *session_id == starter.session_id
-            }
-        };
-        if allowed {
+    /// Whose processes this scan may end, in a session `starter` started
+    /// ([`Candidates::of`]); `None` if no one's.
+    fn resolve_owner(&self, starter: &ClientIdentity) -> Option<Candidates> {
+        let candidates = Candidates::of(&self.owner, starter);
+        if candidates.is_some() {
             self.logged.owner.set(false);
-            Some(starter)
-        } else {
-            if !self.logged.owner.replace(true) {
-                tracing::info!(
-                    "the session was started by another user or session than the monitor's \
-                     owner, so nothing is ended"
-                );
-            }
-            None
+        } else if !self.logged.owner.replace(true) {
+            tracing::info!(
+                "the session was started by another user than the monitor's owner, so nothing \
+                 is ended"
+            );
         }
+        candidates
     }
 
     /// Looks at the process `id`, and ends it if it is `owner`'s and the
@@ -275,7 +309,7 @@ impl Scanner {
         &self,
         id: u32,
         rules: &Rules,
-        owner: &ClientIdentity,
+        candidates: &Candidates,
         enforcement: &Arc<Enforcement>,
     ) -> Next {
         // Held until the process is ended: while it is open, Windows can't
@@ -284,7 +318,7 @@ impl Scanner {
         let Ok(process) = ProcessHandle::open(id, ProcessAccess::Inspect) else {
             return Next::Continue;
         };
-        if !is_owners(&process, owner) {
+        if !is_candidate(&process, candidates) {
             return Next::Continue;
         }
         // From the kernel, never from the process's memory; without it the
@@ -382,18 +416,16 @@ impl Scanner {
     }
 }
 
-/// Whether `process` runs as `owner`'s SID in `owner`'s session, and not as
-/// a service account. A token that can't be read is no one's.
-fn is_owners(process: &ProcessHandle, owner: &ClientIdentity) -> bool {
+/// Whether `process` is one of `candidates`, by its token's user and
+/// session. A token that can't be read is no one's.
+fn is_candidate(process: &ProcessHandle, candidates: &Candidates) -> bool {
     let Ok(token) = Token::of_process(process) else {
         return false;
     };
-    if token.session_id().ok() != Some(owner.session_id) {
+    let (Ok(sid), Ok(session_id)) = (token.user_sid(), token.session_id()) else {
         return false;
-    }
-    token
-        .user_sid()
-        .is_ok_and(|sid| sid == owner.sid && !SERVICE_ACCOUNT_SIDS.contains(&sid.as_str()))
+    };
+    candidates.include(&sid, session_id)
 }
 
 /// The root (`C:\`) of `path` if it is a drive path, plain or after a
@@ -523,20 +555,89 @@ mod tests {
     }
 
     #[test]
-    fn the_current_process_is_its_owners() {
-        let owner = ClientIdentity::of_current_process().expect("the identity");
+    fn the_current_process_is_a_candidate_of_its_own_user() {
+        let own = ClientIdentity::of_current_process().expect("the identity");
         let process =
             ProcessHandle::open(current_process_id(), ProcessAccess::Inspect).expect("opens");
-        assert!(is_owners(&process, &owner));
-        let other_session = ClientIdentity {
-            session_id: owner.session_id.wrapping_add(1),
-            ..owner.clone()
+        let interactive = Candidates::of(&Owner::InteractiveUser, &own).expect("its starter");
+        assert!(is_candidate(&process, &interactive));
+        let same_session = Owner::User {
+            sid: own.sid.clone(),
+            session_id: own.session_id,
         };
-        assert!(!is_owners(&process, &other_session));
-        let system = ClientIdentity {
+        let console = Candidates::of(&same_session, &own).expect("the same user");
+        assert!(is_candidate(&process, &console));
+        let other_session = Owner::User {
+            sid: own.sid.clone(),
+            session_id: own.session_id.wrapping_add(1),
+        };
+        let elsewhere = Candidates::of(&other_session, &own).expect("the same user");
+        assert!(!is_candidate(&process, &elsewhere));
+        let foreign = ClientIdentity {
+            sid: "S-1-5-21-1-2-3-1001".to_owned(),
+            ..own
+        };
+        let foreigners = Candidates::of(&Owner::InteractiveUser, &foreign).expect("its starter");
+        assert!(!is_candidate(&process, &foreigners));
+    }
+
+    #[test]
+    fn the_interactive_owner_follows_the_starter_into_every_session() {
+        let starter = ClientIdentity {
+            sid: "S-1-5-21-1-2-3-1001".to_owned(),
+            session_id: 1,
+        };
+        let candidates = Candidates::of(&Owner::InteractiveUser, &starter).expect("its starter");
+        assert_eq!(candidates.session_id, None);
+        // Signed out and in again, or a second session of the same user.
+        for session_id in [0, 1, 2, 7, u32::MAX] {
+            assert!(
+                candidates.include("S-1-5-21-1-2-3-1001", session_id),
+                "{session_id}"
+            );
+        }
+        assert!(
+            !candidates.include("S-1-5-21-1-2-3-1002", 1),
+            "another user"
+        );
+        assert!(!candidates.include("S-1-5-18", 1), "SYSTEM");
+    }
+
+    #[test]
+    fn a_user_owner_keeps_to_its_session_and_to_a_starter_with_its_sid() {
+        let starter = ClientIdentity {
+            sid: "S-1-5-21-1-2-3-1001".to_owned(),
+            session_id: 1,
+        };
+        let owner = Owner::User {
+            sid: starter.sid.clone(),
+            session_id: 1,
+        };
+        let candidates = Candidates::of(&owner, &starter).expect("the same SID");
+        assert!(candidates.include("S-1-5-21-1-2-3-1001", 1));
+        assert!(
+            !candidates.include("S-1-5-21-1-2-3-1001", 2),
+            "another session"
+        );
+        assert!(
+            !candidates.include("S-1-5-21-1-2-3-1002", 1),
+            "another user"
+        );
+        let other_starter = ClientIdentity {
+            sid: "S-1-5-21-1-2-3-1002".to_owned(),
+            session_id: 1,
+        };
+        assert_eq!(Candidates::of(&owner, &other_starter), None);
+        // A service account never matches, even as the owner's SID.
+        let system = Owner::User {
             sid: "S-1-5-18".to_owned(),
-            ..owner
+            session_id: 0,
         };
-        assert!(!is_owners(&process, &system));
+        let system_starter = ClientIdentity {
+            sid: "S-1-5-18".to_owned(),
+            session_id: 0,
+        };
+        let candidates = Candidates::of(&system, &system_starter).expect("the same SID");
+        assert!(!candidates.include("S-1-5-18", 0));
     }
 }

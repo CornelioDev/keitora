@@ -55,8 +55,9 @@ impl Blocking<'_> {
         self.blocklist
     }
 
-    /// Who started the session, as the pipe identified them: only their
-    /// processes, in their session, may be ended.
+    /// Who started the session, as the pipe identified them: only
+    /// processes of their SID may be ended (`monitor::Owner` says in which
+    /// Windows sessions).
     #[must_use]
     pub fn owner(&self) -> &ClientIdentity {
         self.owner

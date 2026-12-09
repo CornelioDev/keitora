@@ -152,3 +152,107 @@ fn record_until_closed(
         );
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant, UNIX_EPOCH};
+
+    use keitora_ipc::{PageRequest, Request, Response};
+
+    use super::super::testing;
+    use super::*;
+    use crate::pipe::RequestHandler as _;
+    use crate::store::DB_FILE_NAME;
+
+    fn record(n: usize) -> BlockRecord {
+        BlockRecord {
+            at: UNIX_EPOCH,
+            target: format!("zq-{n}"),
+        }
+    }
+
+    fn stored(engine: &ServiceEngine) -> usize {
+        match engine.handle(Request::GetBlockEvents {
+            page: PageRequest::new(0, 100).expect("a valid page"),
+        }) {
+            Response::BlockEvents { items, .. } => items.len(),
+            other => panic!("unexpected response: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_full_queue_drops_and_counts_and_stopping_waits_for_one_write_at_most() {
+        let dir = testing::sandbox("recorder-full-queue");
+        let engine = testing::engine(&dir, &[]);
+        // Another connection holds the write lock: each write waits for
+        // SQLite's busy timeout (5 s), then fails.
+        let lock = rusqlite::Connection::open(dir.join("data").join(DB_FILE_NAME))
+            .expect("opens the file directly");
+        lock.execute_batch("BEGIN IMMEDIATE")
+            .expect("takes the lock");
+
+        let (sender, recorder) = start(Arc::clone(&engine)).expect("starts");
+        let extra = 100;
+        let total = QUEUE_LEN + BATCH_LEN + extra;
+        let sending = Instant::now();
+        for n in 0..total {
+            sender.send(record(n));
+        }
+        assert!(
+            sending.elapsed() < Duration::from_secs(1),
+            "sending never waits for the store: {:?}",
+            sending.elapsed()
+        );
+        // The recorder took at most one batch off the queue before its
+        // write started waiting; the queue holds QUEUE_LEN more.
+        let dropped = sender.dropped.load(Ordering::Relaxed);
+        assert!(
+            dropped >= u64::try_from(extra).expect("small"),
+            "dropped {dropped}"
+        );
+        assert!(
+            dropped <= u64::try_from(total - QUEUE_LEN).expect("small"),
+            "dropped {dropped}"
+        );
+
+        // The monitor's thread ends first, with the sender.
+        drop(sender);
+        let stopping = Instant::now();
+        recorder.shutdown();
+        // About 17 batches were still queued: writing them would take
+        // 5 s each. Only the write in progress is waited for.
+        assert!(
+            stopping.elapsed() < Duration::from_secs(9),
+            "stopping waited for more than one write: {:?}",
+            stopping.elapsed()
+        );
+        lock.execute_batch("ROLLBACK").expect("releases the lock");
+        assert_eq!(
+            stored(&engine),
+            0,
+            "what was queued was dropped, not stored"
+        );
+        drop(engine);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn queued_blocks_are_stored_in_batches_once_the_store_is_free() {
+        let dir = testing::sandbox("recorder-batches");
+        let engine = testing::engine(&dir, &[]);
+        let (sender, recorder) = start(Arc::clone(&engine)).expect("starts");
+        for n in 0..70 {
+            sender.send(record(n));
+        }
+        let waiting = Instant::now();
+        while stored(&engine) < 70 && waiting.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(stored(&engine), 70);
+        assert_eq!(sender.dropped.load(Ordering::Relaxed), 0);
+        drop(sender);
+        recorder.shutdown();
+        drop(engine);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

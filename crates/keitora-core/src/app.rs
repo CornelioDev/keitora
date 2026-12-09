@@ -124,8 +124,7 @@
 //!   protected if the long form is [`AppVerdict::Protected`].
 //! - **The verdict is only a candidate** (#10): the service ends only
 //!   processes whose token belongs to the SID of the user who started the
-//!   session, in the Windows session they started it from, never `SYSTEM`
-//!   or protected (PPL) processes.
+//!   session, never `SYSTEM` or protected (PPL) processes.
 //!
 //! [`AppIdentifiers::windows_exe`]: crate::model::AppIdentifiers::windows_exe
 //! [`AppIdentifiers::windows_path`]: crate::model::AppIdentifiers::windows_path
@@ -310,8 +309,7 @@ impl AppMatcher {
     ///
     /// [`AppVerdict::Blocked`] is only a candidate (#10): the service ends a
     /// process only if its token belongs to the SID of the user who started
-    /// the session, in the Windows session they started it from, and never
-    /// a `SYSTEM` or protected (PPL) process.
+    /// the session, and never a `SYSTEM` or protected (PPL) process.
     #[must_use]
     pub fn verdict(&self, image_path: &str) -> AppVerdict {
         let Some(path) = FullPath::parse(image_path) else {
