@@ -985,6 +985,19 @@ impl EngineState {
     pub fn is_idle(&self) -> bool {
         self.session.is_none()
     }
+
+    /// The preset of the snapshot's session, or `None` if it has none.
+    #[must_use]
+    pub fn preset(&self) -> Option<&PomodoroPreset> {
+        self.session.as_ref().map(|session| &session.preset)
+    }
+
+    /// The lock of the snapshot's session, or `None` if it has none. It is
+    /// the lock as stored: only [`Engine::restore`] checks it.
+    #[must_use]
+    pub fn lock(&self) -> Option<LockKind> {
+        self.session.as_ref().map(|session| session.lock)
+    }
 }
 
 /// A session in an [`EngineState`]. It is checked only by
