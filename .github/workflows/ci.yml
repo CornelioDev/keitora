@@ -47,6 +47,17 @@ jobs:
       - name: Install the Rust toolchain
         run: rustup toolchain install
 
+      # Some windows-latest images have no unzip in Git Bash, and install-action
+      # needs it for the zip archive of just ("unzip: command not found"). On
+      # those, a stand-in that uses Windows' tar.exe goes on the PATH first
+      # (.github/unzip/unzip).
+      - name: Provide unzip for install-action
+        shell: bash
+        run: |
+          if ! type -P unzip >/dev/null; then
+            cygpath -w "${GITHUB_WORKSPACE}/.github/unzip" >> "${GITHUB_PATH}"
+          fi
+
       # install-action checks each download against a checksum recorded in the
       # action's commit. `fallback: none` makes it fail on a version it doesn't
       # know, instead of getting that version without a recorded checksum.
@@ -91,6 +102,17 @@ jobs:
       - name: Install the Rust toolchain
         run: rustup toolchain install
 
+      # Some windows-latest images have no unzip in Git Bash, and install-action
+      # needs it for the zip archive of just ("unzip: command not found"). On
+      # those, a stand-in that uses Windows' tar.exe goes on the PATH first
+      # (.github/unzip/unzip).
+      - name: Provide unzip for install-action
+        shell: bash
+        run: |
+          if ! type -P unzip >/dev/null; then
+            cygpath -w "${GITHUB_WORKSPACE}/.github/unzip" >> "${GITHUB_PATH}"
+          fi
+
       - name: Install just and cargo-llvm-cov
         uses: taiki-e/install-action@b4a0145386adfac90a0e85917a881f5755a52721 # v2.90.15
         with:
@@ -127,6 +149,17 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      # Some windows-latest images have no unzip in Git Bash, and install-action
+      # needs it for the zip archive of just ("unzip: command not found"). On
+      # those, a stand-in that uses Windows' tar.exe goes on the PATH first
+      # (.github/unzip/unzip).
+      - name: Provide unzip for install-action
+        shell: bash
+        run: |
+          if ! type -P unzip >/dev/null; then
+            cygpath -w "${GITHUB_WORKSPACE}/.github/unzip" >> "${GITHUB_PATH}"
+          fi
 
       - name: Install just
         uses: taiki-e/install-action@b4a0145386adfac90a0e85917a881f5755a52721 # v2.90.15
