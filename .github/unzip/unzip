@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT OR Apache-2.0
+#
+# Stands in for `unzip` on Windows runners whose Git Bash has none. Only
+# taiki-e/install-action calls it, as `unzip -q <archive>` in the directory to
+# extract to, after checking the archive against its recorded checksum.
+# Windows' own tar.exe (bsdtar) reads zip archives. Any other form of the
+# command fails.
+set -euo pipefail
+
+if [[ $# -ne 2 || "$1" != "-q" ]]; then
+  printf 'unzip stand-in: unsupported arguments: %s\n' "$*" >&2
+  exit 2
+fi
+
+exec "$(cygpath -u "${SYSTEMROOT}")/System32/tar.exe" -xf "$2"
