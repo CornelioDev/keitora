@@ -31,6 +31,19 @@ allowBuilds:
 # the dependencies they pull in must come from the registry.
 blockExoticSubdeps: true
 
+# Versions forced on dependencies of dependencies, each to install a fix that
+# the package asking for it doesn't allow yet. Remove an entry once that
+# package's own range takes the fix.
+overrides:
+  # js-beautify 2.0.3 (through @vue/test-utils) asks for glob ^13.0.6 and its
+  # editorconfig 3.0.2 for minimatch ~10.2.4, all versions with advisories
+  # (GHSA-qxr8-q827-836c, GHSA-c6wh-w8c3-cv3g, GHSA-c859-jr93-m5j4). Only
+  # js-beautify's command-line entry point loads them, which the tests never
+  # run; the functions it calls (`globSync`, `Minimatch`, `escape`) are the
+  # same in glob 14 and minimatch 11.
+  js-beautify>glob: ^14.0.6
+  editorconfig>minimatch: ^11.0.8
+
 # Advisories that `pnpm audit` ignores, by ID, only in this project. Accepted by
 # the maintainer for T-0.13; review both by 2026-12-02. No tool enforces that
 # date. Remove an entry as soon as a version with the fix can be installed.
