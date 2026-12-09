@@ -44,11 +44,36 @@
 //!   and the engine is left as it was. Any other failed save is logged,
 //!   keeps the session in memory as it is, and is retried by every tick
 //!   until it succeeds.
-//! - The snapshot holds the id of the session's blocklist, in the same
-//!   fixed slot and write ([`Store::save_bound_snapshot`]).
+//! - The snapshot holds the id of the session's blocklist, the SID of who
+//!   started it and when, in the same fixed slot and write
+//!   ([`Store::save_bound_snapshot`]); never a `RandomText` session's text.
 //! - On a store with no snapshot, creating the engine saves the idle one, so
 //!   that the slot exists before any strict start; a stored snapshot is
-//!   never overwritten by creating the engine (restoring it is T-2.7's).
+//!   never overwritten by creating the engine.
+//!
+//! # Restoring after a restart (ADR-0019)
+//!
+//! [`ServiceEngine::new`] restores the stored session before it returns,
+//! with [`Engine::restore`], from exactly the active time it holds: time
+//! while the service was stopped never counts, and a paused session stays
+//! paused. The session's blocklist is loaded again by its id, and its
+//! starter is the SID stored with it. It fails closed:
+//!
+//! - A snapshot that can't be read gives no engine
+//!   ([`EngineStartError::LoadSnapshot`]); the service then answers every
+//!   request with `internal`.
+//! - A snapshot that reads but that [`Engine::restore`] refuses can only
+//!   come from a changed or damaged file: it is logged and the engine starts
+//!   idle, but nothing saves over the stored value until a new session
+//!   replaces it.
+//! - A restored strict session whose blocklist can't be used (no id, not
+//!   stored, unreadable or invalid) stays strict and enforces every usable
+//!   stored blocklist together. Any other session enforces nothing then, as
+//!   when its blocklist is deleted while it runs.
+//! - A session whose snapshot names no starter enforces nothing: no SID can
+//!   be guessed without ending another user's processes. It still keeps its
+//!   lock.
+//! - A `RandomText` session gets a new text.
 //!
 //! # Strict sessions and `RandomText`
 //!
@@ -113,8 +138,8 @@ use keitora_ipc::{
 
 use crate::pipe::{ClientIdentity, RequestHandler};
 use crate::store::{
-    BlockEvent, BlocklistSummary as StoredSummary, SessionOutcome, SessionRecord, Settings, Store,
-    StoreError, TargetKind,
+    BlockEvent, BlocklistSummary as StoredSummary, BoundSnapshot, SessionOutcome, SessionRecord,
+    Settings, Store, StoreError, StoredOwner, TargetKind,
 };
 
 mod enforcement;
@@ -165,15 +190,20 @@ pub trait EventSink: Send + Sync {
     fn publish(&self, event: Event);
 }
 
-/// Why a [`ServiceEngine`] couldn't be created.
+/// Why a [`ServiceEngine`] couldn't be created. Either way nothing was
+/// written, and the service tries again later (ADR-0019).
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum EngineStartError {
     /// The stored snapshot couldn't be read. The engine isn't created, so
-    /// that nothing overwrites a snapshot that may hold a strict session
-    /// (T-2.7 decides how the service recovers).
+    /// that nothing overwrites a snapshot that may hold a strict session.
     #[error("couldn't read the stored engine snapshot")]
     LoadSnapshot(#[source] StoreError),
+    /// A restored `RandomText` session needs a new text, and the operating
+    /// system's random source failed. Restoring it without one would let
+    /// it stop with no text at all.
+    #[error("couldn't generate the text that stops the restored session")]
+    StopText(#[source] getrandom::Error),
 }
 
 /// The service's engine: the pomodoro engine, its store and its clock,
@@ -219,27 +249,31 @@ struct State {
 
 /// A started session, as the service sees it.
 struct Session {
-    /// The id of the blocklist it enforces.
-    blocklist_id: String,
-    /// That blocklist as stored: read when the session starts, replaced
-    /// when an edit stores it again, `None` once it is deleted.
-    ///
-    /// T-2.7: restoring a session after a restart must load it again from
-    /// the store by `blocklist_id`, and restore `owner` too, or a restored
-    /// session, strict ones included, enforces nothing (ADR-0018).
+    /// The id of the blocklist it enforces. `None` only for a session
+    /// restored from a snapshot that named none (ADR-0019).
+    blocklist_id: Option<String>,
+    /// What it enforces: the blocklist as stored, read when the session
+    /// starts or is restored, replaced when an edit stores it again, `None`
+    /// once it is deleted. A restored strict session whose own blocklist
+    /// can't be used enforces every usable stored blocklist together, and
+    /// nothing if there is none (ADR-0019).
     blocklist: Option<Arc<Blocklist>>,
     /// Who started the session, as the pipe identified them: the monitor
     /// ends only processes of their SID (ADR-0018); the session id is kept
     /// for information, and the installed service doesn't enforce by it.
-    /// Not persisted yet: T-2.7 must store the SID with the snapshot.
-    owner: ClientIdentity,
+    /// Saved with every snapshot; `None` only for a session restored from a
+    /// snapshot that didn't name them, which enforces nothing.
+    owner: Option<ClientIdentity>,
     /// Its durations and cycles.
     preset: PomodoroPreset,
     /// How it is locked.
     lock: LockKind,
-    /// When it started, by the wall clock, for the history.
+    /// When it started, by the wall clock, for the history. Saved with
+    /// every snapshot; the restore's time for a session restored from a
+    /// snapshot that didn't hold it.
     started_at: SystemTime,
-    /// The text that stops a `RandomText` session.
+    /// The text that stops a `RandomText` session. Never saved: a restored
+    /// session gets a new one.
     stop_text: Option<StopText>,
 }
 
@@ -288,18 +322,22 @@ struct Checkpoint {
 }
 
 impl ServiceEngine {
-    /// An idle engine on `store`, reading time from `clock` and publishing
-    /// to `events`.
+    /// The engine on `store`, reading time from `clock` and publishing to
+    /// `events`, with the session stored in `store` restored and published
+    /// for enforcement before it returns (see "Restoring after a restart" in
+    /// the [module documentation](self)). Creating it publishes no event.
     ///
     /// If the store holds no snapshot, the idle one is saved, so that the
     /// snapshot's slot exists before any strict session starts (ADR-0013).
     /// If that save fails, as on a full disk, the engine is created all the
-    /// same and later ticks try again. A stored snapshot is left as it is.
+    /// same and later ticks try again. A stored snapshot is never written by
+    /// this; a restored running session is checkpointed by the next tick.
     ///
     /// # Errors
     ///
     /// [`EngineStartError::LoadSnapshot`] if the stored snapshot can't be
-    /// read.
+    /// read, and [`EngineStartError::StopText`] if a restored `RandomText`
+    /// session can't get a new text.
     pub fn new(
         store: Store,
         clock: Arc<dyn Clock + Send + Sync>,
@@ -308,6 +346,11 @@ impl ServiceEngine {
         let stored = store
             .load_bound_snapshot()
             .map_err(EngineStartError::LoadSnapshot)?;
+        let (core, session) = match &stored {
+            Some(bound) => restore(&store, bound, &*clock)?,
+            None => (Engine::new(), None),
+        };
+        let shown = Shown::of(&core.status(&*clock));
         let engine = Self {
             clock,
             events,
@@ -315,12 +358,13 @@ impl ServiceEngine {
             own_identity: OnceLock::new(),
             state: Mutex::new(State {
                 store,
-                engine: Engine::new(),
-                session: None,
-                shown: Shown::IDLE,
+                engine: core,
+                session,
+                shown,
                 checkpoint: Checkpoint::default(),
             }),
         };
+        engine.publish_enforcement(&engine.lock());
         if stored.is_none() {
             let mut state = engine.lock();
             // The engine runs all the same; ticks retry the save.
@@ -362,8 +406,8 @@ impl ServiceEngine {
     /// calls it when it stops, so that a session resumes after a restart
     /// from where it was, not from the last periodic checkpoint.
     ///
-    /// An idle engine saves nothing: a snapshot stored before the engine
-    /// was created, which T-2.7 restores, is never overwritten by it.
+    /// An idle engine saves nothing: a stored snapshot it couldn't restore
+    /// is never overwritten by it.
     pub fn checkpoint(&self) {
         let mut state = self.lock();
         let status = self.observe(&mut state);
@@ -433,14 +477,16 @@ impl ServiceEngine {
     /// there is none. Called under the lock right after every change to the
     /// session, before its events and its save, so a change reaches the
     /// monitor even while the store makes the rest wait.
+    ///
+    /// A session with no known owner enforces nothing.
     fn publish_enforcement(&self, state: &State) {
         let enforcement = match &state.session {
-            Some(session) => Enforcement::session(
-                state.engine.clone(),
-                session.blocklist.clone(),
-                session.owner.clone(),
-            ),
-            None => Enforcement::idle(),
+            Some(Session {
+                blocklist,
+                owner: Some(owner),
+                ..
+            }) => Enforcement::session(state.engine.clone(), blocklist.clone(), owner.clone()),
+            _ => Enforcement::idle(),
         };
         self.enforcement.publish(enforcement);
     }
@@ -515,22 +561,30 @@ impl ServiceEngine {
         };
         // Enforcement ends before anything waits on the store.
         self.publish_enforcement(state);
-        let record = SessionRecord {
-            started_at: session.started_at,
-            blocklist_id: session.blocklist_id.clone(),
-            preset: session.preset.clone(),
-            lock: session.lock,
-            outcome: match outcome {
-                Outcome::Completed => SessionOutcome::Completed,
-                Outcome::Stopped => SessionOutcome::Stopped,
-            },
-            focus,
-        };
-        if let Err(error) = state.store.record_session(&record) {
-            tracing::warn!(
-                "couldn't add a session to the history: {}",
-                describe(&error)
-            );
+        match session.blocklist_id {
+            Some(blocklist_id) => {
+                let record = SessionRecord {
+                    started_at: session.started_at,
+                    blocklist_id,
+                    preset: session.preset.clone(),
+                    lock: session.lock,
+                    outcome: match outcome {
+                        Outcome::Completed => SessionOutcome::Completed,
+                        Outcome::Stopped => SessionOutcome::Stopped,
+                    },
+                    focus,
+                };
+                if let Err(error) = state.store.record_session(&record) {
+                    tracing::warn!(
+                        "couldn't add a session to the history: {}",
+                        describe(&error)
+                    );
+                }
+            }
+            // The history names every session's blocklist.
+            None => tracing::warn!(
+                "a restored session that named no blocklist ended; it isn't added to the history"
+            ),
         }
         tracing::info!(outcome = outcome_name(outcome), "a session ended");
         self.events.publish(Event::SessionEnded { outcome });
@@ -547,8 +601,9 @@ impl ServiceEngine {
         }
     }
 
-    /// Saves the engine's snapshot, bound to the session's blocklist. The
-    /// caller logs a failure, with [`report_failed_save!`].
+    /// Saves the engine's snapshot, bound to the session's blocklist, its
+    /// starter and its start time. The caller logs a failure, with
+    /// [`report_failed_save!`].
     ///
     /// # Errors
     ///
@@ -556,12 +611,25 @@ impl ServiceEngine {
     /// the next tick.
     fn save(&self, state: &mut State) -> Result<(), SaveFailure> {
         let now = self.clock.monotonic();
-        let snapshot = state.engine.snapshot(&*self.clock);
-        let blocklist_id = match &state.session {
-            Some(session) if !snapshot.is_idle() => Some(session.blocklist_id.as_str()),
-            _ => None,
+        let snapshot = BoundSnapshot {
+            state: state.engine.snapshot(&*self.clock),
+            blocklist_id: None,
+            owner: None,
+            started_at: None,
         };
-        match state.store.save_bound_snapshot(&snapshot, blocklist_id) {
+        let snapshot = match &state.session {
+            Some(session) if !snapshot.state.is_idle() => BoundSnapshot {
+                blocklist_id: session.blocklist_id.clone(),
+                owner: session.owner.as_ref().map(|owner| StoredOwner {
+                    sid: owner.sid.clone(),
+                    session_id: owner.session_id,
+                }),
+                started_at: Some(session.started_at),
+                ..snapshot
+            },
+            _ => snapshot,
+        };
+        match state.store.save_bound_snapshot(&snapshot) {
             Ok(()) => {
                 if state.checkpoint.owed {
                     tracing::info!("the engine snapshot is saved again");
@@ -626,13 +694,13 @@ impl ServiceEngine {
             .start(preset.clone(), lock, &*self.clock)
             .map_err(engine_error)?;
         state.session = Some(Session {
-            blocklist_id,
+            blocklist_id: Some(blocklist_id),
             blocklist: Some(blocklist),
             preset,
             lock,
             started_at: self.clock.wall(),
             stop_text,
-            owner,
+            owner: Some(owner),
         });
         // Before the save, which may wait on the store (ADR-0018, M1).
         self.publish_enforcement(state);
@@ -746,7 +814,7 @@ impl ServiceEngine {
             .map_err(upsert_error)?;
         let id = blocklist.id.clone();
         if let Some(session) = state.session.as_mut()
-            && session.blocklist_id == id
+            && session.blocklist_id.as_deref() == Some(id.as_str())
         {
             // Only an unlocked session gets here: a strict one refused the
             // edit above. Enforcement picks up the new targets.
@@ -766,7 +834,7 @@ impl ServiceEngine {
         match state.store.delete_blocklist(&id) {
             Ok(true) => {
                 if let Some(session) = state.session.as_mut()
-                    && session.blocklist_id == id
+                    && session.blocklist_id.as_deref() == Some(id.as_str())
                 {
                     // An unlocked session goes on, enforcing nothing.
                     session.blocklist = None;
@@ -926,6 +994,137 @@ fn block_events(state: &State, page: PageRequest) -> Result<Response, ProtocolEr
 }
 
 // ---------------------------------------------------------------------------
+// Restoring after a restart (ADR-0019)
+// ---------------------------------------------------------------------------
+
+/// The core engine and the service's record of the session restored from
+/// `bound`, on `clock`. Reads the store, never writes it.
+///
+/// A snapshot that [`Engine::restore`] refuses gives an idle engine, logged
+/// without its data; so does a snapshot with no session.
+///
+/// # Errors
+///
+/// [`EngineStartError::StopText`] if a `RandomText` session can't get a new
+/// text.
+fn restore(
+    store: &Store,
+    bound: &BoundSnapshot,
+    clock: &(dyn Clock + Send + Sync),
+) -> Result<(Engine, Option<Session>), EngineStartError> {
+    let engine = match Engine::restore(bound.state.clone(), clock) {
+        Ok(engine) => engine,
+        Err(error) => {
+            // Its message holds numbers only, never user data.
+            tracing::warn!(
+                %error,
+                "the stored session can't be restored, so the engine starts idle; the stored \
+                 snapshot is kept until a new session replaces it"
+            );
+            return Ok((Engine::new(), None));
+        }
+    };
+    let (Some(preset), Some(lock)) = (bound.state.preset(), bound.state.lock()) else {
+        return Ok((engine, None));
+    };
+    let stop_text = match lock {
+        LockKind::RandomText { len } => {
+            Some(StopText::generate(len).map_err(EngineStartError::StopText)?)
+        }
+        _ => None,
+    };
+    let owner = bound.owner.as_ref().map(|owner| ClientIdentity {
+        sid: owner.sid.clone(),
+        session_id: owner.session_id,
+    });
+    if owner.is_none() {
+        tracing::warn!(
+            "the restored session doesn't name who started it, so it blocks nothing; it keeps \
+             its lock"
+        );
+    }
+    let strict = engine.can_stop(clock).is_err();
+    let blocklist = restored_blocklist(store, bound.blocklist_id.as_deref(), strict);
+    tracing::info!(lock = lock_name(lock), "a session was restored");
+    let session = Session {
+        blocklist_id: bound.blocklist_id.clone(),
+        blocklist,
+        owner,
+        preset: preset.clone(),
+        lock,
+        started_at: bound.started_at.unwrap_or_else(|| clock.wall()),
+        stop_text,
+    };
+    Ok((engine, Some(session)))
+}
+
+/// What a restored session enforces: its blocklist, loaded again by `id`.
+///
+/// If that can't be used (no id, no blocklist stored with it, or one that
+/// can't be read or fails validation), a `strict` session fails closed: it
+/// enforces every usable stored blocklist together ([`union_of`]), or
+/// nothing if there is none. Any other session enforces nothing, as when its
+/// blocklist is deleted while it runs. Logged without the blocklists.
+fn restored_blocklist(store: &Store, id: Option<&str>, strict: bool) -> Option<Arc<Blocklist>> {
+    let failure = match id.map(|id| store.blocklist(id)) {
+        Some(Ok(Some(blocklist))) => return Some(Arc::new(blocklist)),
+        Some(Ok(None)) => "it isn't stored".to_owned(),
+        Some(Err(error)) => describe(&error),
+        None => "the snapshot names none".to_owned(),
+    };
+    if !strict {
+        tracing::warn!(
+            %failure,
+            "the restored session's blocklist can't be used, so it blocks nothing"
+        );
+        return None;
+    }
+    match store.usable_blocklists() {
+        Ok((blocklists, skipped)) => {
+            tracing::warn!(
+                %failure,
+                usable = blocklists.len(),
+                skipped,
+                "the restored strict session's blocklist can't be used, so it stays strict and \
+                 blocks every usable stored blocklist together"
+            );
+            (!blocklists.is_empty()).then(|| Arc::new(union_of(id, &blocklists)))
+        }
+        Err(error) => {
+            tracing::error!(
+                %failure,
+                error = %describe(&error),
+                "the restored strict session's blocklist can't be used, nor can the others be \
+                 read, so it blocks nothing; it stays strict"
+            );
+            None
+        }
+    }
+}
+
+/// Every target of `blocklists` in one blocklist, named `id` (or nothing):
+/// what a restored strict session enforces when its own blocklist can't be
+/// used. It blocks during breaks if any of them does, and has no exceptions,
+/// so that one list's exception never unblocks another's target. It is never
+/// stored nor shown, so it isn't validated, and may hold more targets than
+/// one blocklist may.
+fn union_of(id: Option<&str>, blocklists: &[Blocklist]) -> Blocklist {
+    Blocklist {
+        id: id.unwrap_or_default().to_owned(),
+        name: String::new(),
+        color: String::new(),
+        targets: blocklists
+            .iter()
+            .flat_map(|blocklist| blocklist.targets.iter().cloned())
+            .collect(),
+        exceptions: Vec::new(),
+        block_during_breaks: blocklists
+            .iter()
+            .any(|blocklist| blocklist.block_during_breaks),
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Conversions and small rules
 // ---------------------------------------------------------------------------
 
@@ -938,7 +1137,7 @@ fn session_state(state: &State, status: &Status) -> SessionState {
             remaining_ms: millis(status.remaining()),
             paused: status.is_paused(),
             lock: Some(session.lock),
-            blocklist_id: Some(session.blocklist_id.clone()),
+            blocklist_id: session.blocklist_id.clone(),
         },
         _ => idle_state(),
     }
@@ -1353,18 +1552,43 @@ mod tests {
         assert_eq!(stored.state, expected);
     }
 
-    #[test]
-    fn checkpoint_of_an_idle_engine_keeps_a_stored_session() {
-        let h = harness("checkpoint-idle");
-        h.start(PomodoroPreset::default(), LockKind::UntilTimerEnds);
-        let stored = h.stored();
-        // A new engine on the same store is idle until T-2.7 restores it.
-        let second = ServiceEngine::new(
+    /// A snapshot `Engine::restore` refuses: a paused strict session.
+    fn unrestorable() -> BoundSnapshot {
+        BoundSnapshot {
+            state: serde_json::from_str(
+                r#"{"session":{"preset":{"focus_min":25,"short_break_min":5,"long_break_min":15,"cycles":4},"lock":{"kind":"until_timer_ends"},"first_cycle":1,"active":{"secs":60,"nanos":0},"paused":true}}"#,
+            )
+            .expect("a snapshot that reads"),
+            blocklist_id: Some("work".to_owned()),
+            owner: None,
+            started_at: None,
+        }
+    }
+
+    /// A new engine on the store of `h`, as after a restart.
+    fn restart(h: &Harness) -> ServiceEngine {
+        ServiceEngine::new(
             Store::open(&h.dir).expect("opens"),
             Arc::new(HandClock::default()),
             Arc::new(Recorder::default()),
         )
-        .expect("starts");
+        .expect("starts")
+    }
+
+    #[test]
+    fn checkpoint_of_an_engine_that_couldnt_restore_keeps_the_stored_value() {
+        let h = harness("checkpoint-idle");
+        h.engine
+            .lock()
+            .store
+            .save_bound_snapshot(&unrestorable())
+            .expect("saves");
+        let stored = h.stored();
+        let second = restart(&h);
+        assert_eq!(
+            second.lock().engine.status(&*h.clock).phase(),
+            CorePhase::Idle
+        );
         second.tick();
         second.checkpoint();
         assert_eq!(h.stored(), stored);
@@ -1515,18 +1739,17 @@ mod tests {
     #[test]
     fn a_refused_strict_start_owes_no_save_over_the_stored_snapshot() {
         let h = harness("refused-strict-start");
-        h.start(PomodoroPreset::default(), LockKind::UntilTimerEnds);
+        h.engine
+            .lock()
+            .store
+            .save_bound_snapshot(&unrestorable())
+            .expect("saves");
         let stored = h.stored();
         assert!(stored.as_ref().is_some_and(|bound| !bound.state.is_idle()));
 
-        // The service starts again; its engine is idle until T-2.7 restores
-        // the stored session.
-        let second = ServiceEngine::new(
-            Store::open(&h.dir).expect("opens"),
-            Arc::new(HandClock::default()),
-            Arc::new(Recorder::default()),
-        )
-        .expect("starts");
+        // The service starts again; its engine is idle, as it couldn't
+        // restore the stored session.
+        let second = restart(&h);
         {
             // Another connection holds the write lock: the start's save
             // fails once SQLite's busy timeout runs out.
@@ -1806,5 +2029,132 @@ mod tests {
             blocking.owner(),
             &ClientIdentity::of_current_process().expect("reads")
         );
+    }
+
+    /// The stored snapshot of `h`, changed by `change` and saved again.
+    fn rebind(h: &Harness, change: impl FnOnce(&mut BoundSnapshot)) {
+        let mut bound = h.stored().expect("a snapshot is stored");
+        change(&mut bound);
+        h.engine
+            .lock()
+            .store
+            .save_bound_snapshot(&bound)
+            .expect("saves");
+    }
+
+    #[test]
+    fn a_restored_session_with_no_starter_keeps_its_lock_and_blocks_nothing() {
+        let h = harness("restored-no-owner");
+        h.start(PomodoroPreset::default(), LockKind::UntilTimerEnds);
+        rebind(&h, |bound| bound.owner = None);
+        let second = restart(&h);
+        assert_eq!(
+            second.enforcement().blocking_at(&*h.clock).map(|_| ()),
+            None
+        );
+        assert_eq!(
+            second.handle(Request::StopSession { text: None }),
+            Response::Error {
+                error: strict_locked(CoreLockReason::UntilTimerEnds)
+            }
+        );
+    }
+
+    #[test]
+    fn a_restored_strict_session_without_its_blocklist_blocks_every_usable_one_without_exceptions()
+    {
+        let h = harness("restored-union");
+        let mut breaks = Blocklist {
+            id: "breaks".to_owned(),
+            name: "Breaks".to_owned(),
+            color: "#112233".to_owned(),
+            targets: vec![Target::Site {
+                pattern: SitePattern::new("example.org"),
+            }],
+            exceptions: vec![SitePattern::new("docs.example.org")],
+            block_during_breaks: true,
+        };
+        h.engine
+            .lock()
+            .store
+            .put_blocklist(&breaks)
+            .expect("stores");
+        h.start(PomodoroPreset::default(), LockKind::UntilTimerEnds);
+        assert!(
+            h.engine
+                .lock()
+                .store
+                .delete_blocklist("work")
+                .expect("deletes")
+        );
+        let second = restart(&h);
+        let enforcement = second.enforcement();
+        let blocking = enforcement.blocking_at(&*h.clock).expect("blocks");
+        breaks.id = "work".to_owned();
+        breaks.name = String::new();
+        breaks.color = String::new();
+        breaks.exceptions.clear();
+        assert_eq!(**blocking.blocklist(), breaks);
+        assert_eq!(
+            blocking.owner(),
+            &ClientIdentity::of_current_process().expect("reads")
+        );
+    }
+
+    #[test]
+    fn an_unlocked_restored_session_without_its_blocklist_blocks_nothing() {
+        let h = harness("restored-unlocked-gone");
+        h.start(PomodoroPreset::default(), LockKind::None);
+        assert_eq!(
+            h.engine.handle(Request::DeleteBlocklist {
+                id: "work".to_owned()
+            }),
+            Response::Ok
+        );
+        h.engine.checkpoint();
+        let second = restart(&h);
+        assert_eq!(
+            second.enforcement().blocking_at(&*h.clock).map(|_| ()),
+            None
+        );
+        assert!(matches!(
+            second.handle(Request::GetState),
+            Response::State { state } if state.phase == keitora_ipc::Phase::Focus
+        ));
+    }
+
+    #[test]
+    fn a_restored_session_that_named_no_blocklist_ends_without_a_history_entry() {
+        let h = harness("restored-no-id");
+        h.start(PomodoroPreset::default(), LockKind::None);
+        rebind(&h, |bound| bound.blocklist_id = None);
+        let second = restart(&h);
+        assert!(matches!(
+            second.handle(Request::GetState),
+            Response::State { state } if state.blocklist_id.is_none() && state.phase == keitora_ipc::Phase::Focus
+        ));
+        assert_eq!(
+            second.handle(Request::StopSession { text: None }),
+            Response::Ok
+        );
+        assert_eq!(h.history(), Vec::new());
+    }
+
+    #[test]
+    fn a_restored_session_keeps_its_start_time_for_the_history() {
+        let h = harness("restored-start-time");
+        h.start(PomodoroPreset::default(), LockKind::None);
+        let started_at = UNIX_EPOCH
+            .checked_add(Duration::from_secs(1_800_000_000))
+            .expect("in range");
+        rebind(&h, |bound| bound.started_at = Some(started_at));
+        let second = restart(&h);
+        assert_eq!(
+            second.handle(Request::StopSession { text: None }),
+            Response::Ok
+        );
+        let history = h.history();
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].started_at, started_at);
     }
 }

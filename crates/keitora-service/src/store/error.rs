@@ -60,10 +60,11 @@ pub enum StoreError {
     /// [`Store::record_session`](super::Store::record_session) refused a
     /// record with an invalid field, or
     /// [`Store::save_bound_snapshot`](super::Store::save_bound_snapshot) an
-    /// invalid blocklist id; nothing was stored.
+    /// invalid blocklist id, owner or start time; nothing was stored.
     #[error("invalid {what} in the session record or snapshot")]
     InvalidRecord {
-        /// The field: `"blocklist id"` or `"lock"`.
+        /// The field: `"blocklist id"`, `"lock"`, `"owner"` or
+        /// `"start time"`.
         what: &'static str,
     },
     /// A migration failed for a reason other than an SQLite error.

@@ -130,8 +130,9 @@ pub enum Owner {
     /// (Remote Desktop, fast user switching). The starter's session id
     /// plays no part. With no session, nothing is ended.
     ///
-    /// T-2.7: a session restored after a restart must restore its starter's
-    /// SID too, or it ends nothing; the session id isn't needed.
+    /// A session restored after a restart keeps its starter's SID, saved
+    /// with its snapshot (ADR-0019); one whose snapshot names no starter
+    /// ends nothing.
     InteractiveUser,
     /// Only processes whose token user is `sid` (text form, as
     /// [`keitora_sys::security::current_process_sid`] returns it) and that
