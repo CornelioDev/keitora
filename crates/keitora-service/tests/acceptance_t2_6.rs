@@ -18,12 +18,16 @@
 //! /// Whose processes the monitor may end (#10).
 //! #[derive(Debug, Clone, PartialEq, Eq)]
 //! pub enum Owner {
-//!     /// The user signed in at the active console session, looked up by
-//!     /// the monitor itself (WTS), as the installed service uses it.
+//!     /// The user who started the running session, by the SID the pipe
+//!     /// server read from the client's token (ADR-0018), in every
+//!     /// Windows session of that user: what the installed service uses.
+//!     /// Another user's processes never match.
 //!     InteractiveUser,
 //!     /// Only processes whose token user is `sid` (text form, as
 //!     /// `keitora_sys::security::current_process_sid` returns it) and that
-//!     /// run in Terminal Services session `session_id`.
+//!     /// run in Terminal Services session `session_id`, and only while the
+//!     /// running session was started by that same user (the starter's
+//!     /// SID is `sid`).
 //!     User { sid: String, session_id: u32 },
 //! }
 //! impl Owner {
@@ -84,7 +88,10 @@
 //!   display name always equals its executable's file name, so either is an
 //!   acceptable `target`; a full path is not.
 //! - **`Owner::User`** makes a process a candidate when both its token
-//!   user's SID and its session match, whatever the session's number.
+//!   user's SID and its session match, whatever the session's number, and
+//!   only while the running session was started by a client with that SID
+//!   (ADR-0018). A session started with `ServiceEngine::handle`, without a
+//!   pipe, is started by the test process itself.
 //!
 //! # Criteria covered
 //!
@@ -165,14 +172,23 @@
 //!   are never ended, whatever the blocklist says; protected wins over
 //!   blocked, also when only the long form of a short path is protected.
 //! - Short names are expanded only on a local drive (`GetDriveTypeW`),
-//!   never on a network drive or a UNC path; if `GetLongPathNameW` fails,
-//!   only the short form is checked and the failure is logged (without the
-//!   path), not on every poll.
-//! - `SYSTEM` processes and protected (PPL) processes are never ended;
-//!   `Owner::InteractiveUser` resolves the user of the active console
-//!   session, and with no one signed in nothing is ended.
+//!   never on a network drive or a UNC path, by opening the image's kernel
+//!   path (`\Device\HarddiskVolumeN\…`) with `NtCreateFile` and
+//!   `OBJ_DONT_REPARSE`, for its attributes only, and reading
+//!   `GetFinalPathNameByHandleW`, so no link is ever followed (ADR-0018);
+//!   if the expansion fails, only the short form is checked and the
+//!   failure is logged (without the path), not on every poll.
+//! - `SYSTEM`, `LOCAL SERVICE`, `NETWORK SERVICE` and protected (PPL)
+//!   processes are never ended. A session is bound to the SID of the pipe
+//!   client that started it, read from the client's token at the
+//!   identification level, never from what the client sends; a start
+//!   whose client can't be identified is refused. `Owner::InteractiveUser`
+//!   ends that starter's processes in every Windows session of theirs, so
+//!   signing out and in again doesn't escape a session (ADR-0018, review
+//!   H3), and never another user's; with no session nothing is ended.
 //! - Enforcement never waits on logs; the monitor's thread survives a panic
-//!   in one scan; polling is every 500 ms (`sysinfo` in the MVP).
+//!   in one scan or while looking at one process; polling is every 500 ms
+//!   (`K32EnumProcesses`, not `sysinfo`; ADR-0018).
 //! - The monitor never launches anything and takes nothing from a client
 //!   but the blocklist's text.
 
