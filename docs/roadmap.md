@@ -110,7 +110,7 @@ MVP phases: **F0 → F6**. Later: **F7 → F9**.
   - Depends on: T-2.3
 - [x] **T-2.5** Service engine: wires `keitora-core`, applies requests, emits events, persists a snapshot on every transition.
   - Depends on: T-1.7, T-2.2, T-2.4
-- [ ] **T-2.6** Process monitor: detects new processes (500 ms polling with `sysinfo` in the MVP), terminates matches during focus, logs each block.
+- [~] **T-2.6** Process monitor: detects new processes (500 ms polling with `sysinfo` in the MVP), terminates matches during focus, logs each block.
   - Depends on: T-1.5, T-2.5
   - Acceptance: a blocked app closes in under 1 s during a session; nothing is touched outside a session.
   - Security (from the T-1.5 review; the contract is in `keitora_core::app`'s docs, "What the service must do"): the image path comes from `QueryFullProcessImageNameW` with flags 0, never from the process's own memory (check where `sysinfo` reads it); if that query fails, the process isn't ended. The Windows directory comes from `GetSystemWindowsDirectoryW`, and if that fails no blocks are applied. Keitora's executables are found from the service's own module path plus fixed names, never from a client, HKCU or a manifest. A path with a `~` component on a local drive (`GetDriveTypeW`, never a network drive or UNC) is expanded with `GetLongPathNameW` and both forms are checked: blocked if either is, protected if the long form is, and protected wins; if the expansion fails, only the short form is checked and the failure is logged. Only processes whose token is the interactive user's SID, in that user's session, are ended; never `SYSTEM` or protected (PPL) processes ([#10](https://github.com/CornelioDev/keitora/issues/10)).
