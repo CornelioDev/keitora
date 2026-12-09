@@ -58,6 +58,12 @@ impl Rules {
         }
     }
 
+    /// Whether the blocklist has no app target, so that no program can be
+    /// blocked and a scan has nothing to look at.
+    pub(super) fn blocks_nothing(&self) -> bool {
+        self.by_target.is_empty()
+    }
+
     /// Decides about a program whose image path is `short`, as Windows
     /// reports it, and `long`, its long form when it was expanded.
     ///
@@ -205,6 +211,18 @@ mod tests {
         let rules = self::rules(vec![app("Steam", Some("steam.exe"), None)]);
         assert_eq!(rules.decide("steam.exe", None), Decision::Allowed);
         assert_eq!(rules.decide("", Some("")), Decision::Allowed);
+    }
+
+    #[test]
+    fn a_list_of_sites_only_blocks_nothing() {
+        assert!(rules(Vec::new()).blocks_nothing());
+        assert!(
+            rules(vec![Target::Site {
+                pattern: keitora_core::model::SitePattern::new("example.com"),
+            }])
+            .blocks_nothing()
+        );
+        assert!(!rules(vec![app("Game", Some("game.exe"), None)]).blocks_nothing());
     }
 
     #[test]

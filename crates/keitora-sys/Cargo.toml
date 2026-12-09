@@ -12,14 +12,17 @@ publish.workspace = true
 # Only the API families of the functions wrapped here (ADR-0012). Add one
 # when you add a wrapper that needs it.
 windows-sys = { workspace = true, features = [
+    "Wdk_Foundation",
+    "Wdk_Storage_FileSystem",
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",
     "Win32_System_Console",
     "Win32_System_LibraryLoader",
+    "Win32_System_IO",
+    "Win32_System_Pipes",
     "Win32_System_ProcessStatus",
-    "Win32_System_RemoteDesktop",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
     "Win32_System_Time",
@@ -32,9 +35,8 @@ tokio = { workspace = true, features = ["net"] }
 [dev-dependencies]
 # The unit tests of `named_pipe` connect a client to a server and check the
 # impersonation level the server gets, which needs a runtime, async reads and
-# writes, and `ImpersonateNamedPipeClient` (test-only, not a wrapper here).
+# writes.
 tokio = { workspace = true, features = ["io-util", "net", "rt"] }
-windows-sys = { workspace = true, features = ["Win32_System_Pipes"] }
 
 [lints]
 workspace = true

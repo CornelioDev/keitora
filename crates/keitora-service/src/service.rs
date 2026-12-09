@@ -120,7 +120,7 @@ fn run_service(data_dir: Option<&Path>) -> windows_service::Result<()> {
         ServiceExitCode::Win32(0),
     ))?;
     // Installed, the service runs as `SYSTEM` and ends only the processes of
-    // the user signed in at the console, in that session.
+    // the user who started the session, in the session they started it from.
     runtime::run(&stop_requests, data_dir, Some(Owner::InteractiveUser));
     status.set_service_status(service_status(
         ServiceState::Stopped,

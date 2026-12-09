@@ -15,13 +15,14 @@ use std::os::windows::ffi::OsStringExt as _;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 
 use windows_sys::Win32::Foundation::{
-    ERROR_INSUFFICIENT_BUFFER, FALSE, HANDLE, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    ERROR_INSUFFICIENT_BUFFER, FALSE, FILETIME, HANDLE, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::System::ProcessStatus::K32EnumProcesses;
 use windows_sys::Win32::System::Threading::{
-    GetCurrentProcessId, GetProcessInformation, OpenProcess, PROCESS_ACCESS_RIGHTS,
-    PROCESS_NAME_WIN32, PROCESS_PROTECTION_LEVEL_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
-    PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, PROTECTION_LEVEL_NONE, ProcessProtectionLevelInfo,
+    GetCurrentProcessId, GetProcessInformation, GetProcessTimes, OpenProcess,
+    PROCESS_ACCESS_RIGHTS, PROCESS_NAME_FORMAT, PROCESS_NAME_NATIVE, PROCESS_NAME_WIN32,
+    PROCESS_PROTECTION_LEVEL_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+    PROCESS_TERMINATE, PROTECTION_LEVEL_NONE, ProcessProtectionLevelInfo,
     QueryFullProcessImageNameW, TerminateProcess, WaitForSingleObject,
 };
 
@@ -168,6 +169,26 @@ impl ProcessHandle {
     /// [`io::ErrorKind::PermissionDenied`] unless the handle was opened with
     /// [`ProcessAccess::Inspect`]; otherwise the Win32 error.
     pub fn image_path(&self) -> io::Result<OsString> {
+        self.image_name(PROCESS_NAME_WIN32)
+    }
+
+    /// The NT path of the process's executable, such as
+    /// `DeviceHarddiskVolume3Program FilesApppp.exe`, from
+    /// `QueryFullProcessImageNameW` with `PROCESS_NAME_NATIVE`: the same
+    /// kernel record as [`ProcessHandle::image_path`], with the volume's
+    /// device instead of a drive letter, for opening the file without the
+    /// object manager's drive-letter links.
+    ///
+    /// # Errors
+    ///
+    /// [`io::ErrorKind::PermissionDenied`] unless the handle was opened with
+    /// [`ProcessAccess::Inspect`]; otherwise the Win32 error.
+    pub fn native_image_path(&self) -> io::Result<OsString> {
+        self.image_name(PROCESS_NAME_NATIVE)
+    }
+
+    /// The image name in `format`, from `QueryFullProcessImageNameW`.
+    fn image_name(&self, format: PROCESS_NAME_FORMAT) -> io::Result<OsString> {
         self.require(ProcessAccess::Inspect)?;
         let mut capacity = FIRST_PATH_CAPACITY;
         loop {
@@ -179,12 +200,7 @@ impl ProcessHandle {
             // lives past the call; `size` is a valid in/out place for its
             // length.
             let queried = unsafe {
-                QueryFullProcessImageNameW(
-                    self.raw(),
-                    PROCESS_NAME_WIN32,
-                    buffer.as_mut_ptr(),
-                    &raw mut size,
-                )
+                QueryFullProcessImageNameW(self.raw(), format, buffer.as_mut_ptr(), &raw mut size)
             };
             if queried != FALSE {
                 let length = usize::try_from(size)
@@ -201,6 +217,37 @@ impl ProcessHandle {
             }
             capacity = MAX_PATH_CAPACITY;
         }
+    }
+
+    /// When the process was created, in 100 ns units since 1601 (a
+    /// `FILETIME`), from `GetProcessTimes`. With the process id, it names a
+    /// process for good: ids are reused, but not at the same creation time.
+    ///
+    /// # Errors
+    ///
+    /// [`io::ErrorKind::PermissionDenied`] unless the handle was opened with
+    /// [`ProcessAccess::Inspect`]; otherwise the Win32 error.
+    pub fn creation_time(&self) -> io::Result<u64> {
+        self.require(ProcessAccess::Inspect)?;
+        let mut creation = FILETIME::default();
+        let mut exit = FILETIME::default();
+        let mut kernel = FILETIME::default();
+        let mut user = FILETIME::default();
+        // SAFETY: the handle is open with `PROCESS_QUERY_LIMITED_INFORMATION`;
+        // the four `FILETIME`s are live, aligned places for what it writes.
+        let read = unsafe {
+            GetProcessTimes(
+                self.raw(),
+                &raw mut creation,
+                &raw mut exit,
+                &raw mut kernel,
+                &raw mut user,
+            )
+        };
+        if read == FALSE {
+            return Err(io::Error::last_os_error());
+        }
+        Ok((u64::from(creation.dwHighDateTime) << 32) | u64::from(creation.dwLowDateTime))
     }
 
     /// Whether the process is a protected process (PPL or full protection),
@@ -299,6 +346,17 @@ mod tests {
             path.to_string_lossy().to_lowercase(),
             exe.to_string_lossy().to_lowercase()
         );
+        let native = process.native_image_path().expect("reads the native path");
+        let native = native.to_string_lossy().to_lowercase();
+        assert!(native.starts_with(r"\device\"), "{native}");
+        let tail = exe.to_string_lossy().to_lowercase();
+        assert!(
+            native.ends_with(tail.get(2..).expect("a drive path")),
+            "{native}"
+        );
+        let created = process.creation_time().expect("reads the creation time");
+        assert!(created > 0);
+        assert_eq!(process.creation_time().expect("reads it again"), created);
         assert!(!process.is_protected().expect("reads the protection"));
         assert!(!process.has_exited().expect("waits"));
     }

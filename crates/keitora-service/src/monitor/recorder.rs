@@ -2,8 +2,12 @@
 
 //! Recording blocks off the enforcement path: the monitor's thread puts
 //! each block on a bounded queue without waiting, and a thread of its own
-//! records it in the store and publishes it, which may wait on the engine's
-//! lock and SQLite (ADR-0017, ADR-0018).
+//! records what is queued in the store and publishes it, which may wait on
+//! the engine's lock and SQLite (ADR-0017, ADR-0018). It records up to
+//! [`BATCH_LEN`] blocks at a time, in one transaction under one hold of the
+//! engine's lock, so that a program relaunched in a loop costs one flushed
+//! commit per batch, not per block, and leaves the lock to clients between
+//! batches.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
@@ -20,6 +24,9 @@ use crate::store::{BlockEvent, TargetKind};
 /// SQLite's whole busy timeout (5 s) fills it only if more than 200 blocks a
 /// second are made meanwhile.
 pub(super) const QUEUE_LEN: usize = 1024;
+
+/// The most blocks recorded in one transaction.
+pub(super) const BATCH_LEN: usize = 64;
 
 /// One ended process, waiting to be recorded.
 #[derive(Debug)]
@@ -94,8 +101,9 @@ impl Recorder {
     }
 }
 
-/// Records each block of `records` until the queue is closed. A panic while
-/// recording one is logged, and the next one is recorded as usual.
+/// Records the blocks of `records`, in batches of what is queued, until
+/// the queue is closed. A panic while recording a batch is logged, and the
+/// next one is recorded as usual.
 fn record_until_closed(
     engine: &ServiceEngine,
     records: &Receiver<BlockRecord>,
@@ -103,9 +111,18 @@ fn record_until_closed(
     stopping: &AtomicBool,
 ) {
     let mut not_recorded: u64 = 0;
-    while let Ok(record) = records.recv() {
+    let mut batch = Vec::with_capacity(BATCH_LEN);
+    while let Ok(first) = records.recv() {
+        batch.clear();
+        batch.push(first);
+        while batch.len() < BATCH_LEN
+            && let Ok(next) = records.try_recv()
+        {
+            batch.push(next);
+        }
         if stopping.load(Ordering::SeqCst) {
-            not_recorded = not_recorded.saturating_add(1);
+            let count = u64::try_from(batch.len()).unwrap_or(u64::MAX);
+            not_recorded = not_recorded.saturating_add(count);
             continue;
         }
         let lost = dropped.swap(0, Ordering::Relaxed);
@@ -115,13 +132,16 @@ fn record_until_closed(
                 "blocks were made faster than they could be recorded; some weren't recorded"
             );
         }
-        let event = BlockEvent {
-            at: record.at,
-            kind: TargetKind::App,
-            target: record.target,
-        };
-        if catch_unwind(AssertUnwindSafe(|| engine.record_block(&event))).is_err() {
-            tracing::error!("recording a block panicked; the next one is recorded as usual");
+        let events: Vec<BlockEvent> = batch
+            .drain(..)
+            .map(|record| BlockEvent {
+                at: record.at,
+                kind: TargetKind::App,
+                target: record.target,
+            })
+            .collect();
+        if catch_unwind(AssertUnwindSafe(|| engine.record_blocks(&events))).is_err() {
+            tracing::error!("recording blocks panicked; the next ones are recorded as usual");
         }
     }
     let lost = not_recorded.saturating_add(dropped.swap(0, Ordering::Relaxed));

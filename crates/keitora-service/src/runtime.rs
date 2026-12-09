@@ -11,10 +11,12 @@
 //!    keeps running and tries again every [`PIPE_RETRY`]: what the engine
 //!    enforces must never depend on the pipe (ADR-0015).
 //! 3. It starts the [`ProcessMonitor`] on the engine, for the [`Owner`] its
-//!    mode gives: the interactive user in service mode, its own user under
-//!    `--console`. If the monitor can't start, it tries again every tick.
+//!    mode gives: whoever started the session in service mode, its own
+//!    user under `--console`. If the monitor can't start, it tries again every tick.
 //! 4. It calls [`ServiceEngine::tick`] every [`TICK_INTERVAL`] until it is
 //!    told to stop; a tick that panics is logged, and the next one runs.
+//!    Each tick also checks that the monitor's scans still finish
+//!    ([`ProcessMonitor::check_progress`]).
 //! 5. When told to stop, it closes the pipe, stops the monitor and saves a
 //!    last checkpoint.
 //!
@@ -175,6 +177,9 @@ fn serve(
         }
         if catch_unwind(AssertUnwindSafe(|| engine.tick())).is_err() {
             tracing::error!("a tick of the engine panicked; the next one runs as usual");
+        }
+        if let Some(monitor) = monitor.as_mut() {
+            monitor.check_progress();
         }
         match stop.recv_timeout(TICK_INTERVAL) {
             Ok(reason) => break reason,

@@ -21,6 +21,13 @@
 //!   be written to a connection is capped at [`MAX_PENDING_BYTES`], and a
 //!   connection over the cap is closed.
 //!
+//! For `StartSession` only, the server also identifies the client: the user
+//! and session of the token Windows captured when the client opened the
+//! pipe, read on a short-lived thread that impersonates it at the
+//! identification level ([`ClientIdentity`], `keitora_sys::named_pipe::
+//! client_token`), never anything the client sends. The handler binds the
+//! session to that identity (ADR-0018).
+//!
 //! The server owns `Subscribe`: it answers [`Response::Subscribed`] itself
 //! and sends every event given to [`PipeServer::publish`] to the connections
 //! that subscribed. Every other valid request goes to the handler, which
@@ -36,6 +43,7 @@
 
 use std::collections::HashMap;
 use std::io;
+use std::os::windows::io::{AsHandle as _, OwnedHandle};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread::JoinHandle;
@@ -45,8 +53,8 @@ use keitora_ipc::{
     Envelope, Event, FrameReader, Message, MessageId, ProtocolError, Request, Response, decode,
     encode,
 };
-use keitora_sys::named_pipe::{CLIENT_ACCESS, create_server};
-use keitora_sys::security::{SecurityDescriptor, current_process_sid};
+use keitora_sys::named_pipe::{CLIENT_ACCESS, client_token, create_server};
+use keitora_sys::security::{SecurityDescriptor, Token, current_process_sid};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, WriteHalf};
 use tokio::net::windows::named_pipe::{NamedPipeServer, PipeMode, ServerOptions};
 use tokio::runtime::Builder;
@@ -187,6 +195,67 @@ const RETRY_DELAY: Duration = Duration::from_millis(500);
 pub trait RequestHandler: Send + Sync + 'static {
     /// Handles one request that already passed `keitora-ipc`'s validation.
     fn handle(&self, request: Request) -> Response;
+
+    /// Handles one request from the pipe client `client`: whoever opened
+    /// the connection, as Windows identifies it, never what the client says.
+    ///
+    /// The server identifies the client only for `StartSession`, the one
+    /// request whose effect depends on who sends it (the session is bound to
+    /// its starter, ADR-0018); for every other request, and when the client
+    /// can't be identified, `client` is `None`. The default ignores it and
+    /// calls [`RequestHandler::handle`].
+    fn handle_from(&self, client: Option<&ClientIdentity>, request: Request) -> Response {
+        let _ = client;
+        self.handle(request)
+    }
+}
+
+/// Who a pipe client is: the user and the Terminal Services session of the
+/// token Windows captured when the client opened the pipe
+/// ([`keitora_sys::named_pipe::client_token`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClientIdentity {
+    /// The token user's SID, in text form, such as `S-1-5-21-…-1001`.
+    pub sid: String,
+    /// The Terminal Services session the client runs in.
+    pub session_id: u32,
+}
+
+impl ClientIdentity {
+    /// The identity of `token`.
+    ///
+    /// # Errors
+    ///
+    /// The Win32 error if the token can't be read.
+    pub fn of_token(token: &Token) -> io::Result<Self> {
+        Ok(Self {
+            sid: token.user_sid()?,
+            session_id: token.session_id()?,
+        })
+    }
+
+    /// The identity of the current process: who a request handled in the
+    /// process itself, without a pipe, comes from.
+    ///
+    /// # Errors
+    ///
+    /// The Win32 error if the process's token can't be read.
+    pub fn of_current_process() -> io::Result<Self> {
+        Self::of_token(&Token::of_current_process()?)
+    }
+
+    /// The identity of the client of the server end `pipe`, or `None`, with
+    /// the failure logged, if it can't be read.
+    fn of_pipe_client(pipe: &OwnedHandle) -> Option<Self> {
+        let identity = client_token(pipe.as_handle()).and_then(|token| Self::of_token(&token));
+        match identity {
+            Ok(identity) => Some(identity),
+            Err(error) => {
+                tracing::warn!("couldn't identify a pipe client: {error}");
+                None
+            }
+        }
+    }
 }
 
 /// Why a [`PipeServer`] couldn't start.
@@ -568,6 +637,9 @@ async fn serve(
     shared: Arc<Shared>,
     mut stop: watch::Receiver<bool>,
 ) {
+    // A second handle to this connection, to identify its client later;
+    // without one, the client is never identified.
+    let identity_handle = pipe.as_handle().try_clone_to_owned().ok().map(Arc::new);
     let (mut reader, writer) = tokio::io::split(pipe);
     let (outbox, frames) = Outbox::new();
     let writer = tokio::spawn(write_frames(writer, frames, Arc::clone(&outbox)));
@@ -577,6 +649,7 @@ async fn serve(
         outbox: Arc::clone(&outbox),
         handler,
         shared: Arc::clone(&shared),
+        identity_handle,
     };
     let mut frames = FrameReader::new();
     let mut limiter = RateLimiter::new(Instant::now());
@@ -618,6 +691,8 @@ struct Connection {
     outbox: Arc<Outbox>,
     handler: Arc<dyn RequestHandler>,
     shared: Arc<Shared>,
+    /// A handle to the pipe, for identifying the client.
+    identity_handle: Option<Arc<OwnedHandle>>,
 }
 
 impl Connection {
@@ -656,7 +731,18 @@ impl Connection {
             Message::Request(request) => {
                 let handler = Arc::clone(&self.handler);
                 let request = request.clone();
-                match tokio::task::spawn_blocking(move || handler.handle(request)).await {
+                // Only a start depends on who sends it (ADR-0018).
+                let identity_handle = match request {
+                    Request::StartSession { .. } => self.identity_handle.clone(),
+                    _ => None,
+                };
+                let handled = tokio::task::spawn_blocking(move || {
+                    let client = identity_handle
+                        .as_deref()
+                        .and_then(ClientIdentity::of_pipe_client);
+                    handler.handle_from(client.as_ref(), request)
+                });
+                match handled.await {
                     Ok(response) => (response, false),
                     Err(_) => {
                         tracing::error!("the request handler panicked");

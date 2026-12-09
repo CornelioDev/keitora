@@ -67,16 +67,25 @@
 //!
 //! # Enforcement (T-2.6, ADR-0018)
 //!
-//! At the end of every request and tick, under the lock, the engine
-//! publishes what must be blocked as an immutable [`Enforcement`]: the
-//! session's blocklist during focus, paused or not, and during a break when
-//! the blocklist sets `block_during_breaks`; nothing otherwise. A copy is
-//! replaced only when that changes: a start, a phase change, the end of a
-//! session, or an edit of the running session's blocklist (only an
-//! unlocked session allows one; deleting it leaves the session enforcing
-//! nothing). The process monitor reads it with
-//! [`ServiceEngine::enforcement`], which never takes the engine's lock, and
-//! records its blocks through a thread of its own, which does.
+//! Right after every change to the session, under the lock and before any
+//! event, save or answer, the engine publishes the session as an immutable
+//! [`Enforcement`]: a copy of the core engine, the session's blocklist and
+//! its owner. From the clock alone, [`Enforcement::blocking_at`] tells what
+//! is blocked at any instant: the blocklist during focus, paused or not,
+//! and during a break when the blocklist sets `block_during_breaks`;
+//! nothing otherwise. So a phase change needs no new copy, and reaches the
+//! monitor even while a save makes the engine's lock wait. A copy is
+//! replaced by a start, a pause or resume, a skipped break, the end of a
+//! session, or an edit of the running session's blocklist (only an unlocked
+//! session allows one; deleting it leaves the session enforcing nothing).
+//! The process monitor reads it with [`ServiceEngine::enforcement`], which
+//! never takes the engine's lock, and records its blocks through a thread
+//! of its own, which does.
+//!
+//! The owner is who started the session, as the pipe server identified the
+//! client ([`RequestHandler::handle_from`]); a request handled in this
+//! process without a pipe comes from the process itself. A start whose
+//! client couldn't be identified is refused with [`ProtocolError::Internal`].
 //!
 //! # Logs
 //!
@@ -87,7 +96,7 @@
 //! when it works, not on every retry.
 
 use std::fmt;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use keitora_core::clock::{Clock, MonotonicInstant};
@@ -102,7 +111,7 @@ use keitora_ipc::{
     TargetKind as IpcTargetKind, ValidatedBlocklist, ValidationKind,
 };
 
-use crate::pipe::RequestHandler;
+use crate::pipe::{ClientIdentity, RequestHandler};
 use crate::store::{
     BlockEvent, BlocklistSummary as StoredSummary, SessionOutcome, SessionRecord, Settings, Store,
     StoreError, TargetKind,
@@ -111,8 +120,8 @@ use crate::store::{
 mod enforcement;
 mod stop_text;
 
-pub use self::enforcement::Enforcement;
 use self::enforcement::Published;
+pub use self::enforcement::{Blocking, Enforcement};
 use self::stop_text::StopText;
 
 /// Logs a failed save of the snapshot: at `WARN` when saves start failing,
@@ -178,9 +187,12 @@ pub struct ServiceEngine {
     events: Arc<dyn EventSink>,
     /// Everything that changes, behind one lock.
     state: Mutex<State>,
-    /// What must be blocked, published for the process monitor whenever it
-    /// changes, and read without `state`'s lock.
+    /// What must be blocked, published for the process monitor whenever the
+    /// session changes, and read without `state`'s lock.
     enforcement: Published,
+    /// Who a request handled in this process, without a pipe, comes from:
+    /// the process itself, read once.
+    own_identity: OnceLock<Option<ClientIdentity>>,
 }
 
 impl fmt::Debug for ServiceEngine {
@@ -211,7 +223,15 @@ struct Session {
     blocklist_id: String,
     /// That blocklist as stored: read when the session starts, replaced
     /// when an edit stores it again, `None` once it is deleted.
+    ///
+    /// T-2.7: restoring a session after a restart must load it again from
+    /// the store by `blocklist_id`, and restore `owner` too, or a restored
+    /// session, strict ones included, enforces nothing (ADR-0018).
     blocklist: Option<Arc<Blocklist>>,
+    /// Who started the session, as the pipe identified them: the monitor
+    /// ends only their processes, in their session (ADR-0018). Not
+    /// persisted yet: T-2.7 must store it with the snapshot.
+    owner: ClientIdentity,
     /// Its durations and cycles.
     preset: PomodoroPreset,
     /// How it is locked.
@@ -291,6 +311,7 @@ impl ServiceEngine {
             clock,
             events,
             enforcement: Published::default(),
+            own_identity: OnceLock::new(),
             state: Mutex::new(State {
                 store,
                 engine: Engine::new(),
@@ -333,7 +354,6 @@ impl ServiceEngine {
                 "a checkpoint still can't be saved"
             );
         }
-        self.publish_enforcement(&state);
     }
 
     /// Saves a checkpoint now if a session is active, or if a save is owed,
@@ -355,7 +375,6 @@ impl ServiceEngine {
                 "the last checkpoint still can't be saved"
             );
         }
-        self.publish_enforcement(&state);
     }
 
     /// The engine's lock. A thread that panicked while holding it leaves
@@ -370,57 +389,74 @@ impl ServiceEngine {
     // Enforcement (T-2.6, ADR-0018)
     // -----------------------------------------------------------------------
 
-    /// What must be blocked now, as last published: an immutable copy that
-    /// every request and tick replaces when it changes, before it returns.
+    /// The session to enforce, as last published: an immutable copy that
+    /// every change to the session replaces as soon as the session changes,
+    /// before any event, save or answer. Its
+    /// [`Enforcement::blocking_at`] tells, from the service's clock
+    /// alone, what is blocked at any instant, phase changes included.
     ///
     /// It never waits on the engine's lock, the store or the logs, so the
-    /// process monitor reads it on every scan (ADR-0017). Two reads return
-    /// the same `Arc` until something changes.
+    /// process monitor reads it on every scan (ADR-0017, ADR-0018). Two
+    /// reads return the same `Arc` until the session changes.
     #[must_use]
     pub fn enforcement(&self) -> Arc<Enforcement> {
         self.enforcement.get()
     }
 
-    /// The wall time of the service's one clock, for the time of a block.
-    /// It takes no lock of the engine's.
-    pub(crate) fn wall_time(&self) -> SystemTime {
-        self.clock.wall()
+    /// The service's one clock, for [`Enforcement::blocking_at`] and the
+    /// time of a block. Reading it takes no lock of the engine's.
+    pub(crate) fn clock(&self) -> &(dyn Clock + Send + Sync) {
+        &*self.clock
     }
 
-    /// Records `event` in the store and publishes it as
-    /// [`Event::TargetBlocked`]. It takes the engine's lock and may wait on
-    /// the store, so only a thread off the enforcement path calls it.
+    /// Records `events` in the store, in one transaction, and publishes
+    /// each as [`Event::TargetBlocked`]. It takes the engine's lock once and
+    /// may wait on the store, so only a thread off the enforcement path
+    /// calls it.
     ///
-    /// The event is published even if the store can't record it; the
-    /// failure is logged, without the event.
-    pub(crate) fn record_block(&self, event: &BlockEvent) {
+    /// The events are published even if the store can't record them; the
+    /// failure is logged, without the events.
+    pub(crate) fn record_blocks(&self, events: &[BlockEvent]) {
         let state = &mut *self.lock();
-        if let Err(error) = state.store.record_block_event(event) {
-            tracing::warn!("couldn't record a block event: {}", describe(&error));
+        if let Err(error) = state.store.record_block_events(events) {
+            tracing::warn!("couldn't record block events: {}", describe(&error));
         }
-        self.events.publish(Event::TargetBlocked {
-            event: block_event(event.clone()),
-        });
+        for event in events {
+            self.events.publish(Event::TargetBlocked {
+                event: block_event(event.clone()),
+            });
+        }
     }
 
-    /// Publishes what must be blocked, from the session and the phase last
-    /// published: the session's blocklist during focus, paused or not, and
-    /// during a break when the blocklist blocks during breaks; otherwise
-    /// nothing. Called at the end of every request and tick, under the lock,
-    /// so changes reach the monitor in order.
+    /// Publishes the session as it is now for enforcement, or nothing if
+    /// there is none. Called under the lock right after every change to the
+    /// session, before its events and its save, so a change reaches the
+    /// monitor even while the store makes the rest wait.
     fn publish_enforcement(&self, state: &State) {
-        let blocks_now = |blocklist: &&Arc<Blocklist>| match state.shown.phase {
-            CorePhase::Focus => true,
-            CorePhase::ShortBreak | CorePhase::LongBreak => blocklist.block_during_breaks,
-            CorePhase::Idle => false,
+        let enforcement = match &state.session {
+            Some(session) => Enforcement::session(
+                state.engine.clone(),
+                session.blocklist.clone(),
+                session.owner.clone(),
+            ),
+            None => Enforcement::idle(),
         };
-        let blocklist = state
-            .session
+        self.enforcement.publish(enforcement);
+    }
+
+    /// Who requests handled in this process without a pipe come from: the
+    /// process itself. `None`, with the failure logged once, if its token
+    /// can't be read; a start is then refused.
+    fn own_identity(&self) -> Option<&ClientIdentity> {
+        self.own_identity
+            .get_or_init(|| match ClientIdentity::of_current_process() {
+                Ok(identity) => Some(identity),
+                Err(error) => {
+                    tracing::error!("couldn't read the service's own identity: {error}");
+                    None
+                }
+            })
             .as_ref()
-            .and_then(|session| session.blocklist.as_ref())
-            .filter(blocks_now)
-            .map(Arc::clone);
-        self.enforcement.publish(Enforcement::new(blocklist));
     }
 
     /// Publishes and records what time did since the last observation, and
@@ -454,6 +490,7 @@ impl ServiceEngine {
     /// Publishes the state after a request changed the session, and saves
     /// it.
     fn changed(&self, state: &mut State) {
+        self.publish_enforcement(state);
         let status = state.engine.status(&*self.clock);
         state.shown = Shown::of(&status);
         self.events.publish(Event::StateChanged {
@@ -475,6 +512,8 @@ impl ServiceEngine {
         let Some(session) = state.session.take() else {
             return;
         };
+        // Enforcement ends before anything waits on the store.
+        self.publish_enforcement(state);
         let record = SessionRecord {
             started_at: session.started_at,
             blocklist_id: session.blocklist_id.clone(),
@@ -549,6 +588,7 @@ impl ServiceEngine {
         &self,
         state: &mut State,
         status: &Status,
+        client: Option<&ClientIdentity>,
         blocklist_id: String,
         preset: PomodoroPreset,
         lock: LockKind,
@@ -571,6 +611,12 @@ impl ServiceEngine {
             })?),
             _ => None,
         };
+        // Fail closed: a session nobody can be named the owner of would
+        // bind no processes, or the wrong ones (ADR-0018).
+        let Some(owner) = client.cloned() else {
+            tracing::warn!("a session start was refused: its client couldn't be identified");
+            return Err(ProtocolError::Internal);
+        };
 
         let before = state.engine.clone();
         let checkpoint_before = state.checkpoint;
@@ -585,7 +631,10 @@ impl ServiceEngine {
             lock,
             started_at: self.clock.wall(),
             stop_text,
+            owner,
         });
+        // Before the save, which may wait on the store (ADR-0018, M1).
+        self.publish_enforcement(state);
         let strict = state.engine.can_stop(&*self.clock).is_err();
         if let Err(failure) = self.save(state) {
             if strict {
@@ -598,6 +647,7 @@ impl ServiceEngine {
                 // owed for it: a tick must not save the idle engine over a
                 // stored snapshot.
                 state.checkpoint = checkpoint_before;
+                self.publish_enforcement(state);
                 tracing::warn!(
                     error = %describe(&failure.error),
                     "a strict session was refused: its snapshot couldn't be saved"
@@ -700,6 +750,7 @@ impl ServiceEngine {
             // Only an unlocked session gets here: a strict one refused the
             // edit above. Enforcement picks up the new targets.
             session.blocklist = Some(Arc::new(blocklist));
+            self.publish_enforcement(state);
         }
         self.events.publish(Event::BlocklistChanged { id });
         Ok(Response::Ok)
@@ -718,6 +769,7 @@ impl ServiceEngine {
                 {
                     // An unlocked session goes on, enforcing nothing.
                     session.blocklist = None;
+                    self.publish_enforcement(state);
                 }
                 self.events.publish(Event::BlocklistChanged { id });
                 Ok(Response::Ok)
@@ -748,7 +800,15 @@ impl ServiceEngine {
 }
 
 impl RequestHandler for ServiceEngine {
+    /// Handles `request` as coming from this process itself: a start binds
+    /// the session to the process's own user and session.
     fn handle(&self, request: Request) -> Response {
+        self.handle_from(self.own_identity(), request)
+    }
+
+    /// Handles `request` from `client`; a start binds the session to
+    /// `client`, and is refused without one.
+    fn handle_from(&self, client: Option<&ClientIdentity>, request: Request) -> Response {
         let mut guard = self.lock();
         let state = &mut *guard;
         let status = self.observe(state);
@@ -761,7 +821,7 @@ impl RequestHandler for ServiceEngine {
                     blocklist_id,
                     preset,
                     lock,
-                } => self.start(state, &status, blocklist_id, preset, lock),
+                } => self.start(state, &status, client, blocklist_id, preset, lock),
                 Request::StopSession { text } => self.stop(state, &status, text.as_deref()),
                 Request::PauseSession => state
                     .engine
@@ -815,9 +875,6 @@ impl RequestHandler for ServiceEngine {
                     Err(ProtocolError::Internal)
                 }
             };
-        // Before the answer: once a client sees `Ok`, the monitor sees the
-        // change too.
-        self.publish_enforcement(state);
         answer.unwrap_or_else(|error| Response::Error { error })
     }
 }
@@ -1510,12 +1567,12 @@ mod tests {
         );
     }
 
-    /// The id of the blocklist the engine publishes for enforcement.
+    /// The id of the blocklist the published enforcement blocks now.
     fn enforced(h: &Harness) -> Option<String> {
         h.engine
             .enforcement()
-            .blocklist()
-            .map(|blocklist| blocklist.id.clone())
+            .blocking_at(&*h.clock)
+            .map(|blocking| blocking.blocklist().id.clone())
     }
 
     fn put_work(h: &Harness, block_during_breaks: bool, pattern: &str) {
@@ -1602,7 +1659,9 @@ mod tests {
         let after = h.engine.enforcement();
         assert!(!Arc::ptr_eq(&before, &after), "a new copy is published");
         assert_eq!(
-            after.blocklist().map(|blocklist| blocklist.targets.clone()),
+            after
+                .blocking_at(&*h.clock)
+                .map(|blocking| blocking.blocklist().targets.clone()),
             Some(vec![Target::Site {
                 pattern: SitePattern::new("example.org"),
             }])
@@ -1639,7 +1698,7 @@ mod tests {
             kind: TargetKind::App,
             target: "Game".to_owned(),
         };
-        h.engine.record_block(&event);
+        h.engine.record_blocks(std::slice::from_ref(&event));
         assert_eq!(
             h.engine
                 .lock()
@@ -1655,6 +1714,96 @@ mod tests {
                 event: block_event(event),
             }]
         );
-        assert_eq!(h.engine.wall_time(), UNIX_EPOCH);
+        assert_eq!(h.engine.clock().wall(), UNIX_EPOCH);
+    }
+
+    #[test]
+    fn a_phase_change_reaches_enforcement_while_the_store_is_held() {
+        let h = harness("enforcement-store-held");
+        h.start(
+            PomodoroPreset::new(1, 1, 1, 2).expect("valid"),
+            LockKind::None,
+        );
+        assert_eq!(enforced(&h).as_deref(), Some("work"));
+        // Another connection holds the write lock: every save waits for
+        // SQLite's busy timeout.
+        let lock = rusqlite::Connection::open(h.dir.join(crate::store::DB_FILE_NAME))
+            .expect("opens the file directly");
+        lock.execute_batch("BEGIN IMMEDIATE")
+            .expect("takes the lock");
+        h.clock.advance(Duration::from_secs(61));
+        std::thread::scope(|scope| {
+            // The tick sees the break and waits on the store to save it,
+            // holding the engine's lock.
+            let ticking = scope.spawn(|| h.engine.tick());
+            std::thread::sleep(Duration::from_millis(200));
+            assert!(!ticking.is_finished(), "the tick waits on the store");
+            assert_eq!(
+                enforced(&h),
+                None,
+                "the break lifts blocking with no tick or save done"
+            );
+            lock.execute_batch("ROLLBACK").expect("releases the lock");
+        });
+    }
+
+    #[test]
+    fn a_start_from_an_unidentified_client_is_refused() {
+        let h = harness("unidentified-start");
+        assert_eq!(
+            h.engine.handle_from(
+                None,
+                Request::StartSession {
+                    blocklist_id: "work".to_owned(),
+                    preset: PomodoroPreset::default(),
+                    lock: LockKind::UntilTimerEnds,
+                }
+            ),
+            Response::Error {
+                error: ProtocolError::Internal
+            }
+        );
+        assert_eq!(
+            h.engine.lock().engine.status(&*h.clock).phase(),
+            CorePhase::Idle
+        );
+        assert_eq!(enforced(&h), None);
+        assert_eq!(h.stored().map(|bound| bound.state.is_idle()), Some(true));
+    }
+
+    #[test]
+    fn the_session_is_bound_to_the_client_that_started_it() {
+        let h = harness("session-owner");
+        let client = ClientIdentity {
+            sid: "S-1-5-21-1-2-3-1001".to_owned(),
+            session_id: 7,
+        };
+        assert_eq!(
+            h.engine.handle_from(
+                Some(&client),
+                Request::StartSession {
+                    blocklist_id: "work".to_owned(),
+                    preset: PomodoroPreset::default(),
+                    lock: LockKind::None,
+                }
+            ),
+            Response::Ok
+        );
+        let enforcement = h.engine.enforcement();
+        let blocking = enforcement.blocking_at(&*h.clock).expect("focus blocks");
+        assert_eq!(blocking.owner(), &client);
+
+        // A request without a pipe comes from this process.
+        assert_eq!(
+            h.engine.handle(Request::StopSession { text: None }),
+            Response::Ok
+        );
+        h.start(PomodoroPreset::default(), LockKind::None);
+        let enforcement = h.engine.enforcement();
+        let blocking = enforcement.blocking_at(&*h.clock).expect("focus blocks");
+        assert_eq!(
+            blocking.owner(),
+            &ClientIdentity::of_current_process().expect("reads")
+        );
     }
 }
