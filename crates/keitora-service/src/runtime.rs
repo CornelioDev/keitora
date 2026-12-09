@@ -10,14 +10,18 @@
 //!    created, for instance because another process serves its name, it
 //!    keeps running and tries again every [`PIPE_RETRY`]: what the engine
 //!    enforces must never depend on the pipe (ADR-0015).
-//! 3. It calls [`ServiceEngine::tick`] every [`TICK_INTERVAL`] until it is
+//! 3. It starts the [`ProcessMonitor`] on the engine, for the [`Owner`] its
+//!    mode gives: the interactive user in service mode, its own user under
+//!    `--console`. If the monitor can't start, it tries again every tick.
+//! 4. It calls [`ServiceEngine::tick`] every [`TICK_INTERVAL`] until it is
 //!    told to stop; a tick that panics is logged, and the next one runs.
-//! 4. When told to stop, it closes the pipe and saves a last checkpoint.
+//! 5. When told to stop, it closes the pipe, stops the monitor and saves a
+//!    last checkpoint.
 //!
 //! If the store can't be opened, or its snapshot can't be read, the service
 //! runs without its engine and without the pipe until it is stopped, and
 //! logs why. That keeps a stored session from being overwritten, but
-//! enforces nothing: T-2.7 revisits it (ADR-0017). The process monitor joins in T-2.6.
+//! enforces nothing: T-2.7 revisits it (ADR-0017).
 
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -33,6 +37,7 @@ use keitora_sys::console::StopKey;
 use crate::clock::SystemClock;
 use crate::engine::{self, EngineStartError, EventSink, ServiceEngine};
 use crate::error_chain;
+use crate::monitor::{Owner, ProcessMonitor};
 use crate::pipe::{PIPE_NAME, PipeServer, RequestHandler};
 use crate::store::Store;
 
@@ -70,11 +75,19 @@ impl fmt::Display for StopReason {
 /// Runs the service, with its files in `data_dir`, until a [`StopReason`]
 /// arrives on `stop`, and returns it.
 ///
+/// The process monitor ends `owner`'s blocked processes; with no `owner`,
+/// as when console mode can't read its own user, it doesn't run, and
+/// nothing is ended.
+///
 /// With no `data_dir`, as when `%ProgramData%` isn't set, it runs without
 /// the engine (see the [module documentation](self)). If every sender of
 /// `stop` is dropped, it returns [`StopReason::NoStopSource`] rather than
 /// run with no way to stop.
-pub fn run(stop: &Receiver<StopReason>, data_dir: Option<&Path>) -> StopReason {
+pub fn run(
+    stop: &Receiver<StopReason>,
+    data_dir: Option<&Path>,
+    owner: Option<Owner>,
+) -> StopReason {
     tracing::info!("running");
     let started = match data_dir {
         Some(data_dir) => start_engine(data_dir),
@@ -84,7 +97,7 @@ pub fn run(stop: &Receiver<StopReason>, data_dir: Option<&Path>) -> StopReason {
         }
     };
     let reason = match started {
-        Some((engine, events)) => serve(stop, &engine, &events),
+        Some((engine, events)) => serve(stop, &engine, &events, owner.as_ref()),
         None => stop.recv().unwrap_or(StopReason::NoStopSource),
     };
     tracing::info!("stopping: {reason}");
@@ -122,12 +135,19 @@ fn start_engine(data_dir: &Path) -> Option<(Arc<ServiceEngine>, Arc<PipeEvents>)
     }
 }
 
-/// Serves `engine` on the pipe and ticks it until a stop request arrives.
+/// Serves `engine` on the pipe, runs the process monitor for `owner` on it,
+/// and ticks it until a stop request arrives.
 fn serve(
     stop: &Receiver<StopReason>,
     engine: &Arc<ServiceEngine>,
     events: &PipeEvents,
+    owner: Option<&Owner>,
 ) -> StopReason {
+    if owner.is_none() {
+        tracing::error!("no user to enforce on, so the process monitor doesn't run");
+    }
+    let mut monitor: Option<ProcessMonitor> = None;
+    let mut monitor_failed = false;
     let retry_ticks = PIPE_RETRY
         .as_secs()
         .checked_div(TICK_INTERVAL.as_secs())
@@ -136,6 +156,11 @@ fn serve(
     let mut pipe_failures: u32 = 0;
     let mut ticks_to_retry: u64 = 0;
     let reason = loop {
+        if monitor.is_none()
+            && let Some(owner) = owner
+        {
+            monitor = start_monitor(engine, owner, &mut monitor_failed);
+        }
         if !events.is_serving() {
             if ticks_to_retry == 0 {
                 if events.serve(engine, pipe_failures) {
@@ -158,10 +183,44 @@ fn serve(
         }
     };
     events.stop_serving();
+    if let Some(monitor) = monitor {
+        monitor.shutdown();
+    }
     if catch_unwind(AssertUnwindSafe(|| engine.checkpoint())).is_err() {
         tracing::error!("the last checkpoint panicked");
     }
     reason
+}
+
+/// Starts the process monitor on `engine` for `owner`, or returns `None` if
+/// it can't. `failed` says whether the attempt before failed too, so that
+/// only the first failure of a row is logged as an error.
+fn start_monitor(
+    engine: &Arc<ServiceEngine>,
+    owner: &Owner,
+    failed: &mut bool,
+) -> Option<ProcessMonitor> {
+    match ProcessMonitor::start(Arc::clone(engine), owner.clone()) {
+        Ok(monitor) => {
+            *failed = false;
+            Some(monitor)
+        }
+        Err(error) => {
+            if *failed {
+                tracing::debug!(
+                    "still couldn't start the process monitor: {}",
+                    error_chain(&error)
+                );
+            } else {
+                tracing::error!(
+                    "couldn't start the process monitor, trying again every tick: {}",
+                    error_chain(&error)
+                );
+            }
+            *failed = true;
+            None
+        }
+    }
 }
 
 /// Sends the engine's events to the subscribers of the pipe server, while
@@ -244,14 +303,14 @@ mod tests {
         sender
             .send(StopReason::ServiceControl)
             .expect("the receiver is alive");
-        assert_eq!(run(&receiver, None), StopReason::StdinClosed);
+        assert_eq!(run(&receiver, None, None), StopReason::StdinClosed);
     }
 
     #[test]
     fn run_returns_when_nothing_can_stop_it_any_more() {
         let (sender, receiver) = mpsc::channel();
         drop(sender);
-        assert_eq!(run(&receiver, None), StopReason::NoStopSource);
+        assert_eq!(run(&receiver, None, None), StopReason::NoStopSource);
     }
 
     #[test]

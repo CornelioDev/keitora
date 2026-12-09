@@ -18,6 +18,7 @@ use std::sync::mpsc::{self, Sender};
 use std::thread;
 
 use crate::data_dir::{default_data_dir, logs_dir};
+use crate::monitor::Owner;
 use crate::runtime::{self, StopReason};
 use crate::{error_chain, logging, print_error};
 
@@ -51,7 +52,19 @@ pub fn run(data_dir: Option<PathBuf>, dll_search_restricted: io::Result<()>) -> 
     let (stop, stop_requests) = mpsc::channel();
     stop_when_stdin_closes(stop.clone());
     stop_on_stop_keys(stop);
-    runtime::run(&stop_requests, data_dir.ok().as_deref());
+    // Console mode runs as the interactive user, so it ends that user's own
+    // processes, in its own session.
+    let owner = match Owner::current_process() {
+        Ok(owner) => Some(owner),
+        Err(error) => {
+            tracing::error!(
+                "couldn't read its own user, so nothing will be blocked: {}",
+                error_chain(&error)
+            );
+            None
+        }
+    };
+    runtime::run(&stop_requests, data_dir.ok().as_deref(), owner);
 
     tracing::info!("stopped");
     ExitCode::SUCCESS
