@@ -110,7 +110,7 @@ confidence-threshold = 0.93
 
 # CSS parser.
 [[licenses.exceptions]]
-crate = "cssparser@0.37"
+crate = "cssparser@0.38"
 allow = ["MPL-2.0"]
 
 # Procedural macros of `cssparser`.
@@ -125,7 +125,7 @@ allow = ["MPL-2.0"]
 
 # CSS selector matching, built on `cssparser`.
 [[licenses.exceptions]]
-crate = "selectors@0.38"
+crate = "selectors@0.41"
 allow = ["MPL-2.0"]
 
 # This one is in the desktop app's binary: a small `Option` extension used by
@@ -158,8 +158,6 @@ allow-wildcard-paths = true
 # Remove an entry once `cargo deny check` passes without it.
 skip = [
     { crate = "getrandom@0.3", reason = "tauri 2 depends on 0.3; uuid, used by tauri-utils, has moved to 0.4" },
-    { crate = "indexmap@1", reason = "schemars 0.8, which tauri-utils and tauri-build still use, depends on indexmap 1; everything else uses 2" },
-    { crate = "hashbrown@0.12", reason = "pulled in by indexmap 1 (see above); indexmap 2 uses a current hashbrown" },
     { crate = "miniz_oxide@0.8", reason = "png, which tauri-codegen uses for the app icon, depends on 0.8 directly and on 0.9 through flate2" },
     { crate = "syn@2", reason = "syn 3 is recent: most procedural macros in Tauri's dependencies still use syn 2, a few already use 3" },
 ]
