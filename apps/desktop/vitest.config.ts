@@ -1,8 +1,19 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-import { defineConfig, mergeConfig } from "vitest/config";
+import { configDefaults, defineConfig, mergeConfig } from "vitest/config";
 
 import viteConfig from "./vite.config.ts";
+
+// Acceptance tests that run the `vite build` command. Since Vite 8.4 that
+// command refuses to start while another `vite build` of the same project is
+// running ("Found another Vite build process for this project"), so these
+// files run one at a time, in a project of their own, while every other test
+// file still runs in parallel with them.
+const VITE_BUILD_TESTS = [
+  "tests/acceptance/t0-8-dev-only-gallery.spec.ts",
+  "tests/acceptance/t0-9-design-tokens.spec.ts",
+  "tests/acceptance/t0-10-i18n-build.spec.ts",
+];
 
 // Vitest (`pnpm test`) builds the tests with the app's Vite config, so
 // single-file components compile the same way as in the app.
@@ -10,9 +21,6 @@ export default mergeConfig(
   viteConfig,
   defineConfig({
     test: {
-      // Unit tests sit next to the code they test; acceptance tests live in
-      // tests/acceptance/ (docs/workflow.md).
-      include: ["src/**/*.spec.ts", "tests/**/*.spec.ts"],
       // Components render into a simulated DOM. A test that needs plain
       // Node.js instead says so with a `@vitest-environment node` comment.
       environment: "jsdom",
@@ -29,6 +37,29 @@ export default mergeConfig(
       // test files run `vite build` at the same time. Hooks that need longer
       // still, such as those builds, set their own timeout.
       hookTimeout: 30_000,
+      // Both projects take every setting above; they only split the files.
+      // Each lists its own files: a project that extends this config adds
+      // its `include` to the one here instead of replacing it.
+      projects: [
+        {
+          extends: true,
+          test: {
+            name: "tests",
+            // Unit tests sit next to the code they test; acceptance tests
+            // live in tests/acceptance/ (docs/workflow.md).
+            include: ["src/**/*.spec.ts", "tests/**/*.spec.ts"],
+            exclude: [...configDefaults.exclude, ...VITE_BUILD_TESTS],
+          },
+        },
+        {
+          extends: true,
+          test: {
+            name: "vite-build",
+            include: VITE_BUILD_TESTS,
+            fileParallelism: false,
+          },
+        },
+      ],
       // Only used by `pnpm test:coverage` (`just coverage`); `pnpm test` does
       // not measure anything. The report is informative: no number is enforced
       // here. `include` also lists files that no test loads, so that they show
