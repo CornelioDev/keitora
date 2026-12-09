@@ -1,0 +1,142 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! What the engine publishes for enforcement: an immutable [`Enforcement`],
+//! replaced as a whole whenever the session changes, and read without the
+//! engine's lock (ADR-0017, ADR-0018).
+
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use keitora_core::clock::Clock;
+use keitora_core::engine::{Engine, Phase};
+use keitora_core::model::Blocklist;
+
+use crate::pipe::ClientIdentity;
+
+/// The session as enforcement needs it: a copy of the core engine, whose
+/// schedule tells focus from break at any instant of the service's clock;
+/// the session's blocklist; and who started the session.
+///
+/// It changes only when the session does (a start, a pause, a resume, a
+/// skipped break, a stop or an end, or an edit of an unlocked session's
+/// blocklist), never at a phase boundary: the reader computes the phase
+/// itself from the clock, so a phase change reaches it without waiting for
+/// a tick, the engine's lock or the store.
+#[derive(Debug, Clone, Default)]
+pub struct Enforcement {
+    /// The session, if any.
+    session: Option<Enforced>,
+}
+
+/// A session to enforce.
+#[derive(Debug, Clone)]
+struct Enforced {
+    /// The core engine as the session's last change left it.
+    engine: Engine,
+    /// The session's blocklist; `None` once it was deleted.
+    blocklist: Option<Arc<Blocklist>>,
+    /// Who started the session: only their processes are ended.
+    owner: ClientIdentity,
+}
+
+/// What is blocked at one instant: a blocklist, on the processes of one
+/// owner.
+#[derive(Debug, Clone, Copy)]
+pub struct Blocking<'a> {
+    /// The blocklist.
+    blocklist: &'a Arc<Blocklist>,
+    /// Who started the session.
+    owner: &'a ClientIdentity,
+}
+
+impl Blocking<'_> {
+    /// The blocklist to enforce.
+    #[must_use]
+    pub fn blocklist(&self) -> &Arc<Blocklist> {
+        self.blocklist
+    }
+
+    /// Who started the session, as the pipe identified them: only
+    /// processes of their SID may be ended (`monitor::Owner` says in which
+    /// Windows sessions).
+    #[must_use]
+    pub fn owner(&self) -> &ClientIdentity {
+        self.owner
+    }
+}
+
+impl Enforcement {
+    /// Enforces nothing.
+    pub(crate) fn idle() -> Self {
+        Self::default()
+    }
+
+    /// Enforces the session of `engine`, with `blocklist`, for `owner`.
+    pub(crate) fn session(
+        engine: Engine,
+        blocklist: Option<Arc<Blocklist>>,
+        owner: ClientIdentity,
+    ) -> Self {
+        Self {
+            session: Some(Enforced {
+                engine,
+                blocklist,
+                owner,
+            }),
+        }
+    }
+
+    /// What is blocked at the instant `clock` reads now, or `None`.
+    ///
+    /// Blocking applies while the session is in focus, paused or not, and
+    /// in a break when its blocklist sets `block_during_breaks`
+    /// (`docs/architecture.md`, "Session lifecycle"); never once its
+    /// schedule has run out, even before a tick records the end. Pausing
+    /// never lifts it.
+    #[must_use]
+    pub fn blocking_at(&self, clock: &(dyn Clock + Send + Sync)) -> Option<Blocking<'_>> {
+        let session = self.session.as_ref()?;
+        let blocklist = session.blocklist.as_ref()?;
+        let applies = match session.engine.status(clock).phase() {
+            Phase::Focus => true,
+            Phase::ShortBreak | Phase::LongBreak => blocklist.block_during_breaks,
+            Phase::Idle => false,
+        };
+        applies.then_some(Blocking {
+            blocklist,
+            owner: &session.owner,
+        })
+    }
+}
+
+/// The published [`Enforcement`], behind a lock of its own that is only
+/// ever held to clone or swap an `Arc`: no I/O, no logging, no other lock
+/// taken while holding it. So a reader never waits on the engine's lock,
+/// the store or the logs.
+#[derive(Debug, Default)]
+pub(crate) struct Published {
+    /// The latest copy.
+    current: Mutex<Arc<Enforcement>>,
+}
+
+impl Published {
+    /// The lock. Nothing can panic while it is held, but should it be
+    /// poisoned, the `Arc` inside is still whole.
+    fn lock(&self) -> MutexGuard<'_, Arc<Enforcement>> {
+        self.current.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The latest copy.
+    pub(crate) fn get(&self) -> Arc<Enforcement> {
+        Arc::clone(&self.lock())
+    }
+
+    /// Publishes `next` in place of the latest copy. The engine calls it
+    /// only when the session changes, so a reader can tell a change by
+    /// comparing pointers.
+    pub(crate) fn publish(&self, next: Enforcement) {
+        let next = Arc::new(next);
+        let previous = std::mem::replace(&mut *self.lock(), next);
+        // Dropped outside the lock: it may free a whole blocklist.
+        drop(previous);
+    }
+}

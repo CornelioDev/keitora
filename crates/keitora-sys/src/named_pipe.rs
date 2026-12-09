@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Named pipes: servers with an explicit security descriptor, and clients
-//! with an explicit access mask.
+//! Named pipes: servers with an explicit security descriptor, clients with an
+//! explicit access mask, and the identity of a server's client.
 //!
 //! tokio can create a pipe server with a `SECURITY_ATTRIBUTES`, but only
 //! through an `unsafe` method, and its client always asks for `GENERIC_READ`
@@ -11,17 +11,22 @@
 
 use std::ffi::c_void;
 use std::io;
-use std::os::windows::io::{AsRawHandle, FromRawHandle, IntoRawHandle, OwnedHandle};
+use std::os::windows::io::{
+    AsRawHandle, BorrowedHandle, FromRawHandle, IntoRawHandle, OwnedHandle,
+};
 use std::ptr;
 
 use tokio::net::windows::named_pipe::{NamedPipeClient, NamedPipeServer, ServerOptions};
-use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+use windows_sys::Win32::Foundation::{FALSE, HANDLE, INVALID_HANDLE_VALUE, TRUE};
+use windows_sys::Win32::Security::{RevertToSelf, TOKEN_QUERY};
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAG_OVERLAPPED, FILE_TYPE_PIPE, GetFileType, OPEN_EXISTING,
     SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT,
 };
+use windows_sys::Win32::System::Pipes::ImpersonateNamedPipeClient;
+use windows_sys::Win32::System::Threading::{GetCurrentThread, OpenThreadToken};
 
-use crate::security::SecurityDescriptor;
+use crate::security::{SecurityDescriptor, Token};
 
 /// The flags [`open_client`] opens a pipe with: overlapped, for tokio, and a
 /// security quality of service that lets the server *identify* the client
@@ -148,6 +153,67 @@ pub fn create_server(
     }
 }
 
+/// The token of the client connected to the server end `pipe`, as Windows
+/// captured it when the client opened the pipe, open for reading: from
+/// `ImpersonateNamedPipeClient`, `OpenThreadToken` and `RevertToSelf`.
+///
+/// It names whoever opened the client end, whatever the client says about
+/// itself, and stays right even if the client has exited since (unlike its
+/// process id, which may then be reused). Clients open Keitora's pipe at the
+/// identification level ([`open_client`]), which is enough to read the
+/// token's user and session, never to act as the client.
+///
+/// The impersonation runs on a short-lived thread of its own, so it can
+/// never outlive this call on a thread that goes on running: should
+/// `RevertToSelf` fail, the thread ends with it, and the call fails.
+///
+/// Windows documents that a server may only impersonate a client once it
+/// has read data from the pipe, so call it after reading a request.
+///
+/// # Errors
+///
+/// Returns the Win32 error of any of the three calls, or the error of
+/// starting the thread.
+pub fn client_token(pipe: BorrowedHandle<'_>) -> io::Result<Token> {
+    std::thread::scope(|scope| {
+        let impersonating = std::thread::Builder::new()
+            .name("pipe client identity".to_owned())
+            .spawn_scoped(scope, move || {
+                // SAFETY: `pipe` is a borrowed, open handle to a pipe server
+                // end, valid for the call.
+                let impersonated = unsafe { ImpersonateNamedPipeClient(pipe.as_raw_handle()) };
+                if impersonated == FALSE {
+                    return Err(io::Error::last_os_error());
+                }
+                // SAFETY: takes no argument and returns a pseudo handle to
+                // this thread that needs no closing.
+                let thread = unsafe { GetCurrentThread() };
+                let mut raw: HANDLE = ptr::null_mut();
+                // SAFETY: `thread` is this thread's pseudo handle and `raw` is
+                // a valid place for the token handle; `TRUE` checks access as
+                // the process, so an identification-level token opens too.
+                let opened = unsafe { OpenThreadToken(thread, TOKEN_QUERY, TRUE, &raw mut raw) };
+                let token = if opened == FALSE {
+                    Err(io::Error::last_os_error())
+                } else {
+                    Token::from_raw(raw)
+                };
+                // SAFETY: takes no argument; it ends this thread's
+                // impersonation.
+                let reverted = unsafe { RevertToSelf() };
+                if reverted == FALSE {
+                    // The thread ends right after, and its impersonation
+                    // with it.
+                    return Err(io::Error::last_os_error());
+                }
+                token
+            })?;
+        impersonating
+            .join()
+            .unwrap_or_else(|_| Err(io::Error::other("the identifying thread panicked")))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use std::ptr;
@@ -161,13 +227,15 @@ mod tests {
     use windows_sys::Win32::System::Pipes::ImpersonateNamedPipeClient;
     use windows_sys::Win32::System::Threading::{GetCurrentThread, OpenThreadToken};
 
+    use std::os::windows::io::AsHandle as _;
+
     use super::*;
     use crate::security::current_process_sid;
 
     /// The calling thread impersonating the client of a pipe, until dropped.
     ///
-    /// Test-only: the service has no reason to impersonate its clients, so
-    /// this isn't part of the crate's API.
+    /// Test-only: the crate's own [`client_token`] impersonates on a thread
+    /// of its own; this one checks the level on the calling thread.
     struct Impersonation;
 
     impl Impersonation {
@@ -270,6 +338,47 @@ mod tests {
         // Without the quality of service flags it would be
         // `SecurityImpersonation`, which lets the server act as the client.
         assert_eq!(level, SecurityIdentification);
+    }
+
+    #[test]
+    fn the_server_reads_its_clients_token() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_io()
+            .build()
+            .expect("a runtime");
+        let token = runtime.block_on(async {
+            let name = format!(r"\\.\pipe\keitora-sys-client-token-{}", std::process::id());
+            let sid = current_process_sid().expect("the process's SID");
+            let security =
+                SecurityDescriptor::from_sddl(&format!("D:P(A;;FA;;;{sid})")).expect("valid SDDL");
+            let mut options = ServerOptions::new();
+            options.first_pipe_instance(true);
+            let mut server = create_server(&options, &name, &security).expect("the server");
+            let mut client = open_client(&name, CLIENT_ACCESS).expect("the client");
+            server
+                .connect()
+                .await
+                .expect("the server accepts the client");
+            client.write_all(b"x").await.expect("the client writes");
+            let mut byte = [0_u8; 1];
+            server
+                .read_exact(&mut byte)
+                .await
+                .expect("the server reads");
+            client_token(server.as_handle())
+        });
+        let token = token.expect("the client's token");
+        let own = crate::security::Token::of_current_process().expect("the own token");
+        assert_eq!(
+            token.user_sid().expect("a SID"),
+            own.user_sid().expect("a SID")
+        );
+        assert_eq!(
+            token.session_id().expect("a session"),
+            own.session_id().expect("a session")
+        );
+        // This thread impersonates no one afterwards.
+        assert!(thread_impersonation_level().is_err());
     }
 
     #[test]

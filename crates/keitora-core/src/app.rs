@@ -81,9 +81,10 @@
 //!   `EPICGA~1.EXE`) evades both name and path targets. A name target
 //!   catches a program launched through short names only when its file
 //!   name is already 8.3 (`steam.exe`). The service closes this gap (T-2.6,
-//!   review M-1): it expands `~` components of local drive paths with
-//!   `GetLongPathNameW`, never of UNC paths, and asks the matcher about both
-//!   forms; see [`AppMatcher::verdict`].
+//!   review M-1): it expands `~` components of local drive paths, never of
+//!   UNC paths, by opening the image without following reparse points and
+//!   reading its normalized name, and asks the matcher about both forms;
+//!   see [`AppMatcher::verdict`].
 //! - Letter case follows Unicode's case mapping as of the Rust release that
 //!   builds Keitora. NTFS writes its upcase table when a volume is formatted,
 //!   so a letter that gained a case pair in a later Unicode version, or whose
@@ -114,14 +115,16 @@
 //! - **Image paths** come from the kernel, through
 //!   `QueryFullProcessImageNameW` with flags 0, never from a process's own
 //!   memory (its PEB), which the process can rewrite.
-//! - **8.3 short names** in a local drive path are expanded with
-//!   `GetLongPathNameW` (never in a UNC path, so that `SYSTEM` never signs
-//!   in to a remote server), and the matcher is asked about both forms: the
+//! - **8.3 short names** in a local drive path are expanded (never in a
+//!   UNC path, and never through a symbolic link, junction or mount point,
+//!   so that `SYSTEM` never signs in to a remote server: the service opens
+//!   the image with `OBJ_DONT_REPARSE` and reads its normalized name with
+//!   `GetFinalPathNameByHandleW`), and the matcher is asked about both forms: the
 //!   process is a candidate if either is [`AppVerdict::Blocked`], and is
 //!   protected if the long form is [`AppVerdict::Protected`].
 //! - **The verdict is only a candidate** (#10): the service ends only
-//!   processes whose token belongs to the interactive user's SID in that
-//!   user's session, never `SYSTEM` or protected (PPL) processes.
+//!   processes whose token belongs to the SID of the user who started the
+//!   session, never `SYSTEM` or protected (PPL) processes.
 //!
 //! [`AppIdentifiers::windows_exe`]: crate::model::AppIdentifiers::windows_exe
 //! [`AppIdentifiers::windows_path`]: crate::model::AppIdentifiers::windows_path
@@ -299,13 +302,14 @@ impl AppMatcher {
     /// `QueryFullProcessImageNameW` with flags 0, never from the process's
     /// own memory (its PEB). As the matcher doesn't expand 8.3 short names,
     /// the service also asks about the long form of a local drive path that
-    /// has a `~` component, from `GetLongPathNameW` (never for a UNC path):
+    /// has a `~` component, read without following reparse points (never
+    /// for a UNC path):
     /// the process is a candidate if either form is [`AppVerdict::Blocked`],
     /// and is protected if the long form is [`AppVerdict::Protected`].
     ///
     /// [`AppVerdict::Blocked`] is only a candidate (#10): the service ends a
-    /// process only if its token belongs to the interactive user's SID in
-    /// that user's session, and never a `SYSTEM` or protected (PPL) process.
+    /// process only if its token belongs to the SID of the user who started
+    /// the session, and never a `SYSTEM` or protected (PPL) process.
     #[must_use]
     pub fn verdict(&self, image_path: &str) -> AppVerdict {
         let Some(path) = FullPath::parse(image_path) else {

@@ -1,0 +1,643 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! One scan of the running processes: find the session owner's processes
+//! that the published blocklist blocks, and end them. See the [parent
+//! module](super) for the rules each step follows.
+
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
+use std::ffi::OsStr;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use keitora_core::app::ProtectedProcesses;
+use keitora_core::model::Blocklist;
+use keitora_sys::file_system::{drive_type, open_without_reparse};
+use keitora_sys::process::{ProcessAccess, ProcessHandle, current_process_id, process_ids};
+use keitora_sys::security::Token;
+use keitora_sys::system_information::system_windows_directory;
+
+use super::Owner;
+use super::recorder::{BlockRecord, RecordSender};
+use super::rules::{Decision, Rules};
+use crate::engine::{Enforcement, ServiceEngine};
+use crate::pipe::ClientIdentity;
+
+/// The file names of Keitora's executables, next to the service's own:
+/// the service, the native messaging host, and the desktop app under its
+/// crate's name and under its product name (which Tauri's bundler gives it,
+/// T-6.1).
+pub(super) const KEITORA_EXE_NAMES: [&str; 4] = [
+    "keitora-service.exe",
+    "keitora-nmh.exe",
+    "keitora-desktop.exe",
+    "Keitora.exe",
+];
+
+/// The exit code of an ended process.
+const EXIT_CODE: u32 = 1;
+
+/// Process ids that never name a program to end: the idle process and the
+/// `System` process.
+const SYSTEM_PROCESS_IDS: [u32; 2] = [0, 4];
+
+/// The SIDs of the service accounts, whose processes are never ended,
+/// whatever the owner: `SYSTEM`, `LOCAL SERVICE` and `NETWORK SERVICE`.
+const SERVICE_ACCOUNT_SIDS: [&str; 3] = ["S-1-5-18", "S-1-5-19", "S-1-5-20"];
+
+/// The start of the kernel's name of a volume on a local disk (fixed,
+/// removable or a mounted virtual disk). Only image paths under such a
+/// device are opened to expand their short names.
+const LOCAL_VOLUME_PREFIX: &str = r"\device\harddiskvolume";
+
+/// Whose processes a scan may end.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Candidates {
+    /// The token user's SID, in text form: the session's starter's.
+    sid: String,
+    /// The Terminal Services session the process must run in, or `None`
+    /// for any session.
+    session_id: Option<u32>,
+}
+
+impl Candidates {
+    /// Whose processes the monitor for `owner` may end in a session
+    /// started by `starter`; `None` if no one's.
+    ///
+    /// - [`Owner::InteractiveUser`]: the starter's SID, in every Windows
+    ///   session, so that signing out and in again, which gives a new
+    ///   session id, or a second session of the same user, never escapes a
+    ///   session. Another user never has that SID.
+    /// - [`Owner::User`]: its SID in its session, and only if the starter
+    ///   has that SID.
+    fn of(owner: &Owner, starter: &ClientIdentity) -> Option<Self> {
+        match owner {
+            Owner::InteractiveUser => Some(Self {
+                sid: starter.sid.clone(),
+                session_id: None,
+            }),
+            Owner::User { sid, session_id } => (*sid == starter.sid).then(|| Self {
+                sid: sid.clone(),
+                session_id: Some(*session_id),
+            }),
+        }
+    }
+
+    /// Whether a process whose token user is `sid`, in session
+    /// `session_id`, is one of them. A service account's never is.
+    fn include(&self, sid: &str, session_id: u32) -> bool {
+        sid == self.sid
+            && !SERVICE_ACCOUNT_SIDS.contains(&sid)
+            && self.session_id.is_none_or(|wanted| wanted == session_id)
+    }
+}
+
+/// Whether a scan goes on after one process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Next {
+    /// Look at the next process.
+    Continue,
+    /// What to enforce changed: stop here, the next scan uses the new copy.
+    Stop,
+}
+
+/// A process, by its id and creation time: an id alone can name another
+/// process once the first one ends.
+type ProcessKey = (u32, u64);
+
+/// The monitor's state between scans. It lives on the monitor's thread.
+#[derive(Debug)]
+pub(super) struct Scanner {
+    /// The engine, read through [`ServiceEngine::enforcement`] and
+    /// [`ServiceEngine::clock`] only.
+    engine: Arc<ServiceEngine>,
+    /// Whose processes may be ended, with the session's starter.
+    owner: Owner,
+    /// The service's own process id, never ended.
+    own_id: u32,
+    /// The full paths of Keitora's executables, from the service's own
+    /// module path.
+    keitora_exes: Vec<String>,
+    /// The protected programs, once the Windows directory was read.
+    protected: Option<ProtectedProcesses>,
+    /// The rules, with the blocklist they were built from: built again when
+    /// the published blocklist is another one.
+    rules: Option<(Arc<Blocklist>, Rules)>,
+    /// The long form of each process's image path whose short form holds a
+    /// `~`, or `None` where it couldn't be expanded, so that a process is
+    /// opened on disk once, not on every scan. Pruned to the running
+    /// processes after each scan, and emptied while nothing is blocked.
+    long_forms: RefCell<HashMap<ProcessKey, Option<String>>>,
+    /// Where blocks go to be recorded.
+    records: RecordSender,
+    /// Failures already logged, so that a scan every 500 ms doesn't repeat
+    /// them.
+    logged: Logged,
+}
+
+/// Which failures were logged already.
+#[derive(Debug, Default)]
+struct Logged {
+    /// The Windows directory couldn't be read.
+    windows_dir: Cell<bool>,
+    /// The processes couldn't be listed.
+    process_ids: Cell<bool>,
+    /// A short path couldn't be expanded.
+    long_path: Cell<bool>,
+    /// The session's starter isn't the monitor's owner.
+    owner: Cell<bool>,
+    /// Looking at one process panicked.
+    process_panic: Cell<bool>,
+}
+
+impl Scanner {
+    /// A scanner that enforces what `engine` publishes on `owner`'s
+    /// processes, and sends blocks to `records`.
+    pub(super) fn new(engine: Arc<ServiceEngine>, owner: Owner, records: RecordSender) -> Self {
+        Self {
+            engine,
+            owner,
+            own_id: current_process_id(),
+            keitora_exes: keitora_exes(),
+            protected: None,
+            rules: None,
+            long_forms: RefCell::default(),
+            records,
+            logged: Logged::default(),
+        }
+    }
+
+    /// Forgets the rules and the long forms, so that the next scan builds
+    /// them again: after a scan panicked, they may be half built.
+    pub(super) fn forget_rules(&mut self) {
+        self.rules = None;
+        self.long_forms.get_mut().clear();
+    }
+
+    /// One scan: reads what to enforce now, and if any program can be
+    /// blocked, looks at every running process once.
+    pub(super) fn scan(&mut self) {
+        let enforcement = self.engine.enforcement();
+        let Some(blocking) = enforcement.blocking_at(self.engine.clock()) else {
+            self.long_forms.get_mut().clear();
+            return;
+        };
+        let Some(candidates) = self.resolve_owner(blocking.owner()) else {
+            return;
+        };
+        if !self.update_rules(blocking.blocklist()) {
+            return;
+        }
+        let Some((_, rules)) = &self.rules else {
+            return;
+        };
+        if rules.blocks_nothing() {
+            // A list of sites only: no path is read, no file opened.
+            self.long_forms.borrow_mut().clear();
+            return;
+        }
+        let ids = match process_ids() {
+            Ok(ids) => {
+                self.logged.process_ids.set(false);
+                ids
+            }
+            Err(error) => {
+                if !self.logged.process_ids.replace(true) {
+                    tracing::error!("couldn't list the running processes: {error}");
+                }
+                return;
+            }
+        };
+        for &id in &ids {
+            if SYSTEM_PROCESS_IDS.contains(&id) || id == self.own_id {
+                continue;
+            }
+            // One process that makes a call panic is skipped; the others
+            // are still looked at.
+            let looked = catch_unwind(AssertUnwindSafe(|| {
+                self.enforce_on(id, rules, &candidates, &enforcement)
+            }));
+            match looked {
+                Ok(Next::Continue) => {}
+                Ok(Next::Stop) => break,
+                Err(_) => {
+                    if !self.logged.process_panic.replace(true) {
+                        tracing::error!(
+                            "looking at a process panicked; the scan goes on with the next one"
+                        );
+                    }
+                }
+            }
+        }
+        let running: HashSet<u32> = ids.into_iter().collect();
+        self.long_forms
+            .borrow_mut()
+            .retain(|(id, _), _| running.contains(id));
+    }
+
+    /// Builds the rules of `blocklist` unless they are built already.
+    /// Returns whether they are built; with no Windows directory nothing is
+    /// protected, so nothing is blocked (`keitora_core::app`, "What the
+    /// service must do"), and the next scan tries again.
+    fn update_rules(&mut self, blocklist: &Arc<Blocklist>) -> bool {
+        if self
+            .rules
+            .as_ref()
+            .is_some_and(|(built_for, _)| Arc::ptr_eq(built_for, blocklist))
+        {
+            return true;
+        }
+        self.rules = None;
+        let Some(protected) = self.protected() else {
+            return false;
+        };
+        self.rules = Some((Arc::clone(blocklist), Rules::new(blocklist, &protected)));
+        true
+    }
+
+    /// The protected programs, reading the Windows directory until it is
+    /// read once; `None` while it can't be.
+    fn protected(&mut self) -> Option<ProtectedProcesses> {
+        if self.protected.is_none() {
+            let windows_dir = system_windows_directory()
+                .map_err(|error| error.to_string())
+                .and_then(|dir| {
+                    dir.into_string()
+                        .map_err(|_| "it isn't valid Unicode".to_owned())
+                });
+            match windows_dir {
+                Ok(windows_dir) => {
+                    if self.logged.windows_dir.replace(false) {
+                        tracing::info!("the Windows directory was read; blocking applies");
+                    }
+                    let exes: Vec<&str> = self.keitora_exes.iter().map(String::as_str).collect();
+                    self.protected = Some(ProtectedProcesses::new(&windows_dir, &exes));
+                }
+                Err(error) => {
+                    if !self.logged.windows_dir.replace(true) {
+                        tracing::error!(
+                            "couldn't read the Windows directory, so nothing is blocked; \
+                             every scan tries again: {error}"
+                        );
+                    }
+                }
+            }
+        }
+        self.protected.clone()
+    }
+
+    /// Whose processes this scan may end, in a session `starter` started
+    /// ([`Candidates::of`]); `None` if no one's.
+    fn resolve_owner(&self, starter: &ClientIdentity) -> Option<Candidates> {
+        let candidates = Candidates::of(&self.owner, starter);
+        if candidates.is_some() {
+            self.logged.owner.set(false);
+        } else if !self.logged.owner.replace(true) {
+            tracing::info!(
+                "the session was started by another user than the monitor's owner, so nothing \
+                 is ended"
+            );
+        }
+        candidates
+    }
+
+    /// Looks at the process `id`, and ends it if it is `owner`'s and the
+    /// rules block it. Any failure to learn something leaves the process
+    /// alone.
+    fn enforce_on(
+        &self,
+        id: u32,
+        rules: &Rules,
+        candidates: &Candidates,
+        enforcement: &Arc<Enforcement>,
+    ) -> Next {
+        // Held until the process is ended: while it is open, Windows can't
+        // give `id` to another process, so the second handle opened below,
+        // by the same id, is to this very process.
+        let Ok(process) = ProcessHandle::open(id, ProcessAccess::Inspect) else {
+            return Next::Continue;
+        };
+        if !is_candidate(&process, candidates) {
+            return Next::Continue;
+        }
+        // From the kernel, never from the process's memory; without it the
+        // process isn't ended.
+        let Ok(image) = process.image_path() else {
+            return Next::Continue;
+        };
+        let short = image.to_string_lossy();
+        let long = self.long_form(&process, id, &short);
+        let Decision::Blocked(target) = rules.decide(&short, long.as_deref()) else {
+            return Next::Continue;
+        };
+        // A protected (PPL) process is never ended, and one whose protection
+        // can't be read counts as protected.
+        if process.is_protected().unwrap_or(true) || process.has_exited().unwrap_or(true) {
+            return Next::Continue;
+        }
+        // A change to the session, or the end of a phase, may have come
+        // since the scan began.
+        if !Arc::ptr_eq(&self.engine.enforcement(), enforcement)
+            || enforcement.blocking_at(self.engine.clock()).is_none()
+        {
+            return Next::Stop;
+        }
+        let Ok(terminator) = ProcessHandle::open(id, ProcessAccess::Terminate) else {
+            return Next::Continue;
+        };
+        if terminator.terminate(EXIT_CODE).is_err() {
+            return Next::Continue;
+        }
+        drop(process);
+        // Neither the program's name nor its path is logged.
+        tracing::debug!("ended a blocked process");
+        self.records.send(BlockRecord {
+            at: self.engine.clock().wall(),
+            target,
+        });
+        Next::Continue
+    }
+
+    /// The long form of the image path of `process` (`id`), whose Win32
+    /// text is `short`, when it holds a `~` and is on a local drive;
+    /// `None` when it needs none, isn't on a local drive, or can't be
+    /// expanded. Remembered per process, so each is expanded once.
+    fn long_form(&self, process: &ProcessHandle, id: u32, short: &str) -> Option<String> {
+        if !short.contains('~') {
+            return None;
+        }
+        let root = local_drive_root(short)?;
+        if !drive_type(OsStr::new(&root)).is_local() {
+            return None;
+        }
+        let key = process.creation_time().ok().map(|created| (id, created));
+        if let Some(key) = key
+            && let Some(known) = self.long_forms.borrow().get(&key)
+        {
+            return known.clone();
+        }
+        let long = self.expand(process);
+        if let Some(key) = key {
+            self.long_forms.borrow_mut().insert(key, long.clone());
+        }
+        long
+    }
+
+    /// Expands the image path of `process` to its long form: opens the
+    /// image by its kernel path (`\Device\HarddiskVolumeN\…`), refusing any
+    /// reparse point on the way and asking only for its attributes, and
+    /// reads the normalized name of the open file. So no symbolic link,
+    /// junction or mount point can send the service, as `SYSTEM`, to a
+    /// network share. A failure is logged once, without the path.
+    fn expand(&self, process: &ProcessHandle) -> Option<String> {
+        let expanded = process
+            .native_image_path()
+            .and_then(|native| {
+                if is_local_volume_path(&native.to_string_lossy()) {
+                    open_without_reparse(&native)
+                } else {
+                    Err(std::io::Error::other("not on a local volume"))
+                }
+            })
+            .and_then(|file| file.normalized_path());
+        match expanded {
+            Ok(long) => Some(long.to_string_lossy().into_owned()),
+            Err(error) => {
+                if !self.logged.long_path.replace(true) {
+                    tracing::warn!(
+                        "couldn't expand a short path name, so only its short form is checked: \
+                         {error}"
+                    );
+                }
+                None
+            }
+        }
+    }
+}
+
+/// Whether `process` is one of `candidates`, by its token's user and
+/// session. A token that can't be read is no one's.
+fn is_candidate(process: &ProcessHandle, candidates: &Candidates) -> bool {
+    let Ok(token) = Token::of_process(process) else {
+        return false;
+    };
+    let (Ok(sid), Ok(session_id)) = (token.user_sid(), token.session_id()) else {
+        return false;
+    };
+    candidates.include(&sid, session_id)
+}
+
+/// The root (`C:\`) of `path` if it is a drive path, plain or after a
+/// `\\?\` or `\\.\` prefix; `None` for a UNC path or anything else.
+fn local_drive_root(path: &str) -> Option<String> {
+    let rest = [r"\\?\", r"\\.\"]
+        .iter()
+        .find_map(|prefix| path.strip_prefix(prefix))
+        .unwrap_or(path);
+    let mut chars = rest.chars();
+    let letter = chars.next().filter(char::is_ascii_alphabetic)?;
+    let colon = chars.next() == Some(':');
+    let separator = chars.next().is_some_and(|c| c == '\\' || c == '/');
+    (colon && separator).then(|| format!(r"{letter}:\"))
+}
+
+/// Whether `native`, a kernel path, is under a local disk's volume device:
+/// `\Device\HarddiskVolume` followed by its number and a separator. Never
+/// the network redirector (`\Device\Mup`) or any other device.
+fn is_local_volume_path(native: &str) -> bool {
+    let Some(head) = native.get(..LOCAL_VOLUME_PREFIX.len()) else {
+        return false;
+    };
+    if !head.eq_ignore_ascii_case(LOCAL_VOLUME_PREFIX) {
+        return false;
+    }
+    let rest = native.get(LOCAL_VOLUME_PREFIX.len()..).unwrap_or_default();
+    let digits = rest.chars().take_while(char::is_ascii_digit).count();
+    digits > 0
+        && rest
+            .get(digits..)
+            .is_some_and(|tail| tail.starts_with('\\'))
+}
+
+/// The full paths of Keitora's executables: the service's own module path
+/// (`GetModuleFileNameW`, through [`std::env::current_exe`]) and
+/// [`KEITORA_EXE_NAMES`] next to it. Never from a client, `HKCU` or a
+/// manifest.
+fn keitora_exes() -> Vec<String> {
+    let own = match std::env::current_exe() {
+        Ok(own) => own,
+        Err(error) => {
+            tracing::warn!(
+                "couldn't read the service's own path, so Keitora's programs aren't protected: {error}"
+            );
+            return Vec::new();
+        }
+    };
+    let mut paths: Vec<PathBuf> = vec![own.clone()];
+    if let Some(dir) = own.parent() {
+        paths.extend(KEITORA_EXE_NAMES.iter().map(|name| dir.join(name)));
+    }
+    paths
+        .into_iter()
+        .filter_map(|path| path.into_os_string().into_string().ok())
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_the_root_of_drive_paths_only() {
+        assert_eq!(
+            local_drive_root(r"C:\PROGRA~1\a.exe").as_deref(),
+            Some(r"C:\")
+        );
+        assert_eq!(
+            local_drive_root(r"\\?\d:\A~1\a.exe").as_deref(),
+            Some(r"d:\")
+        );
+        assert_eq!(
+            local_drive_root(r"\\.\E:/A~1/a.exe").as_deref(),
+            Some(r"E:\")
+        );
+        for not_a_drive in [
+            r"\\server\share\A~1.exe",
+            r"\\?\UNC\server\share\A~1.exe",
+            r"C:A~1.exe",
+            r"\A~1.exe",
+            "",
+            r"1:\A~1.exe",
+            r"é:\A~1.exe",
+        ] {
+            assert_eq!(local_drive_root(not_a_drive), None, "{not_a_drive}");
+        }
+    }
+
+    #[test]
+    fn only_local_volume_devices_are_opened() {
+        for local in [
+            r"\Device\HarddiskVolume3\PROGRA~1\a.exe",
+            r"\device\harddiskvolume12\a.exe",
+        ] {
+            assert!(is_local_volume_path(local), "{local}");
+        }
+        for other in [
+            r"\Device\Mup\server\share\A~1.exe",
+            r"\Device\HarddiskVolume\a.exe",
+            r"\Device\HarddiskVolume3",
+            r"\Device\HarddiskVolume3x\a.exe",
+            r"\Device\HarddiskVolumeShadowCopy1\a.exe",
+            r"\??\C:\a.exe",
+            r"C:\PROGRA~1\a.exe",
+            "",
+            "é",
+        ] {
+            assert!(!is_local_volume_path(other), "{other}");
+        }
+    }
+
+    #[test]
+    fn keitora_exes_are_next_to_the_running_program() {
+        let exes = keitora_exes();
+        let own = std::env::current_exe().expect("the test binary's path");
+        let dir = own.parent().expect("a folder");
+        assert_eq!(exes.first(), own.to_str().map(str::to_owned).as_ref());
+        for name in KEITORA_EXE_NAMES {
+            let expected = dir.join(name);
+            assert!(
+                exes.iter()
+                    .any(|exe| Some(exe.as_str()) == expected.to_str()),
+                "{exes:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_current_process_is_a_candidate_of_its_own_user() {
+        let own = ClientIdentity::of_current_process().expect("the identity");
+        let process =
+            ProcessHandle::open(current_process_id(), ProcessAccess::Inspect).expect("opens");
+        let interactive = Candidates::of(&Owner::InteractiveUser, &own).expect("its starter");
+        assert!(is_candidate(&process, &interactive));
+        let same_session = Owner::User {
+            sid: own.sid.clone(),
+            session_id: own.session_id,
+        };
+        let console = Candidates::of(&same_session, &own).expect("the same user");
+        assert!(is_candidate(&process, &console));
+        let other_session = Owner::User {
+            sid: own.sid.clone(),
+            session_id: own.session_id.wrapping_add(1),
+        };
+        let elsewhere = Candidates::of(&other_session, &own).expect("the same user");
+        assert!(!is_candidate(&process, &elsewhere));
+        let foreign = ClientIdentity {
+            sid: "S-1-5-21-1-2-3-1001".to_owned(),
+            ..own
+        };
+        let foreigners = Candidates::of(&Owner::InteractiveUser, &foreign).expect("its starter");
+        assert!(!is_candidate(&process, &foreigners));
+    }
+
+    #[test]
+    fn the_interactive_owner_follows_the_starter_into_every_session() {
+        let starter = ClientIdentity {
+            sid: "S-1-5-21-1-2-3-1001".to_owned(),
+            session_id: 1,
+        };
+        let candidates = Candidates::of(&Owner::InteractiveUser, &starter).expect("its starter");
+        assert_eq!(candidates.session_id, None);
+        // Signed out and in again, or a second session of the same user.
+        for session_id in [0, 1, 2, 7, u32::MAX] {
+            assert!(
+                candidates.include("S-1-5-21-1-2-3-1001", session_id),
+                "{session_id}"
+            );
+        }
+        assert!(
+            !candidates.include("S-1-5-21-1-2-3-1002", 1),
+            "another user"
+        );
+        assert!(!candidates.include("S-1-5-18", 1), "SYSTEM");
+    }
+
+    #[test]
+    fn a_user_owner_keeps_to_its_session_and_to_a_starter_with_its_sid() {
+        let starter = ClientIdentity {
+            sid: "S-1-5-21-1-2-3-1001".to_owned(),
+            session_id: 1,
+        };
+        let owner = Owner::User {
+            sid: starter.sid.clone(),
+            session_id: 1,
+        };
+        let candidates = Candidates::of(&owner, &starter).expect("the same SID");
+        assert!(candidates.include("S-1-5-21-1-2-3-1001", 1));
+        assert!(
+            !candidates.include("S-1-5-21-1-2-3-1001", 2),
+            "another session"
+        );
+        assert!(
+            !candidates.include("S-1-5-21-1-2-3-1002", 1),
+            "another user"
+        );
+        let other_starter = ClientIdentity {
+            sid: "S-1-5-21-1-2-3-1002".to_owned(),
+            session_id: 1,
+        };
+        assert_eq!(Candidates::of(&owner, &other_starter), None);
+        // A service account never matches, even as the owner's SID.
+        let system = Owner::User {
+            sid: "S-1-5-18".to_owned(),
+            session_id: 0,
+        };
+        let system_starter = ClientIdentity {
+            sid: "S-1-5-18".to_owned(),
+            session_id: 0,
+        };
+        let candidates = Candidates::of(&system, &system_starter).expect("the same SID");
+        assert!(!candidates.include("S-1-5-18", 0));
+    }
+}

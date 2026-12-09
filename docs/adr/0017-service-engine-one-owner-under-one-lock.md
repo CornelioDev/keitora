@@ -22,6 +22,8 @@ The engine's lock is held during SQLite calls, and a write waits up to SQLite's 
 
 So T-2.6 must keep enforcement off this path: the process monitor never waits on the engine's lock, on SQLite or on logs. It reads what to enforce from a copy the engine publishes (for example the blocklist and phase, swapped atomically on every transition) and records block events without holding up a termination.
 
+T-2.6 did so ([ADR-0018](0018-process-monitor-published-snapshot-and-recorder.md)): under the lock, right after each change to the session and before its events, save or answer, the engine publishes a clone of the core engine with the blocklist and the session's owner (who started it, as the pipe identified them). The monitor computes the phase from the clock, so a save that waits never delays a phase change or a start reaching enforcement.
+
 ## Alternatives considered
 
 - **An actor thread that owns the engine and receives messages** — the same ordering, plus a channel, a thread and a reply path for every request, with no gain while every caller needs an answer before it goes on.

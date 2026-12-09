@@ -29,9 +29,12 @@
 )]
 
 pub mod console;
+pub mod file_system;
 pub mod library_loader;
 pub mod named_pipe;
+pub mod process;
 pub mod security;
+pub mod system_information;
 pub mod time;
 
 #[cfg(test)]

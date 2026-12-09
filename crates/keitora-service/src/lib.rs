@@ -2,7 +2,7 @@
 
 //! The Keitora Windows service, the single source of truth for sessions and
 //! blocklists. It persists state, serves the desktop app and the native
-//! messaging host over a named pipe, and will block applications
+//! messaging host over a named pipe, and blocks applications
 //! (`docs/architecture.md`).
 //!
 //! The `keitora-service` binary is a thin entry point: it parses its command
@@ -15,8 +15,8 @@
 //! daily files inside it ([`logging`]); its database, `keitora.db`, is
 //! there too ([`store`]). Time comes from [`clock::SystemClock`]. The
 //! [`engine`] runs sessions on `keitora-core`'s pomodoro engine and keeps
-//! them in the store, and clients reach it over the named pipe served by
-//! [`pipe`].
+//! them in the store, clients reach it over the named pipe served by
+//! [`pipe`], and the [`monitor`] ends the programs its session blocks.
 //!
 //! This crate contains no `unsafe` code: Win32 calls go through the safe
 //! wrappers of `keitora-sys` (ADR-0012).
@@ -33,6 +33,7 @@ pub mod console;
 pub mod data_dir;
 pub mod engine;
 pub mod logging;
+pub mod monitor;
 pub mod pipe;
 pub mod runtime;
 pub mod service;

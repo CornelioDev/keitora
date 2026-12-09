@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! Security descriptors, built from text in the Security Descriptor
-//! Definition Language (SDDL), and the identity of the current process.
+//! Definition Language (SDDL), and access tokens: whose a process is, and in
+//! which session it runs.
 
 use std::ffi::c_void;
 use std::io;
@@ -14,9 +15,11 @@ use windows_sys::Win32::Security::Authorization::{
 };
 use windows_sys::Win32::Security::{
     GetTokenInformation, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER,
-    TokenUser,
+    TokenSessionId, TokenUser,
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+use crate::process::ProcessHandle;
 
 /// A security descriptor that Windows allocated from an SDDL string, freed
 /// when it is dropped.
@@ -115,53 +118,132 @@ const MAX_SID_TEXT: usize = 256;
 /// Returns the Win32 error if the process token can't be opened or read, or if
 /// Windows can't turn its user's SID into text.
 pub fn current_process_sid() -> io::Result<String> {
-    let token = process_token()?;
-    let mut buffer = [0_u64; TOKEN_USER_WORDS];
-    let length = u32::try_from(size_of_val(&buffer))
-        .map_err(|_| io::Error::other("the token information buffer is too large"))?;
-    let handle: HANDLE = token.as_raw_handle();
-    let mut needed = 0_u32;
-    // SAFETY: `handle` is an open token with `TOKEN_QUERY`; `buffer` is
-    // writable, aligned for a `TOKEN_USER` and `length` bytes long, which is
-    // more than a `TOKEN_USER` and the largest SID take; `needed` is a valid
-    // place for the length Windows reports.
-    let read = unsafe {
-        GetTokenInformation(
-            handle,
-            TokenUser,
-            buffer.as_mut_ptr().cast::<c_void>(),
-            length,
-            &raw mut needed,
-        )
-    };
-    if read == FALSE {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: the call above succeeded, so it wrote a `TOKEN_USER` at the
-    // start of `buffer`, which is aligned for one; the `TOKEN_USER` is `Copy`
-    // and its `Sid` points into `buffer`, which outlives the borrow below.
-    let user = unsafe { buffer.as_ptr().cast::<TOKEN_USER>().read() };
-    sid_to_text(user.User.Sid)
+    Token::of_current_process()?.user_sid()
 }
 
-/// The current process's access token, open for reading.
-fn process_token() -> io::Result<OwnedHandle> {
-    // SAFETY: `GetCurrentProcess` takes no argument and returns a pseudo
-    // handle to the calling process that needs no closing.
-    let process = unsafe { GetCurrentProcess() };
+/// An access token, open for reading (`TOKEN_QUERY`), closed when dropped.
+#[derive(Debug)]
+pub struct Token {
+    /// The token handle, never null.
+    handle: OwnedHandle,
+}
+
+impl Token {
+    /// Takes ownership of `raw`, a token handle that the caller owns alone,
+    /// or fails if it is null.
+    pub(crate) fn from_raw(raw: HANDLE) -> io::Result<Self> {
+        if raw.is_null() {
+            return Err(io::Error::other("Windows returned no token handle"));
+        }
+        // SAFETY: `raw` is an open token handle that only the caller owned
+        // and now hands over, so the `OwnedHandle` is its sole owner and
+        // closes it exactly once.
+        let handle = unsafe { OwnedHandle::from_raw_handle(raw) };
+        Ok(Self { handle })
+    }
+
+    /// The current process's token, from `OpenProcessToken`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the Win32 error if the token can't be opened.
+    pub fn of_current_process() -> io::Result<Self> {
+        // SAFETY: `GetCurrentProcess` takes no argument and returns a pseudo
+        // handle to the calling process that needs no closing.
+        let process = unsafe { GetCurrentProcess() };
+        open_process_token(process)
+    }
+
+    /// The token of the process `process` refers to, from
+    /// `OpenProcessToken`. The handle must have been opened with
+    /// [`ProcessAccess::Inspect`](crate::process::ProcessAccess::Inspect).
+    ///
+    /// # Errors
+    ///
+    /// Returns the Win32 error if the token can't be opened, as for some
+    /// protected processes.
+    pub fn of_process(process: &ProcessHandle) -> io::Result<Self> {
+        open_process_token(process.raw())
+    }
+
+    /// The SID of the token's user, in the text form SDDL uses, such as
+    /// `S-1-5-18` for `SYSTEM`; from `GetTokenInformation` with `TokenUser`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the Win32 error if the token can't be read, or if Windows
+    /// can't turn the SID into text.
+    pub fn user_sid(&self) -> io::Result<String> {
+        let mut buffer = [0_u64; TOKEN_USER_WORDS];
+        let length = u32::try_from(size_of_val(&buffer))
+            .map_err(|_| io::Error::other("the token information buffer is too large"))?;
+        let mut needed = 0_u32;
+        // SAFETY: the handle is an open token with `TOKEN_QUERY`; `buffer` is
+        // writable, aligned for a `TOKEN_USER` and `length` bytes long, which
+        // is more than a `TOKEN_USER` and the largest SID take; `needed` is a
+        // valid place for the length Windows reports.
+        let read = unsafe {
+            GetTokenInformation(
+                self.handle.as_raw_handle(),
+                TokenUser,
+                buffer.as_mut_ptr().cast::<c_void>(),
+                length,
+                &raw mut needed,
+            )
+        };
+        if read == FALSE {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: the call above succeeded, so it wrote a `TOKEN_USER` at the
+        // start of `buffer`, which is aligned for one; the `TOKEN_USER` is
+        // `Copy` and its `Sid` points into `buffer`, which outlives the
+        // borrow below.
+        let user = unsafe { buffer.as_ptr().cast::<TOKEN_USER>().read() };
+        sid_to_text(user.User.Sid)
+    }
+
+    /// The Terminal Services session the token belongs to, from
+    /// `GetTokenInformation` with `TokenSessionId`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the Win32 error if the token can't be read.
+    pub fn session_id(&self) -> io::Result<u32> {
+        let mut session: u32 = 0;
+        let length =
+            u32::try_from(size_of::<u32>()).map_err(|_| io::Error::other("a u32 is too large"))?;
+        let mut needed = 0_u32;
+        // SAFETY: the handle is an open token with `TOKEN_QUERY`; `session`
+        // is a live, aligned `u32` of `length` bytes, which is what this
+        // class writes; `needed` is a valid place for the length.
+        let read = unsafe {
+            GetTokenInformation(
+                self.handle.as_raw_handle(),
+                TokenSessionId,
+                (&raw mut session).cast::<c_void>(),
+                length,
+                &raw mut needed,
+            )
+        };
+        if read == FALSE {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(session)
+    }
+}
+
+/// The token of `process`, a process handle with at least
+/// `PROCESS_QUERY_LIMITED_INFORMATION` (or the current process's pseudo
+/// handle), open for reading, from `OpenProcessToken`.
+fn open_process_token(process: HANDLE) -> io::Result<Token> {
     let mut raw: HANDLE = ptr::null_mut();
-    // SAFETY: `process` is the pseudo handle just returned, and `raw` is a
-    // valid place for the token handle.
+    // SAFETY: `process` is a process handle valid for the call, and `raw` is
+    // a valid place for the token handle.
     let opened = unsafe { OpenProcessToken(process, TOKEN_QUERY, &raw mut raw) };
     if opened == FALSE {
         return Err(io::Error::last_os_error());
     }
-    if raw.is_null() {
-        return Err(io::Error::other("OpenProcessToken returned no handle"));
-    }
-    // SAFETY: `raw` is an open token handle that only this function owns, so
-    // the `OwnedHandle` is its sole owner and closes it exactly once.
-    Ok(unsafe { OwnedHandle::from_raw_handle(raw) })
+    Token::from_raw(raw)
 }
 
 /// `sid` in the text form SDDL uses.
@@ -226,6 +308,28 @@ mod tests {
         // It names a trustee Windows accepts in a DACL.
         SecurityDescriptor::from_sddl(&format!("D:P(A;;FA;;;{sid})"))
             .expect("the SID works as an SDDL trustee");
+    }
+
+    #[test]
+    fn a_process_handle_gives_the_same_token_user_and_session() {
+        use crate::process::{ProcessAccess, current_process_id};
+        let own = Token::of_current_process().expect("opens");
+        let process = ProcessHandle::open(current_process_id(), ProcessAccess::Inspect)
+            .expect("opens the process");
+        let through_handle = Token::of_process(&process).expect("opens the token");
+        assert_eq!(
+            own.user_sid().expect("reads"),
+            through_handle.user_sid().expect("reads")
+        );
+        assert_eq!(
+            own.session_id().expect("reads"),
+            through_handle.session_id().expect("reads")
+        );
+    }
+
+    #[test]
+    fn a_null_token_handle_is_refused() {
+        assert!(Token::from_raw(ptr::null_mut()).is_err());
     }
 
     #[test]
