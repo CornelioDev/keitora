@@ -270,6 +270,13 @@ pub struct Store {
     connection: Connection,
     /// The database file's path, for `Debug`.
     path: PathBuf,
+    /// How many block events the table holds, once counted: counted on the
+    /// first record after opening or after a failed one, then kept up to
+    /// date, so recording never counts the whole table again (ADR-0018).
+    block_event_rows: Option<usize>,
+    /// How many history entries the table holds, once counted, like
+    /// `block_event_rows`.
+    history_rows: Option<usize>,
 }
 
 impl fmt::Debug for Store {
@@ -343,7 +350,12 @@ impl Store {
             );
         }
         connection::reserve_journal(&mut connection);
-        Ok(Self { connection, path })
+        Ok(Self {
+            connection,
+            path,
+            block_event_rows: None,
+            history_rows: None,
+        })
     }
 
     // -----------------------------------------------------------------------
@@ -539,6 +551,8 @@ impl Store {
             .map_err(|_| StoreError::OutOfRange { what: "focus time" })?;
         let preset = encode(&record.preset, "preset")?;
         let lock = encode(&record.lock, "lock")?;
+        // Unknown until the transaction commits, so a failure recounts.
+        let known = self.history_rows.take();
         let transaction = self.connection.transaction()?;
         let changed = transaction.execute(
             "INSERT INTO session_history \
@@ -554,15 +568,9 @@ impl Store {
             ],
         )?;
         one_row_changed(changed, "session record")?;
-        // The oldest first, in the order `history_page` lists them from the
-        // end. Counting reads only the index, so it stays cheap at the cap.
-        transaction.execute(
-            "DELETE FROM session_history WHERE seq IN ( \
-                 SELECT seq FROM session_history ORDER BY started_at_ms, seq \
-                 LIMIT max(0, (SELECT count(*) FROM session_history) - ?1))",
-            [sql_count(MAX_HISTORY_ENTRIES)],
-        )?;
+        let rows = Retained::History.trim(&transaction, known, 1)?;
         transaction.commit()?;
+        self.history_rows = Some(rows);
         Ok(())
     }
 
@@ -631,7 +639,25 @@ impl Store {
     // -----------------------------------------------------------------------
 
     /// Adds `event` to the block events, and drops the oldest events beyond
-    /// [`MAX_BLOCK_EVENTS`], in the same transaction.
+    /// [`MAX_BLOCK_EVENTS`], in the same transaction. See
+    /// [`Store::record_block_events`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Store::record_block_events`].
+    pub fn record_block_event(&mut self, event: &BlockEvent) -> Result<(), StoreError> {
+        self.record_block_events(std::slice::from_ref(event))
+    }
+
+    /// Adds `events`, in order, to the block events, and drops the oldest
+    /// events beyond [`MAX_BLOCK_EVENTS`], all in one transaction: one
+    /// flushed commit for the whole batch. Nothing is stored if one of them
+    /// can't be.
+    ///
+    /// The table is counted once, on the first record after the store
+    /// opens or after a record failed; later ones keep that count up to
+    /// date, so a full table costs one indexed delete of the oldest rows,
+    /// never a count of all of them (ADR-0018).
     ///
     /// A `target` longer than [`MAX_BLOCK_EVENT_TARGET_LEN`] bytes is stored
     /// cut to its longest prefix of at most that many bytes that ends on a
@@ -642,26 +668,30 @@ impl Store {
     /// [`StoreError::OutOfRange`] if its time doesn't fit in the database's
     /// integers, which no time Windows can hold. [`StoreError::Database`]
     /// if the file can't be written.
-    pub fn record_block_event(&mut self, event: &BlockEvent) -> Result<(), StoreError> {
-        let at_ms =
-            wall_time::to_millis(event.at).ok_or(StoreError::OutOfRange { what: "wall time" })?;
-        let target = capped_target(&event.target);
+    pub fn record_block_events(&mut self, events: &[BlockEvent]) -> Result<(), StoreError> {
+        if events.is_empty() {
+            return Ok(());
+        }
+        let mut rows = Vec::with_capacity(events.len());
+        for event in events {
+            let at_ms = wall_time::to_millis(event.at)
+                .ok_or(StoreError::OutOfRange { what: "wall time" })?;
+            rows.push((at_ms, event.kind.as_str(), capped_target(&event.target)));
+        }
+        // Unknown until the transaction commits, so a failure recounts.
+        let known = self.block_event_rows.take();
         let transaction = self.connection.transaction()?;
-        let changed = transaction.execute(
-            "INSERT INTO block_event (at_ms, kind, target) VALUES (?1, ?2, ?3)",
-            params![at_ms, event.kind.as_str(), target],
-        )?;
-        one_row_changed(changed, "block event")?;
-        // The oldest first, in the order `block_events_page` lists them from
-        // the end. Counting reads only the index, so it stays cheap at the
-        // cap.
-        transaction.execute(
-            "DELETE FROM block_event WHERE seq IN ( \
-                 SELECT seq FROM block_event ORDER BY at_ms, seq \
-                 LIMIT max(0, (SELECT count(*) FROM block_event) - ?1))",
-            [sql_count(MAX_BLOCK_EVENTS)],
-        )?;
+        {
+            let mut insert = transaction
+                .prepare("INSERT INTO block_event (at_ms, kind, target) VALUES (?1, ?2, ?3)")?;
+            for (at_ms, kind, target) in &rows {
+                let changed = insert.execute(params![at_ms, kind, target])?;
+                one_row_changed(changed, "block event")?;
+            }
+        }
+        let count = Retained::BlockEvents.trim(&transaction, known, rows.len())?;
         transaction.commit()?;
+        self.block_event_rows = Some(count);
         Ok(())
     }
 
@@ -912,6 +942,73 @@ struct SlotBinding {
 fn capped_target(target: &str) -> &str {
     let end = target.floor_char_boundary(MAX_BLOCK_EVENT_TARGET_LEN);
     target.get(..end).unwrap_or_default()
+}
+
+/// A table whose oldest rows the store drops beyond a maximum.
+#[derive(Debug, Clone, Copy)]
+enum Retained {
+    /// `block_event`, up to [`MAX_BLOCK_EVENTS`].
+    BlockEvents,
+    /// `session_history`, up to [`MAX_HISTORY_ENTRIES`].
+    History,
+}
+
+impl Retained {
+    /// The most rows kept.
+    fn max(self) -> usize {
+        match self {
+            Self::BlockEvents => MAX_BLOCK_EVENTS,
+            Self::History => MAX_HISTORY_ENTRIES,
+        }
+    }
+
+    /// Counts the rows. It reads only the time index, but all of it.
+    fn count_sql(self) -> &'static str {
+        match self {
+            Self::BlockEvents => "SELECT count(*) FROM block_event",
+            Self::History => "SELECT count(*) FROM session_history",
+        }
+    }
+
+    /// Drops the `?1` oldest rows, in the order the pages list them from
+    /// the end, through the time index.
+    fn drop_oldest_sql(self) -> &'static str {
+        match self {
+            Self::BlockEvents => {
+                "DELETE FROM block_event WHERE seq IN ( \
+                     SELECT seq FROM block_event ORDER BY at_ms, seq LIMIT ?1)"
+            }
+            Self::History => {
+                "DELETE FROM session_history WHERE seq IN ( \
+                     SELECT seq FROM session_history ORDER BY started_at_ms, seq LIMIT ?1)"
+            }
+        }
+    }
+
+    /// Drops the oldest rows beyond [`Retained::max`], after `added` rows
+    /// were inserted in `transaction` into a table that held `known` rows
+    /// before, or an unknown number, which it then counts. Returns how many
+    /// rows the table holds now.
+    fn trim(
+        self,
+        transaction: &Connection,
+        known: Option<usize>,
+        added: usize,
+    ) -> Result<usize, StoreError> {
+        let count = match known.and_then(|known| known.checked_add(added)) {
+            Some(count) => count,
+            None => {
+                let counted: i64 = transaction.query_row(self.count_sql(), [], |row| row.get(0))?;
+                usize::try_from(counted).unwrap_or(usize::MAX)
+            }
+        };
+        let excess = count.saturating_sub(self.max());
+        if excess == 0 {
+            return Ok(count);
+        }
+        let dropped = transaction.execute(self.drop_oldest_sql(), [sql_count(excess)])?;
+        Ok(count.saturating_sub(dropped))
+    }
 }
 
 /// A row count for SQL. The store's caps are far below `i64::MAX`.
@@ -1993,6 +2090,49 @@ mod tests {
         assert!(!last.more);
         let past = store.block_events_page(u32::MAX, 100).expect("reads");
         assert_eq!((past.items.len(), past.more), (0, false));
+    }
+
+    #[test]
+    fn a_batch_of_block_events_is_recorded_in_order_and_counted_once() {
+        let (sandbox, mut store) = store("block-event-batch");
+        let event = |secs: u64, target: &str| BlockEvent {
+            at: SystemTime::UNIX_EPOCH
+                .checked_add(Duration::from_secs(secs))
+                .expect("in range"),
+            kind: TargetKind::App,
+            target: target.to_owned(),
+        };
+        store.record_block_events(&[]).expect("nothing to record");
+        assert_eq!(
+            store.block_event_rows, None,
+            "an empty batch counts nothing"
+        );
+        store
+            .record_block_events(&[event(1, "a.exe"), event(2, "b.exe"), event(3, "c.exe")])
+            .expect("records");
+        assert_eq!(store.block_event_rows, Some(3));
+        let page = store.block_events_page(0, 10).expect("reads").items;
+        assert_eq!(
+            page,
+            vec![event(3, "c.exe"), event(2, "b.exe"), event(1, "a.exe")]
+        );
+
+        // A batch that fails stores nothing and forgets the count, so the
+        // next one counts again.
+        let lock = Connection::open(sandbox.db("data")).expect("opens the file directly");
+        lock.execute_batch("BEGIN IMMEDIATE")
+            .expect("takes the lock");
+        assert!(store.record_block_events(&[event(4, "d.exe")]).is_err());
+        assert_eq!(store.block_event_rows, None);
+        lock.execute_batch("ROLLBACK").expect("releases the lock");
+        store
+            .record_block_events(&[event(5, "e.exe")])
+            .expect("records");
+        assert_eq!(store.block_event_rows, Some(4));
+        assert_eq!(
+            store.block_events_page(0, 10).expect("reads").items.len(),
+            4
+        );
     }
 
     #[test]
