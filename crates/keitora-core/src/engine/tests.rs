@@ -433,6 +433,16 @@ fn snapshot_of_an_idle_or_ended_engine_has_no_session() {
 }
 
 #[test]
+fn a_snapshot_tells_its_sessions_preset_and_lock() {
+    let snapshot = state(LockKind::RandomText { len: 12 }, 1, mins(3), false);
+    assert_eq!(snapshot.preset(), Some(&PomodoroPreset::default()));
+    assert_eq!(snapshot.lock(), Some(LockKind::RandomText { len: 12 }));
+    let idle = EngineState { session: None };
+    assert_eq!(idle.preset(), None);
+    assert_eq!(idle.lock(), None);
+}
+
+#[test]
 fn snapshot_holds_the_active_time_and_not_the_clock_reading() {
     let clock = ManualClock::at(mins(1000));
     let mut engine = running(PomodoroPreset::default(), LockKind::None, &clock);

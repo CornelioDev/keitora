@@ -83,10 +83,12 @@ use serde::{Deserialize, Serialize};
 
 mod connection;
 mod error;
+mod file_trust;
 mod schema;
 mod wall_time;
 
 pub use error::StoreError;
+pub(crate) use file_trust::{Distrust, Stage, check_store_files};
 
 /// The database's file name inside the data folder
 /// ([`crate::data_dir`]).
@@ -95,9 +97,10 @@ pub const DB_FILE_NAME: &str = "keitora.db";
 /// The longest engine snapshot the store saves or loads, in bytes of its
 /// JSON.
 ///
-/// The longest snapshot the service writes, bound to its blocklist's id
-/// ([`Store::save_bound_snapshot`]), is 286 bytes, so this
-/// leaves room for fields later versions may add (ADR-0011). Every snapshot
+/// The longest snapshot the service writes, bound to its blocklist's id,
+/// its starter and its start time ([`Store::save_bound_snapshot`]), is 552
+/// bytes, so this leaves room for fields later versions may add (ADR-0011,
+/// ADR-0019). Every snapshot
 /// is padded with spaces to exactly this length, which keeps each save in
 /// the same place on disk (#48), and fits in one 4 KiB SQLite page, so a
 /// save rewrites a single page of the table. A stored value longer than
@@ -227,15 +230,37 @@ impl TargetKind {
     }
 }
 
-/// The engine snapshot together with the id of the blocklist its session
-/// enforces, as [`Store::save_bound_snapshot`] writes them (#49).
+/// The engine snapshot together with what the service needs to restore its
+/// session: the id of the blocklist it enforces (#49), who started it and
+/// when (T-2.7), as [`Store::save_bound_snapshot`] writes them.
+///
+/// Every field but `state` is `None` when the snapshot has no session, and
+/// may be `None` for a session too: a snapshot saved by
+/// [`Store::save_snapshot`], or by a build before T-2.5 (no id) or T-2.7 (no
+/// starter, no start time), has none of them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BoundSnapshot {
     /// The engine's snapshot.
     pub state: EngineState,
-    /// The id of the blocklist the session enforces; `None` when the
-    /// snapshot has no session, or was saved without an id.
+    /// The id of the blocklist the session enforces.
     pub blocklist_id: Option<String>,
+    /// Who started the session: the SID of their token, in text form
+    /// (`S-1-5-21-…`), and the Terminal Services session they ran in. The
+    /// SID's format is checked when it is saved and read.
+    pub owner: Option<StoredOwner>,
+    /// When the session started, by the wall clock, for its history entry.
+    /// Kept to the millisecond, rounded down.
+    pub started_at: Option<SystemTime>,
+}
+
+/// Who started a session, as a [`BoundSnapshot`] keeps them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredOwner {
+    /// The SID of the user, in text form, such as `S-1-5-21-…-1001`.
+    pub sid: String,
+    /// The Terminal Services session they started it from, for
+    /// information: enforcement doesn't use it (ADR-0018).
+    pub session_id: u32,
 }
 
 /// What `ListBlocklists` shows of a blocklist, read without decoding its
@@ -412,6 +437,31 @@ impl Store {
             blocklists.push(decode_blocklist(row)?);
         }
         Ok(blocklists)
+    }
+
+    /// Every stored blocklist that can be decoded and passes
+    /// [`Blocklist::validate`], in the order they were first stored, and how
+    /// many others were skipped. Unlike [`Store::blocklists`], one bad
+    /// blocklist doesn't fail the rest: a restored strict session whose own
+    /// blocklist can't be used enforces all of these (ADR-0019).
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Database`] if the table can't be read.
+    pub fn usable_blocklists(&self) -> Result<(Vec<Blocklist>, usize), StoreError> {
+        let mut query = self
+            .connection
+            .prepare("SELECT id, json FROM blocklist ORDER BY position")?;
+        let mut rows = query.query([])?;
+        let mut blocklists = Vec::new();
+        let mut skipped: usize = 0;
+        while let Some(row) = rows.next()? {
+            match decode_blocklist(row) {
+                Ok(blocklist) => blocklists.push(blocklist),
+                Err(_) => skipped = skipped.saturating_add(1),
+            }
+        }
+        Ok((blocklists, skipped))
     }
 
     /// A page of the stored blocklists' summaries, in the order they were
@@ -770,37 +820,52 @@ impl Store {
         self.save_snapshot_json(encode(state, "engine snapshot")?)
     }
 
-    /// Stores `state` as the engine snapshot, with the id of the blocklist
-    /// its session enforces, replacing the stored one (#49).
+    /// Stores `snapshot` as the engine snapshot, replacing the stored one:
+    /// the engine state with the id of the blocklist its session enforces
+    /// (#49), who started it and when (T-2.7).
     ///
-    /// The id is written inside the snapshot's own value, as a field
-    /// `blocklist_id` next to `session`, so both are saved by the same
-    /// write and can never disagree; only the id is stored, never the
-    /// blocklist. [`Store::load_snapshot`] still reads the [`EngineState`],
-    /// which skips the field. Otherwise it is [`Store::save_snapshot`]: `Ok`
-    /// means it is on disk, and the write is atomic and needs no new disk
-    /// space once any snapshot was saved.
+    /// Those are written inside the snapshot's own value, as the fields
+    /// `blocklist_id`, `owner_sid`, `owner_session_id` and `started_at_ms`
+    /// next to `session`, so all are saved by the same write and can never
+    /// disagree; only the blocklist's id is stored, never the blocklist.
+    /// [`Store::load_snapshot`] still reads the [`EngineState`], which skips
+    /// them. Otherwise it is [`Store::save_snapshot`]: `Ok` means it is on
+    /// disk, and the write is atomic and needs no new disk space once any
+    /// snapshot was saved.
     ///
     /// # Errors
     ///
-    /// [`StoreError::InvalidRecord`] if `blocklist_id` isn't a valid
-    /// blocklist id, or is given for a snapshot with no session; nothing is
-    /// stored. Otherwise those of [`Store::save_snapshot`].
-    pub fn save_bound_snapshot(
-        &mut self,
-        state: &EngineState,
-        blocklist_id: Option<&str>,
-    ) -> Result<(), StoreError> {
-        if let Some(id) = blocklist_id
-            && (state.is_idle() || !is_valid_blocklist_id(id))
+    /// [`StoreError::InvalidRecord`] if the blocklist id or the owner's SID
+    /// isn't valid, if the start time doesn't fit, or if any of them is
+    /// given for a snapshot with no session; nothing is stored. Otherwise
+    /// those of [`Store::save_snapshot`].
+    pub fn save_bound_snapshot(&mut self, snapshot: &BoundSnapshot) -> Result<(), StoreError> {
+        let invalid = |what| Err(StoreError::InvalidRecord { what });
+        let idle = snapshot.state.is_idle();
+        if let Some(id) = &snapshot.blocklist_id
+            && (idle || !is_valid_blocklist_id(id))
         {
-            return Err(StoreError::InvalidRecord {
-                what: "blocklist id",
-            });
+            return invalid("blocklist id");
         }
+        if let Some(owner) = &snapshot.owner
+            && (idle || !is_valid_sid(&owner.sid))
+        {
+            return invalid("owner");
+        }
+        let started_at_ms = match snapshot.started_at {
+            Some(_) if idle => return invalid("start time"),
+            Some(time) => match wall_time::to_millis(time) {
+                Some(millis) => Some(millis),
+                None => return invalid("start time"),
+            },
+            None => None,
+        };
         let slot = SnapshotSlot {
-            state,
-            blocklist_id,
+            state: &snapshot.state,
+            blocklist_id: snapshot.blocklist_id.as_deref(),
+            owner_sid: snapshot.owner.as_ref().map(|owner| owner.sid.as_str()),
+            owner_session_id: snapshot.owner.as_ref().map(|owner| owner.session_id),
+            started_at_ms,
         };
         self.save_snapshot_json(encode(&slot, "engine snapshot")?)
     }
@@ -838,7 +903,7 @@ impl Store {
 
     /// The stored engine snapshot, or `None` if none was ever saved.
     /// Restoring the engine from it, and checking it, is
-    /// `Engine::restore`'s (T-2.7).
+    /// `Engine::restore`'s.
     ///
     /// # Errors
     ///
@@ -853,35 +918,93 @@ impl Store {
             .transpose()
     }
 
+    /// Runs `read` inside one read transaction, so that everything it reads
+    /// comes from the same state of the database: no other connection's
+    /// write lands between two of its reads. `read` must only read.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Database`] if the transaction can't begin or end; what
+    /// `read` returns is then dropped.
+    pub fn read_consistently<T>(&mut self, read: impl FnOnce(&Self) -> T) -> Result<T, StoreError> {
+        // `BEGIN` takes no lock yet; the first read takes SQLite's shared
+        // lock, which `COMMIT` releases. Nothing is written either way.
+        self.connection.execute_batch("BEGIN DEFERRED")?;
+        let found = read(self);
+        if let Err(error) = self.connection.execute_batch("COMMIT") {
+            let _ = self.connection.execute_batch("ROLLBACK");
+            return Err(error.into());
+        }
+        Ok(found)
+    }
+
+    /// Whether `keitora.db` and its rollback journal can only have been
+    /// written by `SYSTEM` or Administrators: owned by one of them, with no
+    /// write access for any other account, and neither they nor the data
+    /// folder a reparse point (ADR-0019). A restored session's stored
+    /// starter is trusted in service mode only then, and if
+    /// [`check_store_files`] passed before the store was opened.
+    ///
+    /// # Errors
+    ///
+    /// Why not, naming no account.
+    pub(crate) fn check_files(&self) -> Result<(), Distrust> {
+        let data_dir = self.path.parent().ok_or(Distrust::Unreadable)?;
+        check_store_files(data_dir, Stage::AfterOpen)
+    }
+
     /// The stored engine snapshot with the id of the blocklist its session
-    /// enforces, as [`Store::save_bound_snapshot`] wrote them, or `None` if
-    /// no snapshot was ever saved. A snapshot saved by
-    /// [`Store::save_snapshot`] has no id. Restoring and checking the
-    /// engine is `Engine::restore`'s, and deciding what a session without
-    /// an id means is T-2.7's.
+    /// enforces, who started it and when, as [`Store::save_bound_snapshot`]
+    /// wrote them, or `None` if no snapshot was ever saved. A snapshot saved
+    /// by [`Store::save_snapshot`] has none of them. Restoring and checking
+    /// the engine is `Engine::restore`'s, and what a session without them
+    /// means is the service engine's (ADR-0019).
     ///
     /// # Errors
     ///
     /// Those of [`Store::load_snapshot`], and [`StoreError::Corrupt`] if the
-    /// id isn't a valid blocklist id or comes with no session.
+    /// id isn't a valid blocklist id, the owner's SID isn't a SID, the owner
+    /// is half stored, the start time is out of range, or any of them comes
+    /// with no session.
     pub fn load_bound_snapshot(&self) -> Result<Option<BoundSnapshot>, StoreError> {
         let Some(json) = self.load_snapshot_json()? else {
             return Ok(None);
         };
+        let corrupt = || StoreError::Corrupt {
+            what: "engine snapshot",
+        };
         let state: EngineState = decode(&json, "engine snapshot")?;
-        // Read apart from the state, which skips the field. A plain struct
+        // Read apart from the state, which skips the fields. A plain struct
         // skips every other field without keeping it.
-        let SlotBinding { blocklist_id } = decode(&json, "engine snapshot")?;
-        if let Some(id) = &blocklist_id
-            && (state.is_idle() || !is_valid_blocklist_id(id))
-        {
-            return Err(StoreError::Corrupt {
-                what: "engine snapshot",
-            });
+        let binding: SlotBinding = decode(&json, "engine snapshot")?;
+        let has_any = binding.blocklist_id.is_some()
+            || binding.owner_sid.is_some()
+            || binding.owner_session_id.is_some()
+            || binding.started_at_ms.is_some();
+        if state.is_idle() && has_any {
+            return Err(corrupt());
         }
+        if let Some(id) = &binding.blocklist_id
+            && !is_valid_blocklist_id(id)
+        {
+            return Err(corrupt());
+        }
+        let owner = match (binding.owner_sid, binding.owner_session_id) {
+            (Some(sid), Some(session_id)) if is_valid_sid(&sid) => {
+                Some(StoredOwner { sid, session_id })
+            }
+            (None, None) => None,
+            _ => return Err(corrupt()),
+        };
+        let started_at = match binding.started_at_ms {
+            Some(millis) => Some(wall_time::from_millis(millis).ok_or_else(corrupt)?),
+            None => None,
+        };
         Ok(Some(BoundSnapshot {
             state,
-            blocklist_id,
+            blocklist_id: binding.blocklist_id,
+            owner,
+            started_at,
         }))
     }
 
@@ -915,8 +1038,8 @@ impl Store {
     }
 }
 
-/// What the snapshot's slot holds when it is bound to a blocklist: the
-/// fields of the [`EngineState`], then `blocklist_id` when there is one.
+/// What the snapshot's slot holds when it is bound to its session: the
+/// fields of the [`EngineState`], then each of the others that there is.
 /// It is only written; serde buffers nothing to flatten when writing.
 #[derive(Serialize)]
 struct SnapshotSlot<'a> {
@@ -926,15 +1049,33 @@ struct SnapshotSlot<'a> {
     /// The id of the blocklist the session enforces.
     #[serde(skip_serializing_if = "Option::is_none")]
     blocklist_id: Option<&'a str>,
+    /// The SID of who started the session, in text form.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    owner_sid: Option<&'a str>,
+    /// The Terminal Services session they started it from.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    owner_session_id: Option<u32>,
+    /// When the session started, in milliseconds since the Unix epoch.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    started_at_ms: Option<i64>,
 }
 
 /// The binding read back from the snapshot's slot; every other field is
-/// skipped.
+/// skipped. Each field is `None` if it wasn't saved.
 #[derive(Deserialize)]
 struct SlotBinding {
-    /// The id of the blocklist the session enforces, if one was saved.
+    /// The id of the blocklist the session enforces.
     #[serde(default)]
     blocklist_id: Option<String>,
+    /// The SID of who started the session.
+    #[serde(default)]
+    owner_sid: Option<String>,
+    /// The Terminal Services session they started it from.
+    #[serde(default)]
+    owner_session_id: Option<u32>,
+    /// When the session started, in milliseconds since the Unix epoch.
+    #[serde(default)]
+    started_at_ms: Option<i64>,
 }
 
 /// `target` cut to at most [`MAX_BLOCK_EVENT_TARGET_LEN`] bytes, on a
@@ -1053,6 +1194,50 @@ fn is_valid_blocklist_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= MAX_ID_LEN
         && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+/// The most sub-authorities a SID has (`SID_MAX_SUB_AUTHORITIES`).
+const MAX_SID_SUB_AUTHORITIES: usize = 15;
+
+/// Whether `sid` is a SID in the canonical text form
+/// `ConvertSidToStringSidW` writes: `S-1-`, the identifier authority in
+/// decimal when it fits in 32 bits, otherwise `0x` and 12 uppercase
+/// hexadecimal digits, then 1 to [`MAX_SID_SUB_AUTHORITIES`]
+/// sub-authorities, each a decimal `u32`; no number has a leading zero. So
+/// one SID has one text, and the longest is 183 bytes.
+fn is_valid_sid(sid: &str) -> bool {
+    let Some(rest) = sid.strip_prefix("S-1-") else {
+        return false;
+    };
+    let mut parts = rest.split('-');
+    let authority = parts.next().unwrap_or_default();
+    let authority_fits = match authority.strip_prefix("0x") {
+        Some(hex) => {
+            hex.len() == 12
+                && hex
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'A'..=b'F').contains(&b))
+                && u64::from_str_radix(hex, 16).is_ok_and(|n| n > u64::from(u32::MAX))
+        }
+        None => canonical_u32(authority),
+    };
+    let mut sub_authorities: usize = 0;
+    for part in parts {
+        if !canonical_u32(part) {
+            return false;
+        }
+        sub_authorities = sub_authorities.saturating_add(1);
+    }
+    authority_fits && (1..=MAX_SID_SUB_AUTHORITIES).contains(&sub_authorities)
+}
+
+/// Whether `text` is a `u32` in decimal as Windows writes one: digits only,
+/// no leading zero but in `0` itself.
+fn canonical_u32(text: &str) -> bool {
+    !text.is_empty()
+        && text.bytes().all(|b| b.is_ascii_digit())
+        && (text == "0" || !text.starts_with('0'))
+        && text.parse::<u32>().is_ok()
 }
 
 /// The bounds of `[from, to)` in stored milliseconds.
@@ -1907,19 +2092,43 @@ mod tests {
         assert_eq!(TargetKind::parse(""), None);
     }
 
+    /// `state` bound to `blocklist_id` only.
+    fn bound_to(state: EngineState, blocklist_id: Option<&str>) -> BoundSnapshot {
+        BoundSnapshot {
+            state,
+            blocklist_id: blocklist_id.map(str::to_owned),
+            owner: None,
+            started_at: None,
+        }
+    }
+
+    /// `state` bound to `work`, a starter and a start time.
+    fn bound_in_full(state: EngineState) -> BoundSnapshot {
+        BoundSnapshot {
+            state,
+            blocklist_id: Some("work".to_owned()),
+            owner: Some(StoredOwner {
+                sid: "S-1-5-21-1-2-3-1001".to_owned(),
+                session_id: 4,
+            }),
+            started_at: Some(
+                SystemTime::UNIX_EPOCH
+                    .checked_add(Duration::from_millis(1_800_000_000_123))
+                    .expect("in range"),
+            ),
+        }
+    }
+
     #[test]
     fn a_bound_snapshot_reads_back_with_its_id_and_as_a_plain_state() {
         let (_sandbox, mut store) = store("bound-snapshot");
         let state = strict(600);
         store
-            .save_bound_snapshot(&state, Some("work"))
+            .save_bound_snapshot(&bound_to(state.clone(), Some("work")))
             .expect("saves");
         assert_eq!(
             store.load_bound_snapshot().expect("loads"),
-            Some(BoundSnapshot {
-                state: state.clone(),
-                blocklist_id: Some("work".to_owned()),
-            })
+            Some(bound_to(state.clone(), Some("work")))
         );
         assert_eq!(store.load_snapshot().expect("loads"), Some(state.clone()));
         let json: String = store
@@ -1934,57 +2143,174 @@ mod tests {
 
         // An idle snapshot has no id, and a plain one reads back without.
         let idle = Engine::new().snapshot(&SystemClock::new());
-        store.save_bound_snapshot(&idle, None).expect("saves");
+        store
+            .save_bound_snapshot(&bound_to(idle.clone(), None))
+            .expect("saves");
         assert_eq!(
             store.load_bound_snapshot().expect("loads"),
-            Some(BoundSnapshot {
-                state: idle,
-                blocklist_id: None,
-            })
+            Some(bound_to(idle, None))
         );
         store.save_snapshot(&state).expect("saves");
         assert_eq!(
-            store
-                .load_bound_snapshot()
-                .expect("loads")
-                .and_then(|bound| bound.blocklist_id),
-            None
+            store.load_bound_snapshot().expect("loads"),
+            Some(bound_to(state, None))
         );
+    }
+
+    #[test]
+    fn a_bound_snapshot_keeps_its_starter_and_start_time_in_the_same_value() {
+        let (_sandbox, mut store) = store("bound-snapshot-owner");
+        let bound = bound_in_full(strict(600));
+        store.save_bound_snapshot(&bound).expect("saves");
+        assert_eq!(store.load_bound_snapshot().expect("loads"), Some(bound));
+        assert_eq!(store.load_snapshot().expect("loads"), Some(strict(600)));
+        let json: String = store
+            .connection
+            .query_row("SELECT json FROM engine_snapshot", [], |row| row.get(0))
+            .expect("reads");
+        assert!(
+            json.trim_end().ends_with(
+                r#""blocklist_id":"work","owner_sid":"S-1-5-21-1-2-3-1001","owner_session_id":4,"started_at_ms":1800000000123}"#
+            ),
+            "{json}"
+        );
+    }
+
+    #[test]
+    fn the_longest_bound_snapshot_fits_its_slot() {
+        let (_sandbox, mut store) = store("bound-snapshot-longest");
+        // The longest preset, a 256-character text lock, and an active time
+        // with every digit of a session's longest schedule.
+        let state: EngineState = serde_json::from_str(
+            r#"{"session":{"preset":{"focus_min":120,"short_break_min":30,"long_break_min":60,"cycles":8},"lock":{"kind":"random_text","len":256},"first_cycle":8,"active":{"secs":73799,"nanos":999999999},"paused":false}}"#,
+        )
+        .expect("a valid snapshot");
+        let sid = format!("S-1-0x{}{}", "F".repeat(12), "-4294967295".repeat(15));
+        assert_eq!(sid.len(), 183);
+        assert!(is_valid_sid(&sid));
+        let slot = SnapshotSlot {
+            state: &state,
+            blocklist_id: Some(&"a".repeat(MAX_ID_LEN)),
+            owner_sid: Some(&sid),
+            owner_session_id: Some(u32::MAX),
+            // Longer than any time Windows can hold.
+            started_at_ms: Some(i64::MIN),
+        };
+        let json = encode(&slot, "engine snapshot").expect("encodes");
+        assert_eq!(
+            json.len(),
+            552,
+            "the figure in MAX_SNAPSHOT_BYTES's documentation"
+        );
+        assert!(json.len() <= MAX_SNAPSHOT_BYTES);
+        store.save_snapshot_json(json).expect("saves");
+        assert!(
+            store.load_bound_snapshot().is_err(),
+            "i64::MIN ms isn't a time"
+        );
+    }
+
+    #[test]
+    fn only_the_text_forms_windows_writes_are_sids() {
+        let own = keitora_sys::security::current_process_sid().expect("reads this process's SID");
+        assert!(is_valid_sid(&own), "{own}");
+        for sid in [
+            "S-1-5-18",
+            "S-1-5-21-1004336348-1177238915-682003330-512",
+            "S-1-0x123456789ABC-1",
+            "S-1-0x000100000000-0",
+            "S-1-4294967295-0",
+            "S-1-5-0-10",
+            &format!("S-1-5{}", "-4294967295".repeat(15)),
+        ] {
+            assert!(is_valid_sid(sid), "{sid}");
+        }
+        for not_a_sid in [
+            "",
+            "S-1",
+            "S-1-",
+            "S-2-5-18",
+            "s-1-5-18",
+            "S-1-5-",
+            "S-1-5--18",
+            "S-1-5-18 ",
+            "S-1-5-+18",
+            "S-1-5-4294967296",
+            "S-1-281474976710656-0",
+            "S-1-0x12345678ABC-1",
+            "S-1-0x123456789ABG-1",
+            "S-1-5-*",
+            // Not canonical: one SID has one text.
+            "S-1-5",
+            "S-1-0x123456789abc-1",
+            "S-1-0x00000000FFFF-1",
+            "S-1-281474976710655-0",
+            "S-1-5-021",
+            "S-1-05-21",
+            "S-1-5-00",
+            &format!("S-1-5{}", "-1".repeat(16)),
+            &format!("S-1-5-{}", "0".repeat(21)),
+        ] {
+            assert!(!is_valid_sid(not_a_sid), "{not_a_sid}");
+        }
     }
 
     #[test]
     fn a_bound_snapshot_refuses_a_bad_id_and_keeps_the_stored_one() {
         let (_sandbox, mut store) = store("bound-snapshot-refused");
-        store
-            .save_bound_snapshot(&strict(1), Some("work"))
-            .expect("saves");
+        let stored = bound_in_full(strict(1));
+        store.save_bound_snapshot(&stored).expect("saves");
         let idle = Engine::new().snapshot(&SystemClock::new());
         for (state, id) in [(&strict(2), "not an id"), (&strict(2), ""), (&idle, "work")] {
             assert!(matches!(
-                store.save_bound_snapshot(state, Some(id)),
+                store.save_bound_snapshot(&bound_to(state.clone(), Some(id))),
                 Err(StoreError::InvalidRecord {
                     what: "blocklist id"
                 })
             ));
         }
-        assert_eq!(
-            store.load_bound_snapshot().expect("loads"),
-            Some(BoundSnapshot {
-                state: strict(1),
-                blocklist_id: Some("work".to_owned()),
-            })
-        );
+        let mut bad_owner = bound_in_full(strict(2));
+        if let Some(owner) = bad_owner.owner.as_mut() {
+            owner.sid = "S-1-5-21-1-2-3-1001 or anyone".to_owned();
+        }
+        let mut idle_with_owner = bound_in_full(idle.clone());
+        idle_with_owner.blocklist_id = None;
+        idle_with_owner.started_at = None;
+        let mut idle_with_start = bound_to(idle, None);
+        idle_with_start.started_at = Some(SystemTime::UNIX_EPOCH);
+        for (snapshot, what) in [
+            (bad_owner, "owner"),
+            (idle_with_owner, "owner"),
+            (idle_with_start, "start time"),
+        ] {
+            let result = store.save_bound_snapshot(&snapshot);
+            assert!(
+                matches!(&result, Err(StoreError::InvalidRecord { what: found }) if *found == what),
+                "{what}: {result:?}"
+            );
+        }
+        assert_eq!(store.load_bound_snapshot().expect("loads"), Some(stored));
     }
 
     #[test]
-    fn a_stored_id_that_is_invalid_or_has_no_session_is_corrupt() {
+    fn a_stored_binding_that_is_invalid_or_has_no_session_is_corrupt() {
         let (_sandbox, mut store) = store("bound-snapshot-corrupt");
         store
-            .save_bound_snapshot(&strict(1), Some("work"))
+            .save_bound_snapshot(&bound_in_full(strict(1)))
             .expect("saves");
+        let session = r#""session":{"preset":{"focus_min":25,"short_break_min":5,"long_break_min":15,"cycles":4},"lock":{"kind":"until_timer_ends"},"first_cycle":1,"active":{"secs":1,"nanos":0},"paused":false}"#;
         for json in [
-            r#"{"session":null,"blocklist_id":"work"}"#,
-            r#"{"session":null,"blocklist_id":"no way"}"#,
+            r#"{"session":null,"blocklist_id":"work"}"#.to_owned(),
+            r#"{"session":null,"blocklist_id":"no way"}"#.to_owned(),
+            r#"{"session":null,"owner_sid":"S-1-5-18","owner_session_id":1}"#.to_owned(),
+            r#"{"session":null,"started_at_ms":0}"#.to_owned(),
+            format!(r#"{{{session},"blocklist_id":"no way"}}"#),
+            format!(r#"{{{session},"owner_sid":"anyone","owner_session_id":1}}"#),
+            format!(r#"{{{session},"owner_sid":"S-1-5-21-1-2-3-1001"}}"#),
+            format!(r#"{{{session},"owner_session_id":1}}"#),
+            format!(r#"{{{session},"owner_sid":"S-1-5-21-1-2-3-1001","owner_session_id":-1}}"#),
+            format!(r#"{{{session},"started_at_ms":"yesterday"}}"#),
+            format!(r#"{{{session},"started_at_ms":{}}}"#, i64::MAX),
         ] {
             let padded = format!("{json:<width$}", width = MAX_SNAPSHOT_BYTES);
             store
@@ -1998,6 +2324,26 @@ mod tests {
                 })
             ));
         }
+    }
+
+    #[test]
+    fn usable_blocklists_skip_the_ones_that_cant_be_read_and_keep_the_rest() {
+        let (_sandbox, mut store) = store("usable-blocklists");
+        for id in ["a", "b", "c", "d"] {
+            store.put_blocklist(&blocklist(id)).expect("stores");
+        }
+        // `b` fails validation, `c` doesn't decode.
+        store
+            .connection
+            .execute_batch(
+                "UPDATE blocklist SET json = replace(json, '#112233', '#11223g') WHERE id = 'b';
+                 UPDATE blocklist SET json = '{' WHERE id = 'c';",
+            )
+            .expect("tampers");
+        assert!(store.blocklists().is_err(), "the whole list fails");
+        let (usable, skipped) = store.usable_blocklists().expect("reads");
+        assert_eq!(usable, vec![blocklist("a"), blocklist("d")]);
+        assert_eq!(skipped, 2);
     }
 
     #[test]
@@ -2234,5 +2580,38 @@ mod tests {
             .put_blocklist(&renamed)
             .expect("replaces a stored one");
         assert_eq!(store.blocklist("b0").expect("reads"), Some(renamed));
+    }
+
+    #[test]
+    fn a_consistent_read_sees_one_state_of_the_database() {
+        let (sandbox, mut store) = store("consistent_read");
+        store.save_snapshot(&strict(60)).expect("saves");
+        let writer = raw(&sandbox.db("data"));
+        writer
+            .busy_timeout(Duration::ZERO)
+            .expect("sets the timeout");
+        // The store's own journal mode: in the default one, the writer would
+        // try to delete the journal the store keeps open.
+        let mode: String = writer
+            .query_row("PRAGMA journal_mode = PERSIST", [], |row| row.get(0))
+            .expect("sets the journal mode");
+        assert_eq!(mode, "persist");
+        let (first, write) = store
+            .read_consistently(|store| {
+                let first = store.load_snapshot().expect("reads");
+                // Another process's write can't commit while the read runs.
+                let write = writer.execute("UPDATE engine_snapshot SET json = '{}'", []);
+                (first, write)
+            })
+            .expect("the transaction begins and ends");
+        assert_eq!(first, Some(strict(60)));
+        assert!(write.is_err(), "the write waits for the read: {write:?}");
+        assert_eq!(store.load_snapshot().expect("reads"), Some(strict(60)));
+        writer
+            .execute(
+                "UPDATE engine_snapshot SET json = ?1",
+                [serde_json::to_string(&strict(61)).expect("encodes")],
+            )
+            .expect("writes once the read has ended");
     }
 }

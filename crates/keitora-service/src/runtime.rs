@@ -1,18 +1,37 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! What the service does once it has started, the same in service and
-//! console mode:
+//! console mode (ADR-0019):
 //!
-//! 1. It opens the store in the data folder and creates the
+//! 1. It claims the pipe [`PIPE_NAME`] first, before anything can fail,
+//!    so that no other process can serve the name meanwhile. Until the
+//!    first attempt to start the engine has finished, a request waits for
+//!    it, up to [`FIRST_START_WAIT`]; after a failed attempt, every request
+//!    is answered at once with the `internal` error until the engine exists.
+//!    `Subscribe` is the exception: the pipe server answers it itself,
+//!    `Subscribed` even with no engine, and the subscriber gets the events
+//!    once there is one. If the pipe can't be created, for instance because
+//!    another process serves its name, it keeps running and tries again
+//!    every [`PIPE_RETRY`]: what the engine enforces must never depend on
+//!    the pipe (ADR-0015).
+//! 2. It opens the store in the data folder and creates the
 //!    [`ServiceEngine`] with the service's one [`SystemClock`], the only
-//!    clock it ever creates.
-//! 2. It serves the engine on the pipe [`PIPE_NAME`]. If the pipe can't be
-//!    created, for instance because another process serves its name, it
-//!    keeps running and tries again every [`PIPE_RETRY`]: what the engine
-//!    enforces must never depend on the pipe (ADR-0015).
+//!    clock it ever creates; the engine restores the stored session before
+//!    it is served. A restored session keeps the starter its snapshot names
+//!    only if the store's files can only have been written by `SYSTEM` or
+//!    Administrators, checked both before the store is opened and after
+//!    (`open_store`); otherwise, only the console's own user under
+//!    `--console`, and nobody in service mode ([`OwnerTrust`]). If the store
+//!    can't be opened, or its snapshot or the restored session's blocklists
+//!    read, there is no engine: the pipe goes on answering `internal`,
+//!    nothing writes the store, and it tries again after
+//!    [`STORE_RETRY_FIRST`], a delay that doubles after each failure up to
+//!    [`STORE_RETRY_MAX`]. Once the engine exists, the pipe's handler serves
+//!    it: the same pipe server goes on, so the name is never free.
 //! 3. It starts the [`ProcessMonitor`] on the engine, for the [`Owner`] its
 //!    mode gives: whoever started the session in service mode, its own
-//!    user under `--console`. If the monitor can't start, it tries again every tick.
+//!    user under `--console`. If the monitor can't start, it tries again
+//!    every tick.
 //! 4. It calls [`ServiceEngine::tick`] every [`TICK_INTERVAL`] until it is
 //!    told to stop; a tick that panics is logged, and the next one runs.
 //!    Each tick also checks that the monitor's scans still finish
@@ -20,28 +39,27 @@
 //! 5. When told to stop, it closes the pipe, stops the monitor and saves a
 //!    last checkpoint.
 //!
-//! If the store can't be opened, or its snapshot can't be read, the service
-//! runs without its engine and without the pipe until it is stopped, and
-//! logs why. That keeps a stored session from being overwritten, but
-//! enforces nothing: T-2.7 revisits it (ADR-0017).
+//! Starting the engine runs on the main loop, so while SQLite waits for a
+//! lock another process holds on the database (up to its busy timeout, 5 s,
+//! for each statement), a stop request waits too.
 
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use keitora_core::clock::Clock;
-use keitora_ipc::Event;
+use keitora_ipc::{Event, ProtocolError, Request, Response};
 use keitora_sys::console::StopKey;
 
 use crate::clock::SystemClock;
-use crate::engine::{self, EngineStartError, EventSink, ServiceEngine};
+use crate::engine::{self, EngineStartError, EventSink, OwnerTrust, ServiceEngine};
 use crate::error_chain;
 use crate::monitor::{Owner, ProcessMonitor};
-use crate::pipe::{PIPE_NAME, PipeServer, RequestHandler};
-use crate::store::Store;
+use crate::pipe::{ClientIdentity, PIPE_NAME, PipeServer, RequestHandler};
+use crate::store::{Distrust, Stage, Store, check_store_files};
 
 /// How often the engine is ticked.
 pub const TICK_INTERVAL: Duration = Duration::from_secs(1);
@@ -49,6 +67,16 @@ pub const TICK_INTERVAL: Duration = Duration::from_secs(1);
 /// How long the service waits before trying again to create a pipe that it
 /// couldn't. A whole number of [`TICK_INTERVAL`]s.
 pub const PIPE_RETRY: Duration = Duration::from_secs(5);
+
+/// How long the service waits before trying again to start its engine, the
+/// first time the store can't be opened or its snapshot read. The delay
+/// doubles after each further failure. A whole number of
+/// [`TICK_INTERVAL`]s.
+pub const STORE_RETRY_FIRST: Duration = Duration::from_secs(1);
+
+/// The longest the service waits between two attempts to start its engine.
+/// A whole number of [`TICK_INTERVAL`]s.
+pub const STORE_RETRY_MAX: Duration = Duration::from_secs(30);
 
 /// Why the service stops.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,105 +109,111 @@ impl fmt::Display for StopReason {
 /// as when console mode can't read its own user, it doesn't run, and
 /// nothing is ended.
 ///
-/// With no `data_dir`, as when `%ProgramData%` isn't set, it runs without
-/// the engine (see the [module documentation](self)). If every sender of
-/// `stop` is dropped, it returns [`StopReason::NoStopSource`] rather than
-/// run with no way to stop.
+/// With no `data_dir`, as when `%ProgramData%` isn't set, there is never an
+/// engine: the pipe answers every request with the `internal` error (see
+/// the [module documentation](self)). If every sender of `stop` is dropped,
+/// it returns [`StopReason::NoStopSource`] rather than run with no way to
+/// stop.
 pub fn run(
     stop: &Receiver<StopReason>,
     data_dir: Option<&Path>,
     owner: Option<Owner>,
 ) -> StopReason {
-    tracing::info!("running");
-    let started = match data_dir {
-        Some(data_dir) => start_engine(data_dir),
-        None => {
-            tracing::error!("no data folder, so the service runs without its engine");
-            None
-        }
-    };
-    let reason = match started {
-        Some((engine, events)) => serve(stop, &engine, &events, owner.as_ref()),
-        None => stop.recv().unwrap_or(StopReason::NoStopSource),
-    };
-    tracing::info!("stopping: {reason}");
-    reason
+    run_on(
+        PIPE_NAME,
+        &Arc::new(EngineSlot::default()),
+        stop,
+        data_dir,
+        owner.as_ref(),
+    )
 }
 
-/// Opens the store in `data_dir` and creates the engine on it, with the
-/// service's clock and an event sink for the pipe. Logs and returns `None`
-/// if either fails.
-fn start_engine(data_dir: &Path) -> Option<(Arc<ServiceEngine>, Arc<PipeEvents>)> {
-    let store = match Store::open(data_dir) {
-        Ok(store) => store,
-        Err(error) => {
-            tracing::error!(
-                "couldn't open the database, so the service runs without its engine: {}",
-                engine::describe(&error)
-            );
-            return None;
-        }
-    };
-    // The service's one clock: no client chooses, moves or replaces it.
-    let clock: Arc<dyn Clock + Send + Sync> = Arc::new(SystemClock::new());
-    let events = Arc::new(PipeEvents::default());
-    let sink: Arc<dyn EventSink> = Arc::<PipeEvents>::clone(&events);
-    match ServiceEngine::new(store, clock, sink) {
-        Ok(engine) => Some((Arc::new(engine), events)),
-        Err(EngineStartError::LoadSnapshot(error)) => {
-            tracing::error!(
-                "couldn't read the stored engine snapshot, so the service runs without its \
-                 engine: {}",
-                engine::describe(&error)
-            );
-            None
-        }
-    }
-}
-
-/// Serves `engine` on the pipe, runs the process monitor for `owner` on it,
-/// and ticks it until a stop request arrives.
-fn serve(
+/// [`run`], serving `handler` on the pipe `pipe_name`: the unit tests
+/// serve a name of their own, and ask `handler` directly.
+fn run_on(
+    pipe_name: &str,
+    handler: &Arc<EngineSlot>,
     stop: &Receiver<StopReason>,
-    engine: &Arc<ServiceEngine>,
-    events: &PipeEvents,
+    data_dir: Option<&Path>,
     owner: Option<&Owner>,
 ) -> StopReason {
+    tracing::info!("running");
+    if data_dir.is_none() {
+        tracing::error!(
+            "no data folder, so the service runs without its engine and answers every request \
+             with an error"
+        );
+    }
     if owner.is_none() {
         tracing::error!("no user to enforce on, so the process monitor doesn't run");
     }
+    // The service's one clock: no client chooses, moves or replaces it.
+    let clock: Arc<dyn Clock + Send + Sync> = Arc::new(SystemClock::new());
+    if data_dir.is_none() {
+        handler.attempt_failed();
+    }
+    let events = Arc::new(PipeEvents::default());
+    let mut pipe_retry = Retry::default();
+    let mut store_retry = Retry::default();
+    let mut engine: Option<Arc<ServiceEngine>> = None;
     let mut monitor: Option<ProcessMonitor> = None;
     let mut monitor_failed = false;
-    let retry_ticks = PIPE_RETRY
-        .as_secs()
-        .checked_div(TICK_INTERVAL.as_secs())
-        .unwrap_or(1)
-        .max(1);
-    let mut pipe_failures: u32 = 0;
-    let mut ticks_to_retry: u64 = 0;
     let reason = loop {
-        if monitor.is_none()
-            && let Some(owner) = owner
-        {
-            monitor = start_monitor(engine, owner, &mut monitor_failed);
-        }
-        if !events.is_serving() {
-            if ticks_to_retry == 0 {
-                if events.serve(engine, pipe_failures) {
-                    pipe_failures = 0;
-                } else {
-                    pipe_failures = pipe_failures.saturating_add(1);
-                    ticks_to_retry = retry_ticks;
-                }
+        // The pipe first, so that its name is held while the store opens.
+        if !events.is_serving() && pipe_retry.is_due() {
+            if events.serve(pipe_name, handler, pipe_retry.failures) {
+                pipe_retry.succeeded();
             } else {
-                ticks_to_retry = ticks_to_retry.saturating_sub(1);
+                pipe_retry.failed(PIPE_RETRY);
             }
         }
-        if catch_unwind(AssertUnwindSafe(|| engine.tick())).is_err() {
-            tracing::error!("a tick of the engine panicked; the next one runs as usual");
+        if engine.is_none()
+            && let Some(data_dir) = data_dir
+            && store_retry.is_due()
+        {
+            match start_engine(data_dir, &clock, &events, owner) {
+                Ok(started) => {
+                    if store_retry.failures > 0 {
+                        tracing::info!(
+                            failures = store_retry.failures,
+                            "the engine started; the service serves it"
+                        );
+                    }
+                    store_retry.succeeded();
+                    handler.install(&started);
+                    engine = Some(started);
+                }
+                Err(failure) => {
+                    let delay = store_retry_delay(store_retry.failures.saturating_add(1));
+                    if store_retry.failures == 0 {
+                        tracing::error!(
+                            "{failure}, so the service runs without its engine, answers every \
+                             request with an error and tries again, first in {} s",
+                            delay.as_secs()
+                        );
+                    } else {
+                        tracing::debug!(
+                            "the engine still can't start, trying again in {} s: {failure}",
+                            delay.as_secs()
+                        );
+                    }
+                    store_retry.failed(delay);
+                    handler.attempt_failed();
+                }
+            }
         }
-        if let Some(monitor) = monitor.as_mut() {
-            monitor.check_progress();
+        if let Some(engine) = &engine {
+            if monitor.is_none()
+                && let Some(owner) = owner
+            {
+                monitor = start_monitor(engine, owner, &mut monitor_failed);
+            }
+            if catch_unwind(AssertUnwindSafe(|| engine.tick())).is_err() {
+                tracing::error!("a tick of the engine panicked; the next one runs as usual");
+            }
+            if let Some(monitor) = monitor.as_mut() {
+                monitor.check_progress();
+            }
         }
         match stop.recv_timeout(TICK_INTERVAL) {
             Ok(reason) => break reason,
@@ -191,10 +225,101 @@ fn serve(
     if let Some(monitor) = monitor {
         monitor.shutdown();
     }
-    if catch_unwind(AssertUnwindSafe(|| engine.checkpoint())).is_err() {
+    if let Some(engine) = engine
+        && catch_unwind(AssertUnwindSafe(|| engine.checkpoint())).is_err()
+    {
         tracing::error!("the last checkpoint panicked");
     }
+    tracing::info!("stopping: {reason}");
     reason
+}
+
+/// Opens the store in `data_dir` and creates the engine on it, which
+/// restores the stored session, with `clock` and `events` as its sink.
+///
+/// # Errors
+///
+/// Why it couldn't, described for the logs: a store error by its own
+/// message only, never SQLite's text or a stored value.
+fn start_engine(
+    data_dir: &Path,
+    clock: &Arc<dyn Clock + Send + Sync>,
+    events: &Arc<PipeEvents>,
+    owner: Option<&Owner>,
+) -> Result<Arc<ServiceEngine>, String> {
+    let (store, trust) = open_store(data_dir, owner)?;
+    let sink: Arc<dyn EventSink> = Arc::<PipeEvents>::clone(events);
+    match ServiceEngine::with_owner_trust(store, Arc::clone(clock), sink, &trust) {
+        Ok(engine) => Ok(Arc::new(engine)),
+        Err(EngineStartError::LoadSnapshot(error)) => Err(format!(
+            "couldn't read the stored engine snapshot ({})",
+            engine::describe(&error)
+        )),
+        Err(EngineStartError::LoadBlocklist(error)) => Err(format!(
+            "couldn't read the restored session's blocklists ({})",
+            engine::describe(&error)
+        )),
+        Err(error) => Err(error_chain(&error)),
+    }
+}
+
+/// Opens the store in `data_dir`, and tells which starter a restored
+/// session may keep, from the store's files checked both before it is
+/// opened, as opening plays back and deletes a hot journal a user could
+/// have planted, and after, as opening creates them (ADR-0019).
+///
+/// # Errors
+///
+/// Why it couldn't, described for the logs: the store couldn't be opened,
+/// or, in service mode, its files' security couldn't be read.
+fn open_store(data_dir: &Path, owner: Option<&Owner>) -> Result<(Store, OwnerTrust), String> {
+    let before = check_store_files(data_dir, Stage::BeforeOpen);
+    let store = Store::open(data_dir)
+        .map_err(|error| format!("couldn't open the database ({})", engine::describe(&error)))?;
+    let trust = owner_trust(either_distrusted(before, store.check_files()), owner)?;
+    Ok((store, trust))
+}
+
+/// The worse of the two checks of the store's files: a definite reason
+/// first, as one of them is enough to distrust the files.
+fn either_distrusted(
+    before: Result<(), Distrust>,
+    after: Result<(), Distrust>,
+) -> Result<(), Distrust> {
+    match (before, after) {
+        (Err(reason), _) | (_, Err(reason)) if reason.is_definite() => Err(reason),
+        (before, after) => before.and(after),
+    }
+}
+
+/// Which starter a restored session may keep, given what the check of the
+/// store's files found (ADR-0019): any, if they can only have been written
+/// by `SYSTEM` or Administrators. Otherwise, under `--console`
+/// (`Owner::User`), only the console's own user, whose processes are the
+/// only ones its monitor ever ends; and in service mode, or with no owner,
+/// nobody. The engine logs a starter it drops, with `files`' reason.
+///
+/// # Errors
+///
+/// In service mode, if the files' security couldn't be read
+/// ([`Distrust::Unreadable`]): that may not last, so the service tries
+/// again rather than run the whole time without its restored starter.
+fn owner_trust(files: Result<(), Distrust>, owner: Option<&Owner>) -> Result<OwnerTrust, String> {
+    let Err(reason) = files else {
+        return Ok(OwnerTrust::Any);
+    };
+    match owner {
+        Some(Owner::User { sid, .. }) => Ok(OwnerTrust::Only {
+            sid: sid.clone(),
+            reason: reason.to_string(),
+        }),
+        Some(Owner::InteractiveUser) if !reason.is_definite() => Err(format!(
+            "couldn't check who may write the store's files ({reason})"
+        )),
+        _ => Ok(OwnerTrust::Nobody {
+            reason: reason.to_string(),
+        }),
+    }
 }
 
 /// Starts the process monitor on `engine` for `owner`, or returns `None` if
@@ -228,6 +353,161 @@ fn start_monitor(
     }
 }
 
+/// When to try again something that failed, counted in ticks of the main
+/// loop.
+#[derive(Debug, Default)]
+struct Retry {
+    /// How many attempts in a row failed.
+    failures: u32,
+    /// How many ticks to let pass before the next attempt.
+    wait: u64,
+}
+
+impl Retry {
+    /// Whether to try now; if not, one tick of the wait passes.
+    fn is_due(&mut self) -> bool {
+        if self.wait == 0 {
+            return true;
+        }
+        self.wait = self.wait.saturating_sub(1);
+        false
+    }
+
+    /// Records a failed attempt: the next one is due `delay` later.
+    fn failed(&mut self, delay: Duration) {
+        self.failures = self.failures.saturating_add(1);
+        self.wait = ticks(delay).saturating_sub(1);
+    }
+
+    /// Records an attempt that worked.
+    fn succeeded(&mut self) {
+        *self = Self::default();
+    }
+}
+
+/// `delay` in whole [`TICK_INTERVAL`]s, at least one.
+fn ticks(delay: Duration) -> u64 {
+    delay
+        .as_secs()
+        .checked_div(TICK_INTERVAL.as_secs())
+        .unwrap_or(1)
+        .max(1)
+}
+
+/// How long to wait after `failures` attempts in a row to start the engine
+/// failed: [`STORE_RETRY_FIRST`] after the first, twice as long after each
+/// further one, never more than [`STORE_RETRY_MAX`].
+fn store_retry_delay(failures: u32) -> Duration {
+    let doublings = failures.saturating_sub(1).min(31);
+    let factor = 1_u32.checked_shl(doublings).unwrap_or(u32::MAX);
+    STORE_RETRY_FIRST
+        .saturating_mul(factor)
+        .min(STORE_RETRY_MAX)
+}
+
+/// How long a request waits for the first attempt to start the engine
+/// before it is answered `internal`: longer than SQLite's busy timeout
+/// (5 s, for each statement), so that a first attempt that waits once on a
+/// lock another process holds still answers the requests that wait for it.
+pub const FIRST_START_WAIT: Duration = Duration::from_secs(10);
+
+/// What the pipe serves: the engine once it exists, and until then the
+/// `internal` error for every request, so that the service holds the pipe's
+/// name while it can't open its store. The engine is set once and never
+/// replaced, so the pipe server that answered `internal` goes on to serve
+/// it, and the name is never free in between.
+///
+/// While the first attempt to start the engine runs, as when a fresh store
+/// is created, a request waits for it, up to [`FIRST_START_WAIT`], rather
+/// than get `internal` from a service that is about to answer. Once an
+/// attempt failed, requests are answered at once until the engine exists.
+/// `Subscribe` never reaches this: the pipe server answers it itself.
+#[derive(Debug, Default)]
+struct EngineSlot {
+    /// Where the engine stands, behind a lock only held to read or change it.
+    state: Mutex<Slot>,
+    /// Signalled when `state` leaves [`Slot::Starting`].
+    changed: Condvar,
+}
+
+/// Where the engine stands, for [`EngineSlot`].
+#[derive(Debug, Default)]
+enum Slot {
+    /// The first attempt to start it hasn't finished.
+    #[default]
+    Starting,
+    /// An attempt failed, or none can be made; a later one may still work.
+    Down,
+    /// It runs.
+    Up(Arc<ServiceEngine>),
+}
+
+impl EngineSlot {
+    /// The state, behind its lock. Nothing panics while it is held.
+    fn lock(&self) -> MutexGuard<'_, Slot> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Serves `engine` from now on. Only the first engine is ever served;
+    /// the service creates one.
+    fn install(&self, engine: &Arc<ServiceEngine>) {
+        let mut state = self.lock();
+        if matches!(*state, Slot::Up(_)) {
+            tracing::error!("a second engine was created; the first one is still served");
+            return;
+        }
+        *state = Slot::Up(Arc::clone(engine));
+        drop(state);
+        self.changed.notify_all();
+    }
+
+    /// Records that an attempt to start the engine failed, or that none can
+    /// be made: requests no longer wait.
+    fn attempt_failed(&self) {
+        let mut state = self.lock();
+        if matches!(*state, Slot::Starting) {
+            *state = Slot::Down;
+        }
+        drop(state);
+        self.changed.notify_all();
+    }
+
+    /// The engine, waiting up to [`FIRST_START_WAIT`] while the first
+    /// attempt to start it runs; `None` if there is none.
+    fn engine(&self) -> Option<Arc<ServiceEngine>> {
+        let state = self.lock();
+        let (state, _) = self
+            .changed
+            .wait_timeout_while(state, FIRST_START_WAIT, |state| {
+                matches!(state, Slot::Starting)
+            })
+            .unwrap_or_else(PoisonError::into_inner);
+        match &*state {
+            Slot::Up(engine) => Some(Arc::clone(engine)),
+            Slot::Starting | Slot::Down => None,
+        }
+    }
+}
+
+/// The answer to every request while there is no engine.
+fn engine_down() -> Response {
+    Response::Error {
+        error: ProtocolError::Internal,
+    }
+}
+
+impl RequestHandler for EngineSlot {
+    fn handle(&self, request: Request) -> Response {
+        self.engine()
+            .map_or_else(engine_down, |engine| engine.handle(request))
+    }
+
+    fn handle_from(&self, client: Option<&ClientIdentity>, request: Request) -> Response {
+        self.engine()
+            .map_or_else(engine_down, |engine| engine.handle_from(client, request))
+    }
+}
+
 /// Sends the engine's events to the subscribers of the pipe server, while
 /// one runs; events published while none does reach no one.
 #[derive(Debug, Default)]
@@ -248,12 +528,12 @@ impl PipeEvents {
         self.server().is_some()
     }
 
-    /// Starts serving `engine` on [`PIPE_NAME`]. Returns whether it could.
+    /// Starts serving `handler` on `pipe_name`. Returns whether it could.
     /// `failures` is how many attempts in a row failed before, so that only
     /// the first failure of a row is logged as a warning.
-    fn serve(&self, engine: &Arc<ServiceEngine>, failures: u32) -> bool {
-        let handler: Arc<dyn RequestHandler> = Arc::<ServiceEngine>::clone(engine);
-        match PipeServer::start(PIPE_NAME, handler) {
+    fn serve(&self, pipe_name: &str, handler: &Arc<EngineSlot>, failures: u32) -> bool {
+        let handler: Arc<dyn RequestHandler> = Arc::<EngineSlot>::clone(handler);
+        match PipeServer::start(pipe_name, handler) {
             Ok(server) => {
                 *self.server() = Some(server);
                 tracing::info!("serving clients on the pipe");
@@ -295,9 +575,23 @@ impl EventSink for PipeEvents {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
     use std::sync::mpsc;
+    use std::time::Instant;
+
+    use keitora_core::engine::{LockKind, PomodoroPreset};
+    use keitora_core::model::{Blocklist, SitePattern, Target};
+    use keitora_ipc::Phase;
 
     use super::*;
+
+    /// A pipe name of this test's own, so that no test serves the real one.
+    fn test_pipe(test_name: &str) -> String {
+        format!(
+            r"\\.\pipe\keitora-runtime-unit-{test_name}-{}",
+            std::process::id()
+        )
+    }
 
     #[test]
     fn run_returns_the_first_stop_reason() {
@@ -308,14 +602,32 @@ mod tests {
         sender
             .send(StopReason::ServiceControl)
             .expect("the receiver is alive");
-        assert_eq!(run(&receiver, None, None), StopReason::StdinClosed);
+        assert_eq!(
+            run_on(
+                &test_pipe("first-reason"),
+                &Arc::new(EngineSlot::default()),
+                &receiver,
+                None,
+                None
+            ),
+            StopReason::StdinClosed
+        );
     }
 
     #[test]
     fn run_returns_when_nothing_can_stop_it_any_more() {
         let (sender, receiver) = mpsc::channel();
         drop(sender);
-        assert_eq!(run(&receiver, None, None), StopReason::NoStopSource);
+        assert_eq!(
+            run_on(
+                &test_pipe("no-stop-source"),
+                &Arc::new(EngineSlot::default()),
+                &receiver,
+                None,
+                None
+            ),
+            StopReason::NoStopSource
+        );
     }
 
     #[test]
@@ -338,9 +650,333 @@ mod tests {
     }
 
     #[test]
-    fn the_pipe_is_retried_after_whole_ticks() {
-        assert!(PIPE_RETRY >= TICK_INTERVAL);
-        assert_eq!(PIPE_RETRY.subsec_nanos(), 0);
+    fn the_retries_are_whole_ticks() {
+        for delay in [PIPE_RETRY, STORE_RETRY_FIRST, STORE_RETRY_MAX] {
+            assert!(delay >= TICK_INTERVAL);
+            assert_eq!(delay.subsec_nanos(), 0);
+        }
         assert_eq!(TICK_INTERVAL.subsec_nanos(), 0);
+    }
+
+    #[test]
+    fn the_store_is_retried_ever_later_up_to_the_cap() {
+        let delays: Vec<u64> = (1..=8)
+            .map(|failures| store_retry_delay(failures).as_secs())
+            .collect();
+        assert_eq!(delays, vec![1, 2, 4, 8, 16, 30, 30, 30]);
+        assert_eq!(store_retry_delay(u32::MAX), STORE_RETRY_MAX);
+        assert_eq!(store_retry_delay(0), STORE_RETRY_FIRST);
+    }
+
+    #[test]
+    fn a_retry_is_due_after_its_delay_in_ticks() {
+        let mut retry = Retry::default();
+        assert!(retry.is_due(), "the first attempt is due at once");
+        retry.failed(Duration::from_secs(3));
+        assert_eq!(retry.failures, 1);
+        // Two ticks pass without an attempt; the third tick tries again.
+        assert!(!retry.is_due());
+        assert!(!retry.is_due());
+        assert!(retry.is_due());
+        retry.failed(TICK_INTERVAL);
+        assert!(
+            retry.is_due(),
+            "a one-tick delay tries again at the next tick"
+        );
+        retry.succeeded();
+        assert_eq!(retry.failures, 0);
+    }
+
+    #[test]
+    fn an_engine_whose_store_cant_be_opened_isnt_created() {
+        // A file where the data folder should be: the store can't create it.
+        let blocker = std::env::temp_dir().join(format!(
+            "keitora-runtime-unit-blocker-{}",
+            std::process::id()
+        ));
+        std::fs::write(&blocker, b"not a folder").expect("writes the file");
+        let clock: Arc<dyn Clock + Send + Sync> = Arc::new(SystemClock::new());
+        let events = Arc::new(PipeEvents::default());
+        let failure = start_engine(&blocker.join("data"), &clock, &events, None)
+            .expect_err("no engine without a store");
+        let _ = std::fs::remove_file(&blocker);
+        assert!(
+            failure.starts_with("couldn't open the database"),
+            "{failure}"
+        );
+    }
+
+    #[test]
+    fn without_an_engine_every_request_is_an_internal_error() {
+        let slot = EngineSlot::default();
+        slot.attempt_failed();
+        let started = Instant::now();
+        for request in [
+            Request::GetState,
+            Request::StopSession { text: None },
+            Request::DeleteBlocklist {
+                id: "work".to_owned(),
+            },
+        ] {
+            assert_eq!(slot.handle(request.clone()), engine_down());
+            assert_eq!(slot.handle_from(None, request), engine_down());
+        }
+        assert!(
+            started.elapsed() < FIRST_START_WAIT,
+            "once an attempt failed, requests don't wait"
+        );
+        assert_eq!(
+            engine_down(),
+            Response::Error {
+                error: ProtocolError::Internal
+            }
+        );
+    }
+
+    /// A fresh folder named after a test, under the system's temporary
+    /// folder, deleted when dropped.
+    struct Sandbox(PathBuf);
+
+    impl Sandbox {
+        fn new(test_name: &str) -> Self {
+            let dir = std::env::temp_dir()
+                .join("keitora-runtime-unit-tests")
+                .join(format!("{test_name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).expect("creates the sandbox");
+            Self(dir)
+        }
+    }
+
+    impl Drop for Sandbox {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// An engine on a store in `dir`, holding the blocklist `work`.
+    fn engine_in(dir: &Path) -> ServiceEngine {
+        let mut store = Store::open(dir).expect("opens");
+        store
+            .put_blocklist(&Blocklist {
+                id: "work".to_owned(),
+                name: "Work".to_owned(),
+                color: "#112233".to_owned(),
+                targets: vec![Target::Site {
+                    pattern: SitePattern::new("example.com"),
+                }],
+                exceptions: Vec::new(),
+                block_during_breaks: false,
+            })
+            .expect("stores");
+        ServiceEngine::new(
+            store,
+            Arc::new(SystemClock::new()),
+            Arc::new(PipeEvents::default()),
+        )
+        .expect("starts")
+    }
+
+    #[test]
+    fn a_request_waits_for_the_first_attempt_to_start_the_engine() {
+        let sandbox = Sandbox::new("slot-waits");
+        let slot = Arc::new(EngineSlot::default());
+        let engine = Arc::new(engine_in(&sandbox.0.join("data")));
+        let installer = {
+            let slot = Arc::clone(&slot);
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(300));
+                slot.install(&engine);
+            })
+        };
+        assert!(matches!(
+            slot.handle(Request::GetState),
+            Response::State { .. }
+        ));
+        installer.join().expect("installs");
+
+        let slot = Arc::new(EngineSlot::default());
+        let failer = {
+            let slot = Arc::clone(&slot);
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(300));
+                slot.attempt_failed();
+            })
+        };
+        let started = Instant::now();
+        assert_eq!(slot.handle(Request::GetState), engine_down());
+        assert!(
+            started.elapsed() < FIRST_START_WAIT,
+            "a failed attempt answers the waiting request at once"
+        );
+        failer.join().expect("fails");
+    }
+
+    /// The SID of a console's user in these tests.
+    const CONSOLE_SID: &str = "S-1-5-21-1-2-3-1001";
+
+    fn console() -> Owner {
+        Owner::User {
+            sid: CONSOLE_SID.to_owned(),
+            session_id: 1,
+        }
+    }
+
+    fn nobody(reason: Distrust) -> Result<OwnerTrust, String> {
+        Ok(OwnerTrust::Nobody {
+            reason: reason.to_string(),
+        })
+    }
+
+    #[test]
+    fn trusted_files_trust_any_starter() {
+        for owner in [None, Some(Owner::InteractiveUser), Some(console())] {
+            assert_eq!(owner_trust(Ok(()), owner.as_ref()), Ok(OwnerTrust::Any));
+        }
+    }
+
+    #[test]
+    fn untrusted_files_trust_nobody_but_the_console_user() {
+        for reason in [
+            Distrust::Owner,
+            Distrust::NullDacl,
+            Distrust::MalformedDacl,
+            Distrust::UnknownAce,
+            Distrust::WritableByOthers,
+            Distrust::ReparsePoint,
+        ] {
+            assert_eq!(
+                owner_trust(Err(reason), Some(&Owner::InteractiveUser)),
+                nobody(reason),
+                "the service never trusts a starter from files a user could write"
+            );
+            assert_eq!(owner_trust(Err(reason), None), nobody(reason));
+            assert_eq!(
+                owner_trust(Err(reason), Some(&console())),
+                Ok(OwnerTrust::Only {
+                    sid: CONSOLE_SID.to_owned(),
+                    reason: reason.to_string(),
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn files_whose_security_cant_be_read_are_retried_in_service_mode() {
+        let unreadable = Err(Distrust::Unreadable);
+        let failure = owner_trust(unreadable, Some(&Owner::InteractiveUser))
+            .expect_err("the service tries again");
+        assert!(failure.contains("couldn't check"), "{failure}");
+        assert!(matches!(
+            owner_trust(unreadable, Some(&console())),
+            Ok(OwnerTrust::Only { .. })
+        ));
+        assert_eq!(owner_trust(unreadable, None), nobody(Distrust::Unreadable));
+    }
+
+    #[test]
+    fn files_distrusted_before_the_store_opens_stay_distrusted() {
+        // A planted hot journal is played back and replaced by opening, so
+        // the check after opening may pass: the one before still counts.
+        assert_eq!(
+            either_distrusted(Err(Distrust::Owner), Ok(())),
+            Err(Distrust::Owner)
+        );
+        assert_eq!(
+            either_distrusted(Ok(()), Err(Distrust::ReparsePoint)),
+            Err(Distrust::ReparsePoint)
+        );
+        // A definite reason wins over one that may not last.
+        assert_eq!(
+            either_distrusted(Err(Distrust::Unreadable), Err(Distrust::WritableByOthers)),
+            Err(Distrust::WritableByOthers)
+        );
+        assert_eq!(
+            either_distrusted(Err(Distrust::Unreadable), Ok(())),
+            Err(Distrust::Unreadable)
+        );
+        assert_eq!(either_distrusted(Ok(()), Ok(())), Ok(()));
+    }
+
+    #[test]
+    fn a_journal_planted_before_the_store_opens_trusts_nobody_in_service_mode() {
+        let sandbox = Sandbox::new("planted-journal");
+        let data_dir = sandbox.0.join("data");
+        std::fs::create_dir_all(&data_dir).expect("creates the folder");
+        // An empty journal, as one planted before the database exists.
+        std::fs::write(data_dir.join("keitora.db-journal"), b"").expect("plants it");
+        let (store, trust) = open_store(&data_dir, Some(&Owner::InteractiveUser)).expect("opens");
+        drop(store);
+        assert!(matches!(trust, OwnerTrust::Nobody { .. }), "{trust:?}");
+    }
+
+    #[test]
+    fn an_engine_that_failed_to_start_is_started_and_restored_later() {
+        let sandbox = Sandbox::new("restore-after-failure");
+        let parent = sandbox.0.join("parent");
+        let data_dir = parent.join("data");
+        {
+            let engine = engine_in(&data_dir);
+            assert_eq!(
+                engine.handle(Request::StartSession {
+                    blocklist_id: "work".to_owned(),
+                    preset: PomodoroPreset::default(),
+                    lock: LockKind::UntilTimerEnds,
+                }),
+                Response::Ok
+            );
+        }
+        // A file where the data folder's parent should be: the store can't
+        // be opened until it is moved back.
+        let aside = sandbox.0.join("aside");
+        std::fs::rename(&parent, &aside).expect("moves the folder aside");
+        std::fs::write(&parent, b"not a folder").expect("writes the file");
+
+        let slot = Arc::new(EngineSlot::default());
+        let (stop, receiver) = mpsc::channel();
+        let reason = std::thread::scope(|scope| {
+            let (slot, data_dir) = (&slot, &data_dir);
+            // The receiver moves: it can't be shared between threads.
+            let runner = scope.spawn(move || {
+                run_on(
+                    &test_pipe("restore-after-failure"),
+                    slot,
+                    &receiver,
+                    Some(data_dir),
+                    None,
+                )
+            });
+            // The first attempt fails: the request waits for it, then gets
+            // the error.
+            assert_eq!(slot.handle(Request::GetState), engine_down());
+            std::fs::remove_file(&parent).expect("removes the file");
+            std::fs::rename(&aside, &parent).expect("moves the folder back");
+
+            let deadline = Instant::now() + Duration::from_secs(30);
+            let restored = loop {
+                match slot.handle(Request::GetState) {
+                    Response::State { state } => break state,
+                    response => {
+                        assert_eq!(response, engine_down());
+                        assert!(Instant::now() < deadline, "the engine never started");
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                }
+            };
+            assert_eq!(restored.phase, Phase::Focus);
+            assert_eq!(restored.blocklist_id.as_deref(), Some("work"));
+            assert_eq!(
+                slot.handle(Request::StopSession { text: None }),
+                Response::Error {
+                    error: ProtocolError::StrictSessionLocked {
+                        reason: keitora_ipc::LockReason::UntilTimerEnds
+                    }
+                },
+                "the restored session keeps its lock"
+            );
+            stop.send(StopReason::StdinClosed).expect("the loop runs");
+            runner.join().expect("runs")
+        });
+        assert_eq!(reason, StopReason::StdinClosed);
     }
 }
