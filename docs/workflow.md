@@ -25,7 +25,7 @@ The maintainer starts a task with: **"Run task T-x.y"** (or several, see *Runnin
 2. **Tests first.** Invoke `qa-engineer` in `write-tests` mode. Record the commit hash of the acceptance tests. If QA reports ambiguous criteria → stop and ask the maintainer.
 3. **Implement.** Invoke `developer` with the task ID and the tests commit hash. If the developer reports a wrong test → stop and ask the maintainer.
 4. **Automated checks.** Run `just check`. If anything fails, send the failure back to `developer` (step 3).
-5. **Independent review.** Invoke `qa-engineer` in `validate` mode and `security-reviewer` in parallel. If either returns FAIL, send the findings to `developer` (step 3).
+5. **Independent review.** Invoke `qa-engineer` in `validate` mode and `security-reviewer` in parallel. If either returns FAIL, send the findings to `developer` (step 3). Until the MVP ships, only the security findings that block under [MVP security triage](#mvp-security-triage) make security FAIL; the orchestrator opens an issue for each deferred one and lists them in the report.
 6. **Retry limit.** After **3** round-trips from step 4 or 5 back to step 3, stop and escalate to the maintainer with the reports so far.
 7. **Report.** Compile the maintainer report (template below), move the task's issue to *Awaiting approval*, and **stop**. Do not merge.
 8. **On approval** ("aprobado" / "approved"): tick the task `[x]`, update **Current status**, add ADRs the developer flagged, and push the branch. `CHANGELOG.md` isn't edited by hand: `release-please` generates it from the squash commit, so the type in the pull request's title, which becomes its subject, normally decides whether the change is listed (`feat`, `fix`, `perf`, `revert`) or not ([CONTRIBUTING.md](../CONTRIBUTING.md#what-decides-the-version)). Open a pull request to `main` titled with the squash commit's subject (`feat(core): add pomodoro state machine (T-1.3)`; GitHub appends ` (#N)`), with `Closes #<the task's issue>` in its description, wait for the required checks, squash-merge it on GitHub, and delete the branch ([CONTRIBUTING.md](../CONTRIBUTING.md#pull-requests) has the command, and how the subject and the DCO sign-off carry over). `main` takes no direct push: its ruleset's `pull_request` rule requires a pull request, with an empty bypass list.
@@ -74,6 +74,23 @@ Acceptance tests are the contract between the maintainer and the developer, so o
 CI's `Acceptance tests` check on pull requests, which is `just check-acceptance-tests <base>` run from the base's copy of the script, fails if a commit changes these files without a subject starting with `test(`, or changes other files along with them ([CONTRIBUTING.md](../CONTRIBUTING.md#acceptance-tests-change-only-in-test-commits)). That catches accidents; it doesn't prove who wrote a commit.
 
 QA validation fails automatically if acceptance tests changed after the QA commit. Changing them requires the maintainer's explicit approval, recorded in the report.
+
+## MVP security triage
+
+Until the first public release, the goal is an MVP the maintainer uses every day, so security findings are sorted by whether they matter to that use, not by severity alone. The maintainer decided this on 2026-12-10.
+
+**Blocks the task** (security returns FAIL):
+
+- A regression, or a check that no longer passes.
+- Something the user of the machine can do or run into in ordinary use, with no special effort: stopping, shortening or weakening a strict session, losing a session or stored data, or crashing the service.
+- Harm to another user or to the system in normal use, with no attacker involved.
+- A decision about what is persisted, the IPC protocol or the architecture that would be costly to change once data or clients depend on it. The decision is made in the task; its implementation may be deferred.
+
+**Deferred** (recorded, the task goes on): anything that needs a hostile second local account, files planted in the data folder, winning a race at boot or service start, Developer Mode, administrator rights, or a deliberate effort beyond ordinary use.
+
+Each deferred finding becomes an issue labeled `security`, in the milestone of the task that will fix it (usually F5's hardening tasks, T-5.3 for the data folder and its files), with its severity, location and suggested fix. The maintainer report lists them under *Pendientes detectados*. Fixes already made in the task stay.
+
+This changes what blocks a task, not what the reviewer looks for: the review stays as thorough, and the [release gate](#release-gate) keeps every deferred finding from shipping.
 
 ## Maintainer report template
 
@@ -129,6 +146,8 @@ Until **T-2.3** (the IPC protocol) is approved, run one task at a time. After it
 Parallel loops must not change `keitora-ipc`; protocol changes go through a dedicated task on `main` that the other fronts then pull in. The maintainer still approves each task individually.
 
 ## Release gate
+
+No release is published, pre-releases included, while an issue labeled `security` is open, unless the maintainer has accepted it in writing on the issue. This holds the findings deferred under [MVP security triage](#mvp-security-triage): a beta is public too.
 
 A release may be published as stable only after a **human** security review of `keitora-service`, `keitora-sys`, `keitora-ipc`, `keitora-nmh` and the installer. Until then, releases are tagged as pre-releases (`v0.x.y-beta.n`) and the README says so.
 

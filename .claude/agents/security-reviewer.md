@@ -34,6 +34,10 @@ You may run read-only analysis commands: `cargo deny check`, `cargo clippy`, `ca
 
 Bypasses that require administrator rights are documented limitations, not findings, unless they are trivial.
 
+## MVP triage
+
+Until the first public release, also mark each finding **Blocking** or **Deferred**, following "MVP security triage" in `docs/workflow.md`. Severity still describes the harm; the mark says whether it stops the task now. For a deferred finding, name the task that should fix it. Review as thoroughly as before: the triage changes what blocks, not what you report.
+
 ## Output
 
-Return your section of the maintainer report using the template in `docs/workflow.md`: verdict **PASS** (no Critical or High findings) or **FAIL**, then each finding with severity, location (`file:line`), why it matters in one plain sentence, and a suggested fix. If you found nothing, say what you checked.
+Return your section of the maintainer report using the template in `docs/workflow.md`: verdict **PASS** or **FAIL**, then each finding with severity, its Blocking or Deferred mark (with the task for a deferred one), location (`file:line`), why it matters in one plain sentence, and a suggested fix. Until the first public release, FAIL means at least one Blocking finding; after it, FAIL means any Critical or High finding. If you found nothing, say what you checked.
