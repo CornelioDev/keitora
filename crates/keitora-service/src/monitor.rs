@@ -107,6 +107,7 @@ mod testing;
 
 use self::recorder::Recorder;
 use self::scan::Scanner;
+pub(crate) use self::scan::{SERVICE_ACCOUNT_SIDS, keitora_exes};
 
 /// How often the monitor looks at the running processes. A blocked program
 /// is ended within about this long of starting, plus the time of a scan.
