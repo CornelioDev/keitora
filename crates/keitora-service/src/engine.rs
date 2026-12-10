@@ -220,11 +220,20 @@ pub enum OwnerTrust {
     /// Whichever starter the snapshot names: the store's files can only
     /// have been written by `SYSTEM` or Administrators.
     Any,
-    /// Only a starter with this SID: under `--console`, whose process
+    /// Only a starter with the SID `sid`: under `--console`, whose process
     /// monitor never acts on any other user's processes anyway.
-    Only(String),
+    Only {
+        /// The SID.
+        sid: String,
+        /// Why no other starter is trusted, for the logs; it names no
+        /// account.
+        reason: String,
+    },
     /// None: a restored session keeps no starter, and enforces nothing.
-    Nobody,
+    Nobody {
+        /// Why, for the logs; it names no account.
+        reason: String,
+    },
 }
 
 impl OwnerTrust {
@@ -232,8 +241,16 @@ impl OwnerTrust {
     fn trusts(&self, sid: &str) -> bool {
         match self {
             Self::Any => true,
-            Self::Only(trusted) => trusted == sid,
-            Self::Nobody => false,
+            Self::Only { sid: trusted, .. } => trusted == sid,
+            Self::Nobody { .. } => false,
+        }
+    }
+
+    /// Why not every starter is trusted, if not.
+    fn reason(&self) -> Option<&str> {
+        match self {
+            Self::Any => None,
+            Self::Only { reason, .. } | Self::Nobody { reason } => Some(reason),
         }
     }
 }
@@ -386,7 +403,9 @@ impl ServiceEngine {
 
     /// [`ServiceEngine::new`], keeping a restored session's stored starter
     /// only if `trust` trusts it; otherwise the session keeps its lock and
-    /// enforces nothing (ADR-0019).
+    /// enforces nothing, and the next tick saves it without a starter, even
+    /// if it is paused, so that a later start never trusts the dropped one
+    /// (ADR-0019).
     ///
     /// The snapshot and the blocklists a restore needs are read in one read
     /// transaction, so they come from one state of the database.
@@ -400,7 +419,7 @@ impl ServiceEngine {
         events: Arc<dyn EventSink>,
         trust: &OwnerTrust,
     ) -> Result<Self, EngineStartError> {
-        let (stored_none, (core, session)) = store
+        let (stored_none, dropped_owner, (core, session)) = store
             .read_consistently(|store| {
                 let stored = store
                     .load_bound_snapshot()
@@ -409,7 +428,12 @@ impl ServiceEngine {
                     Some(bound) => restore(store, bound, &*clock, trust)?,
                     None => (Engine::new(), None),
                 };
-                Ok::<_, EngineStartError>((stored.is_none(), restored))
+                let dropped_owner = stored.as_ref().is_some_and(|bound| bound.owner.is_some())
+                    && restored
+                        .1
+                        .as_ref()
+                        .is_some_and(|session| session.owner.is_none());
+                Ok::<_, EngineStartError>((stored.is_none(), dropped_owner, restored))
             })
             .map_err(EngineStartError::LoadSnapshot)??;
         let shown = Shown::of(&core.status(&*clock));
@@ -423,7 +447,12 @@ impl ServiceEngine {
                 engine: core,
                 session,
                 shown,
-                checkpoint: Checkpoint::default(),
+                // A starter that isn't trusted is saved away by the first
+                // tick, paused or not, so that a later start can't trust it.
+                checkpoint: Checkpoint {
+                    saved_at: None,
+                    owed: dropped_owner,
+                },
             }),
         };
         engine.publish_enforcement(&engine.lock());
@@ -1106,14 +1135,25 @@ fn restore(
         _ => None,
     };
     let owner = match &bound.owner {
-        Some(owner) if trust.trusts(&owner.sid) => Some(ClientIdentity {
-            sid: owner.sid.clone(),
-            session_id: owner.session_id,
-        }),
+        Some(owner) if trust.trusts(&owner.sid) => {
+            if let Some(reason) = trust.reason() {
+                tracing::info!(
+                    reason,
+                    "the restored session's stored starter is this console's own user, so it is \
+                     kept although another account could have written the store's files"
+                );
+            }
+            Some(ClientIdentity {
+                sid: owner.sid.clone(),
+                session_id: owner.session_id,
+            })
+        }
         Some(_) => {
             tracing::warn!(
+                reason = trust.reason().unwrap_or_default(),
                 "the restored session's stored starter isn't trusted, as another account could \
-                 have written the store's files, so it blocks nothing; it keeps its lock"
+                 have written the store's files, so it blocks nothing and the next tick saves it \
+                 without one; it keeps its lock"
             );
             None
         }
@@ -2251,9 +2291,26 @@ mod tests {
         let me = ClientIdentity::of_current_process().expect("reads");
         let cases = [
             (OwnerTrust::Any, true),
-            (OwnerTrust::Only(me.sid.clone()), true),
-            (OwnerTrust::Only("S-1-5-21-1-2-3-1001".to_owned()), false),
-            (OwnerTrust::Nobody, false),
+            (
+                OwnerTrust::Only {
+                    sid: me.sid.clone(),
+                    reason: "untrusted files".to_owned(),
+                },
+                true,
+            ),
+            (
+                OwnerTrust::Only {
+                    sid: "S-1-5-21-1-2-3-1001".to_owned(),
+                    reason: "untrusted files".to_owned(),
+                },
+                false,
+            ),
+            (
+                OwnerTrust::Nobody {
+                    reason: "untrusted files".to_owned(),
+                },
+                false,
+            ),
         ];
         for (trust, kept) in cases {
             let second = ServiceEngine::with_owner_trust(
@@ -2279,6 +2336,33 @@ mod tests {
                 "an untrusted starter doesn't lift the lock: {trust:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_dropped_starter_is_saved_away_by_the_next_tick_even_if_paused() {
+        let h = harness("restored-dropped");
+        h.start(PomodoroPreset::default(), LockKind::None);
+        assert_eq!(h.engine.handle(Request::PauseSession), Response::Ok);
+        assert!(h.stored().and_then(|bound| bound.owner).is_some());
+        let untrusting = ServiceEngine::with_owner_trust(
+            Store::open(&h.dir).expect("opens"),
+            Arc::new(HandClock::default()),
+            Arc::new(Recorder::default()),
+            &OwnerTrust::Nobody {
+                reason: "untrusted files".to_owned(),
+            },
+        )
+        .expect("starts");
+        untrusting.tick();
+        let stored = h.stored().expect("a snapshot is stored");
+        assert_eq!(stored.owner, None);
+        assert_eq!(stored.blocklist_id.as_deref(), Some("work"));
+        assert!(!stored.state.is_idle(), "the session itself is kept");
+        // A later start that trusts the files has no starter to trust.
+        assert_eq!(
+            restart(&h).enforcement().blocking_at(&*h.clock).map(|_| ()),
+            None
+        );
     }
 
     /// A store error that says nothing about the data, as when another

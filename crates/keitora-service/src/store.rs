@@ -88,7 +88,7 @@ mod schema;
 mod wall_time;
 
 pub use error::StoreError;
-pub(crate) use file_trust::Distrust;
+pub(crate) use file_trust::{Distrust, Stage, check_store_files};
 
 /// The database's file name inside the data folder
 /// ([`crate::data_dir`]).
@@ -940,14 +940,17 @@ impl Store {
 
     /// Whether `keitora.db` and its rollback journal can only have been
     /// written by `SYSTEM` or Administrators: owned by one of them, with no
-    /// write access for any other account (ADR-0019). A restored session's
-    /// stored starter is trusted in service mode only then.
+    /// write access for any other account, and neither they nor the data
+    /// folder a reparse point (ADR-0019). A restored session's stored
+    /// starter is trusted in service mode only then, and if
+    /// [`check_store_files`] passed before the store was opened.
     ///
     /// # Errors
     ///
     /// Why not, naming no account.
     pub(crate) fn check_files(&self) -> Result<(), Distrust> {
-        file_trust::check_store_files(&self.path)
+        let data_dir = self.path.parent().ok_or(Distrust::Unreadable)?;
+        check_store_files(data_dir, Stage::AfterOpen)
     }
 
     /// The stored engine snapshot with the id of the blocklist its session
@@ -2587,6 +2590,12 @@ mod tests {
         writer
             .busy_timeout(Duration::ZERO)
             .expect("sets the timeout");
+        // The store's own journal mode: in the default one, the writer would
+        // try to delete the journal the store keeps open.
+        let mode: String = writer
+            .query_row("PRAGMA journal_mode = PERSIST", [], |row| row.get(0))
+            .expect("sets the journal mode");
+        assert_eq!(mode, "persist");
         let (first, write) = store
             .read_consistently(|store| {
                 let first = store.load_snapshot().expect("reads");
@@ -2598,5 +2607,11 @@ mod tests {
         assert_eq!(first, Some(strict(60)));
         assert!(write.is_err(), "the write waits for the read: {write:?}");
         assert_eq!(store.load_snapshot().expect("reads"), Some(strict(60)));
+        writer
+            .execute(
+                "UPDATE engine_snapshot SET json = ?1",
+                [serde_json::to_string(&strict(61)).expect("encodes")],
+            )
+            .expect("writes once the read has ended");
     }
 }

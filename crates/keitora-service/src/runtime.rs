@@ -19,7 +19,8 @@
 //!    clock it ever creates; the engine restores the stored session before
 //!    it is served. A restored session keeps the starter its snapshot names
 //!    only if the store's files can only have been written by `SYSTEM` or
-//!    Administrators; otherwise, only the console's own user under
+//!    Administrators, checked both before the store is opened and after
+//!    (`open_store`); otherwise, only the console's own user under
 //!    `--console`, and nobody in service mode ([`OwnerTrust`]). If the store
 //!    can't be opened, or its snapshot or the restored session's blocklists
 //!    read, there is no engine: the pipe goes on answering `internal`,
@@ -58,7 +59,7 @@ use crate::engine::{self, EngineStartError, EventSink, OwnerTrust, ServiceEngine
 use crate::error_chain;
 use crate::monitor::{Owner, ProcessMonitor};
 use crate::pipe::{ClientIdentity, PIPE_NAME, PipeServer, RequestHandler};
-use crate::store::Store;
+use crate::store::{Distrust, Stage, Store, check_store_files};
 
 /// How often the engine is ticked.
 pub const TICK_INTERVAL: Duration = Duration::from_secs(1);
@@ -246,9 +247,7 @@ fn start_engine(
     events: &Arc<PipeEvents>,
     owner: Option<&Owner>,
 ) -> Result<Arc<ServiceEngine>, String> {
-    let store = Store::open(data_dir)
-        .map_err(|error| format!("couldn't open the database ({})", engine::describe(&error)))?;
-    let trust = owner_trust(&store, owner);
+    let (store, trust) = open_store(data_dir, owner)?;
     let sink: Arc<dyn EventSink> = Arc::<PipeEvents>::clone(events);
     match ServiceEngine::with_owner_trust(store, Arc::clone(clock), sink, &trust) {
         Ok(engine) => Ok(Arc::new(engine)),
@@ -264,32 +263,62 @@ fn start_engine(
     }
 }
 
-/// Which starter a restored session may keep (ADR-0019): any, if the
-/// store's files can only have been written by `SYSTEM` or Administrators.
-/// Otherwise, under `--console` (`Owner::User`) only the console's own
-/// user, whose processes are the only ones its monitor ever ends; and in
-/// service mode, or with no owner, nobody.
-fn owner_trust(store: &Store, owner: Option<&Owner>) -> OwnerTrust {
-    let reason = match store.check_files() {
-        Ok(()) => return OwnerTrust::Any,
-        Err(reason) => reason,
+/// Opens the store in `data_dir`, and tells which starter a restored
+/// session may keep, from the store's files checked both before it is
+/// opened, as opening plays back and deletes a hot journal a user could
+/// have planted, and after, as opening creates them (ADR-0019).
+///
+/// # Errors
+///
+/// Why it couldn't, described for the logs: the store couldn't be opened,
+/// or, in service mode, its files' security couldn't be read.
+fn open_store(data_dir: &Path, owner: Option<&Owner>) -> Result<(Store, OwnerTrust), String> {
+    let before = check_store_files(data_dir, Stage::BeforeOpen);
+    let store = Store::open(data_dir)
+        .map_err(|error| format!("couldn't open the database ({})", engine::describe(&error)))?;
+    let trust = owner_trust(either_distrusted(before, store.check_files()), owner)?;
+    Ok((store, trust))
+}
+
+/// The worse of the two checks of the store's files: a definite reason
+/// first, as one of them is enough to distrust the files.
+fn either_distrusted(
+    before: Result<(), Distrust>,
+    after: Result<(), Distrust>,
+) -> Result<(), Distrust> {
+    match (before, after) {
+        (Err(reason), _) | (_, Err(reason)) if reason.is_definite() => Err(reason),
+        (before, after) => before.and(after),
+    }
+}
+
+/// Which starter a restored session may keep, given what the check of the
+/// store's files found (ADR-0019): any, if they can only have been written
+/// by `SYSTEM` or Administrators. Otherwise, under `--console`
+/// (`Owner::User`), only the console's own user, whose processes are the
+/// only ones its monitor ever ends; and in service mode, or with no owner,
+/// nobody. The engine logs a starter it drops, with `files`' reason.
+///
+/// # Errors
+///
+/// In service mode, if the files' security couldn't be read
+/// ([`Distrust::Unreadable`]): that may not last, so the service tries
+/// again rather than run the whole time without its restored starter.
+fn owner_trust(files: Result<(), Distrust>, owner: Option<&Owner>) -> Result<OwnerTrust, String> {
+    let Err(reason) = files else {
+        return Ok(OwnerTrust::Any);
     };
     match owner {
-        Some(Owner::User { sid, .. }) => {
-            tracing::info!(
-                %reason,
-                "only the console's own user can be a restored session's starter"
-            );
-            OwnerTrust::Only(sid.clone())
-        }
-        _ => {
-            tracing::warn!(
-                %reason,
-                "a restored session's stored starter isn't trusted until the store's files are \
-                 SYSTEM's or Administrators' alone"
-            );
-            OwnerTrust::Nobody
-        }
+        Some(Owner::User { sid, .. }) => Ok(OwnerTrust::Only {
+            sid: sid.clone(),
+            reason: reason.to_string(),
+        }),
+        Some(Owner::InteractiveUser) if !reason.is_definite() => Err(format!(
+            "couldn't check who may write the store's files ({reason})"
+        )),
+        _ => Ok(OwnerTrust::Nobody {
+            reason: reason.to_string(),
+        }),
     }
 }
 
@@ -783,25 +812,102 @@ mod tests {
         failer.join().expect("fails");
     }
 
-    #[test]
-    fn a_restored_starter_is_trusted_by_the_store_files_or_the_console_user() {
-        let sandbox = Sandbox::new("owner-trust");
-        // This user's own temporary folder: the files aren't admin-only.
-        let store = Store::open(sandbox.0.join("data")).expect("opens");
-        assert_eq!(owner_trust(&store, None), OwnerTrust::Nobody);
-        assert_eq!(
-            owner_trust(&store, Some(&Owner::InteractiveUser)),
-            OwnerTrust::Nobody,
-            "the service never trusts a starter from files a user could write"
-        );
-        let console = Owner::User {
-            sid: "S-1-5-21-1-2-3-1001".to_owned(),
+    /// The SID of a console's user in these tests.
+    const CONSOLE_SID: &str = "S-1-5-21-1-2-3-1001";
+
+    fn console() -> Owner {
+        Owner::User {
+            sid: CONSOLE_SID.to_owned(),
             session_id: 1,
-        };
+        }
+    }
+
+    fn nobody(reason: Distrust) -> Result<OwnerTrust, String> {
+        Ok(OwnerTrust::Nobody {
+            reason: reason.to_string(),
+        })
+    }
+
+    #[test]
+    fn trusted_files_trust_any_starter() {
+        for owner in [None, Some(Owner::InteractiveUser), Some(console())] {
+            assert_eq!(owner_trust(Ok(()), owner.as_ref()), Ok(OwnerTrust::Any));
+        }
+    }
+
+    #[test]
+    fn untrusted_files_trust_nobody_but_the_console_user() {
+        for reason in [
+            Distrust::Owner,
+            Distrust::NullDacl,
+            Distrust::MalformedDacl,
+            Distrust::UnknownAce,
+            Distrust::WritableByOthers,
+            Distrust::ReparsePoint,
+        ] {
+            assert_eq!(
+                owner_trust(Err(reason), Some(&Owner::InteractiveUser)),
+                nobody(reason),
+                "the service never trusts a starter from files a user could write"
+            );
+            assert_eq!(owner_trust(Err(reason), None), nobody(reason));
+            assert_eq!(
+                owner_trust(Err(reason), Some(&console())),
+                Ok(OwnerTrust::Only {
+                    sid: CONSOLE_SID.to_owned(),
+                    reason: reason.to_string(),
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn files_whose_security_cant_be_read_are_retried_in_service_mode() {
+        let unreadable = Err(Distrust::Unreadable);
+        let failure = owner_trust(unreadable, Some(&Owner::InteractiveUser))
+            .expect_err("the service tries again");
+        assert!(failure.contains("couldn't check"), "{failure}");
+        assert!(matches!(
+            owner_trust(unreadable, Some(&console())),
+            Ok(OwnerTrust::Only { .. })
+        ));
+        assert_eq!(owner_trust(unreadable, None), nobody(Distrust::Unreadable));
+    }
+
+    #[test]
+    fn files_distrusted_before_the_store_opens_stay_distrusted() {
+        // A planted hot journal is played back and replaced by opening, so
+        // the check after opening may pass: the one before still counts.
         assert_eq!(
-            owner_trust(&store, Some(&console)),
-            OwnerTrust::Only("S-1-5-21-1-2-3-1001".to_owned())
+            either_distrusted(Err(Distrust::Owner), Ok(())),
+            Err(Distrust::Owner)
         );
+        assert_eq!(
+            either_distrusted(Ok(()), Err(Distrust::ReparsePoint)),
+            Err(Distrust::ReparsePoint)
+        );
+        // A definite reason wins over one that may not last.
+        assert_eq!(
+            either_distrusted(Err(Distrust::Unreadable), Err(Distrust::WritableByOthers)),
+            Err(Distrust::WritableByOthers)
+        );
+        assert_eq!(
+            either_distrusted(Err(Distrust::Unreadable), Ok(())),
+            Err(Distrust::Unreadable)
+        );
+        assert_eq!(either_distrusted(Ok(()), Ok(())), Ok(()));
+    }
+
+    #[test]
+    fn a_journal_planted_before_the_store_opens_trusts_nobody_in_service_mode() {
+        let sandbox = Sandbox::new("planted-journal");
+        let data_dir = sandbox.0.join("data");
+        std::fs::create_dir_all(&data_dir).expect("creates the folder");
+        // An empty journal, as one planted before the database exists.
+        std::fs::write(data_dir.join("keitora.db-journal"), b"").expect("plants it");
+        let (store, trust) = open_store(&data_dir, Some(&Owner::InteractiveUser)).expect("opens");
+        drop(store);
+        assert!(matches!(trust, OwnerTrust::Nobody { .. }), "{trust:?}");
     }
 
     #[test]

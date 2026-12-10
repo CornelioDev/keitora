@@ -9,18 +9,32 @@
 //! user's SID; the service, as `SYSTEM`, would then end that user's
 //! programs. So a stored starter is trusted only if both files are owned by
 //! `SYSTEM` or Administrators and their DACLs give no other account a right
-//! that changes them. This is the part of T-5.3's file check that T-2.7
-//! needs; the rest (reparse points, link counts, the folder) stays T-5.3's.
+//! that changes them, and neither they nor the data folder is a reparse
+//! point. The service checks before it opens the store, as opening plays
+//! back and deletes a hot journal a user could have planted, and again
+//! after, as opening creates the files. This is the part of T-5.3's file
+//! check that T-2.7 needs: it reads each file by its path, so a file
+//! swapped between the check and the open isn't caught, and link counts and
+//! the folder's own owner and DACL aren't checked; T-5.3 holds a handle
+//! across the check and the open.
 //!
 //! The decision is pure ([`check`]): it reads the owner's SID and the DACL's
 //! bytes, as `keitora_sys::security::file_security` returns them, so it is
 //! tested without real files.
 
 use std::fmt;
+use std::fs;
 use std::io;
+use std::os::windows::fs::MetadataExt as _;
 use std::path::Path;
 
 use keitora_sys::security::{FileSecurity, file_security};
+
+use super::DB_FILE_NAME;
+
+/// `FILE_ATTRIBUTE_REPARSE_POINT`: a symbolic link, a junction or another
+/// reparse point.
+const REPARSE_POINT: u32 = 0x400;
 
 /// `SYSTEM`.
 const SYSTEM: &str = "S-1-5-18";
@@ -78,8 +92,21 @@ pub(crate) enum Distrust {
     UnknownAce,
     /// Its DACL lets another account change it.
     WritableByOthers,
-    /// Its security couldn't be read.
+    /// It, or the data folder, is a reparse point, such as a symbolic link
+    /// or a junction, which can lead to a file the check didn't read.
+    ReparsePoint,
+    /// Its security, or whether it exists, couldn't be read. The only
+    /// reason that may not last: see [`Distrust::is_definite`].
     Unreadable,
+}
+
+impl Distrust {
+    /// Whether the files are known to be untrusted, rather than unread: every
+    /// reason but [`Distrust::Unreadable`], which a later attempt may not
+    /// meet.
+    pub(crate) fn is_definite(self) -> bool {
+        self != Self::Unreadable
+    }
 }
 
 impl fmt::Display for Distrust {
@@ -90,28 +117,65 @@ impl fmt::Display for Distrust {
             Self::MalformedDacl => "a store file's DACL can't be decoded",
             Self::UnknownAce => "a store file's DACL has an access entry the check doesn't know",
             Self::WritableByOthers => "a store file can be written by other accounts",
+            Self::ReparsePoint => "the data folder or a store file is a reparse point",
             Self::Unreadable => "a store file's owner and DACL can't be read",
         })
     }
 }
 
-/// Checks the database `db_path` and its rollback journal, if it exists:
-/// `Ok` only if each is owned by `SYSTEM` or Administrators and no other
-/// account may change it.
+/// When the store's files are checked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Stage {
+    /// Before the store is opened: the data folder and the database may not
+    /// exist yet, as on the first start.
+    BeforeOpen,
+    /// After it is opened: the database must exist.
+    AfterOpen,
+}
+
+/// Checks the data folder `data_dir`, its database and the database's
+/// rollback journal: `Ok` only if neither is a reparse point and each file
+/// that exists is owned by `SYSTEM` or Administrators and no other account
+/// may change it. Missing files pass, but for the database at
+/// [`Stage::AfterOpen`].
 ///
 /// # Errors
 ///
-/// The first [`Distrust`] found; [`Distrust::Unreadable`] if a file's
-/// security can't be read, or the database is missing.
-pub(crate) fn check_store_files(db_path: &Path) -> Result<(), Distrust> {
-    let mut journal = db_path.as_os_str().to_owned();
-    journal.push("-journal");
-    check_file(db_path, true)?;
-    check_file(Path::new(&journal), false)
+/// The first [`Distrust`] found; [`Distrust::Unreadable`] if whether a
+/// file exists, or its security, can't be read, or if the database is
+/// missing after the store was opened.
+pub(crate) fn check_store_files(data_dir: &Path, stage: Stage) -> Result<(), Distrust> {
+    let opened = stage == Stage::AfterOpen;
+    if !exists_as_itself(data_dir, opened)? {
+        return Ok(());
+    }
+    check_file(&data_dir.join(DB_FILE_NAME), opened)?;
+    check_file(&data_dir.join(format!("{DB_FILE_NAME}-journal")), false)
+}
+
+/// Whether `path` exists, read without following a reparse point; a missing
+/// one is an error only if it is `required`.
+///
+/// # Errors
+///
+/// [`Distrust::ReparsePoint`] if it is one, [`Distrust::Unreadable`] if it
+/// can't be read or is required and missing.
+fn exists_as_itself(path: &Path, required: bool) -> Result<bool, Distrust> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_attributes() & REPARSE_POINT != 0 => {
+            Err(Distrust::ReparsePoint)
+        }
+        Ok(_) => Ok(true),
+        Err(error) if !required && error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(_) => Err(Distrust::Unreadable),
+    }
 }
 
 /// Checks one file; a missing one passes unless it is `required`.
 fn check_file(path: &Path, required: bool) -> Result<(), Distrust> {
+    if !exists_as_itself(path, required)? {
+        return Ok(());
+    }
     match file_security(path) {
         Ok(security) => check(&security),
         Err(error) if !required && error.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -435,19 +499,106 @@ mod tests {
         assert_eq!(sid_text(&cut), None);
     }
 
+    /// A fresh folder named after a test, under the system's temporary
+    /// folder, deleted when dropped.
+    struct Sandbox(std::path::PathBuf);
+
+    impl Sandbox {
+        fn new(test_name: &str) -> Self {
+            let dir = std::env::temp_dir()
+                .join("keitora-file-trust-unit-tests")
+                .join(format!("{test_name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).expect("creates the sandbox");
+            Self(dir)
+        }
+    }
+
+    impl Drop for Sandbox {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// Tests don't run as `SYSTEM` or with an Administrators-owned token,
+    /// so the files they create are never trusted.
+    fn is_this_users(found: Result<(), Distrust>) -> bool {
+        matches!(found, Err(Distrust::Owner | Distrust::WritableByOthers))
+    }
+
     #[test]
-    fn a_temporary_file_of_this_user_is_not_trusted_but_readable() {
-        let path =
-            std::env::temp_dir().join(format!("keitora-file-trust-{}.db", std::process::id()));
-        std::fs::write(&path, b"x").expect("writes");
-        let found = check_store_files(&path);
-        let _ = std::fs::remove_file(&path);
-        // Tests don't run as SYSTEM or an Administrators-owned token.
-        assert!(
-            matches!(found, Err(Distrust::Owner | Distrust::WritableByOthers)),
-            "{found:?}"
-        );
-        assert_eq!(check_store_files(&path), Err(Distrust::Unreadable));
+    fn a_missing_store_passes_before_it_is_opened_only() {
+        let sandbox = Sandbox::new("missing");
+        let missing_folder = sandbox.0.join("not-yet");
+        for dir in [&sandbox.0, &missing_folder] {
+            assert_eq!(check_store_files(dir, Stage::BeforeOpen), Ok(()));
+            assert_eq!(
+                check_store_files(dir, Stage::AfterOpen),
+                Err(Distrust::Unreadable)
+            );
+        }
+    }
+
+    #[test]
+    fn a_database_of_this_user_is_not_trusted() {
+        let sandbox = Sandbox::new("database");
+        fs::write(sandbox.0.join(DB_FILE_NAME), b"x").expect("writes");
+        for stage in [Stage::BeforeOpen, Stage::AfterOpen] {
+            let found = check_store_files(&sandbox.0, stage);
+            assert!(is_this_users(found), "{stage:?}: {found:?}");
+        }
+    }
+
+    #[test]
+    fn a_journal_planted_before_the_database_is_not_trusted() {
+        let sandbox = Sandbox::new("journal");
+        fs::write(sandbox.0.join(format!("{DB_FILE_NAME}-journal")), b"x").expect("writes");
+        let found = check_store_files(&sandbox.0, Stage::BeforeOpen);
+        assert!(is_this_users(found), "{found:?}");
+        assert!(found.is_err_and(Distrust::is_definite));
+    }
+
+    #[test]
+    fn a_data_folder_that_is_a_junction_is_not_trusted() {
+        let sandbox = Sandbox::new("junction");
+        let target = sandbox.0.join("target");
+        let link = sandbox.0.join("link");
+        fs::create_dir_all(&target).expect("creates the target");
+        // A junction needs no privilege, unlike a symbolic link.
+        let made = std::process::Command::new("cmd")
+            .arg("/C")
+            .arg("mklink")
+            .arg("/J")
+            .arg(&link)
+            .arg(&target)
+            .env_remove("PSModulePath")
+            .output()
+            .expect("runs cmd");
+        assert!(made.status.success(), "{made:?}");
+        for stage in [Stage::BeforeOpen, Stage::AfterOpen] {
+            assert_eq!(
+                check_store_files(&link, stage),
+                Err(Distrust::ReparsePoint),
+                "{stage:?}"
+            );
+        }
+        // Removing the junction leaves its target alone.
+        fs::remove_dir(&link).expect("removes the junction");
+    }
+
+    #[test]
+    fn only_an_unreadable_file_may_pass_later() {
+        for reason in [
+            Distrust::Owner,
+            Distrust::NullDacl,
+            Distrust::MalformedDacl,
+            Distrust::UnknownAce,
+            Distrust::WritableByOthers,
+            Distrust::ReparsePoint,
+        ] {
+            assert!(reason.is_definite(), "{reason:?}");
+        }
+        assert!(!Distrust::Unreadable.is_definite());
     }
 
     #[test]
@@ -458,6 +609,7 @@ mod tests {
             Distrust::MalformedDacl,
             Distrust::UnknownAce,
             Distrust::WritableByOthers,
+            Distrust::ReparsePoint,
             Distrust::Unreadable,
         ] {
             assert!(!reason.to_string().contains("S-1-"), "{reason}");
