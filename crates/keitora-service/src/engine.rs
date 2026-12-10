@@ -32,6 +32,10 @@
 //! ticks is reported and recorded exactly once, before the next request is
 //! applied.
 //!
+//! The one exception is `ListInstalledApps` (T-2.8, ADR-0020): it reads
+//! nothing of the session, so it is answered without the lock and without
+//! observing, from [`crate::apps`].
+//!
 //! # Snapshots and checkpoints (ADR-0011, ADR-0013, #48, #49)
 //!
 //! - Every transition (a start, a pause, a resume, a skipped break, a stop,
@@ -124,6 +128,7 @@ use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use keitora_core::app::ProtectedProcesses;
 use keitora_core::clock::{Clock, MonotonicInstant};
 use keitora_core::engine::{
     Engine, EngineError, LockKind, LockReason as CoreLockReason, Phase as CorePhase,
@@ -136,6 +141,7 @@ use keitora_ipc::{
     TargetKind as IpcTargetKind, ValidatedBlocklist, ValidationKind,
 };
 
+use crate::apps;
 use crate::pipe::{ClientIdentity, RequestHandler};
 use crate::store::{
     BlockEvent, BlocklistSummary as StoredSummary, BoundSnapshot, SessionOutcome, SessionRecord,
@@ -272,6 +278,10 @@ pub struct ServiceEngine {
     /// Who a request handled in this process, without a pipe, comes from:
     /// the process itself, read once.
     own_identity: OnceLock<Option<ClientIdentity>>,
+    /// The programs the app picker never offers, as the process monitor
+    /// protects them: set the first time they are found, read without
+    /// `state`'s lock.
+    protected: OnceLock<ProtectedProcesses>,
 }
 
 impl fmt::Debug for ServiceEngine {
@@ -442,6 +452,7 @@ impl ServiceEngine {
             events,
             enforcement: Published::default(),
             own_identity: OnceLock::new(),
+            protected: OnceLock::new(),
             state: Mutex::new(State {
                 store,
                 engine: core,
@@ -595,6 +606,43 @@ impl ServiceEngine {
                 }
             })
             .as_ref()
+    }
+
+    // -----------------------------------------------------------------------
+    // The app picker (T-2.8, ADR-0020)
+    // -----------------------------------------------------------------------
+
+    /// `ListInstalledApps` for `client`: one page of the programs it may
+    /// pick, built afresh, without the engine's lock. `internal` if the
+    /// programs Keitora never blocks can't be found, as then none of them
+    /// could be left out.
+    fn installed_apps(&self, client: Option<&ClientIdentity>, page: PageRequest) -> Response {
+        let Some(protected) = self.protected_programs() else {
+            return Response::Error {
+                error: ProtocolError::Internal,
+            };
+        };
+        let apps = apps::installed_apps(client, protected);
+        let (items, next_offset) = apps::page_of(&apps, page);
+        Response::InstalledApps { items, next_offset }
+    }
+
+    /// The programs Keitora never blocks, found once
+    /// ([`apps::protected_programs`]); `None`, with the failure logged, while
+    /// they can't be, and the next call tries again.
+    fn protected_programs(&self) -> Option<&ProtectedProcesses> {
+        if let Some(protected) = self.protected.get() {
+            return Some(protected);
+        }
+        match apps::protected_programs() {
+            Ok(protected) => Some(self.protected.get_or_init(|| protected)),
+            Err(error) => {
+                tracing::error!(
+                    "couldn't find the programs Keitora never blocks, so no app is listed: {error}"
+                );
+                None
+            }
+        }
     }
 
     /// Publishes and records what time did since the last observation, and
@@ -968,7 +1016,17 @@ impl RequestHandler for ServiceEngine {
 
     /// Handles `request` from `client`; a start binds the session to
     /// `client`, and is refused without one.
+    ///
+    /// `ListInstalledApps` lists `client`'s programs (the common Start Menu
+    /// only, and no running program, without one). It reads nothing the
+    /// lock guards, so it is answered before the lock is taken and doesn't
+    /// observe the clock: walking the disk never holds up a request or a
+    /// tick, and a store write that waits under the lock never holds up the
+    /// picker (ADR-0020).
     fn handle_from(&self, client: Option<&ClientIdentity>, request: Request) -> Response {
+        if let Request::ListInstalledApps { page } = request {
+            return self.installed_apps(client, page);
+        }
         let mut guard = self.lock();
         let state = &mut *guard;
         let status = self.observe(state);
@@ -1020,16 +1078,11 @@ impl RequestHandler for ServiceEngine {
                     })
                     .map(|()| Response::Ok)
                     .map_err(|error| internal("couldn't store the settings", &error)),
-                // T-2.8 lists the installed applications; until then there are
-                // none to offer.
-                Request::ListInstalledApps { .. } => Ok(Response::InstalledApps {
-                    items: Vec::new(),
-                    next_offset: None,
-                }),
                 Request::GetHistory { range, page } => self.history(state, range, page),
                 Request::GetBlockEvents { page } => block_events(state, page),
-                // The pipe server answers `Subscribe` itself, and a request this
-                // version doesn't know can't be served.
+                // The pipe server answers `Subscribe` itself, `ListInstalledApps`
+                // was answered above, and a request this version doesn't know
+                // can't be served.
                 _ => {
                     tracing::warn!("a request the engine doesn't serve reached it");
                     Err(ProtocolError::Internal)

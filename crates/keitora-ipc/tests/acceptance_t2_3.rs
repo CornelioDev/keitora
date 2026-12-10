@@ -139,6 +139,9 @@
 //! - `Request`, `Response`, `Event`, `ProtocolError`: below.
 //! - Plain data with public fields: `SessionState`, `Settings`,
 //!   `BlocklistSummary`, `InstalledApp`, `HistoryEntry`, `BlockEvent`.
+//!   (`InstalledApp` gained `path` and `running` in T-2.8, an additive
+//!   change; `acceptance_t2_8.rs` tests them, and the sample and golden
+//!   frame `res_installed_apps` here carry them.)
 //! - Plain enums: `Phase` (`Idle`, `Focus`, `ShortBreak`, `LongBreak`, with
 //!   `From<keitora_core::engine::Phase>`), `TargetKind` (`Site`, `App`),
 //!   `Outcome` (`Completed`, `Stopped`), `HistoryRange` (`Today`, `Week`,
@@ -409,6 +412,8 @@ fn samples() -> Vec<(&'static str, Envelope)> {
                 items: vec![InstalledApp {
                     name: "Steam".to_owned(),
                     windows_exe: Some("steam.exe".to_owned()),
+                    path: Some(r"C:\Program Files (x86)\Steam\steam.exe".to_owned()),
+                    running: true,
                 }],
                 next_offset: Some(20),
             },

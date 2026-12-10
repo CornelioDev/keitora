@@ -27,6 +27,7 @@ use std::error::Error;
 use std::fmt::Write as _;
 use std::io::{self, Write as _};
 
+pub mod apps;
 pub mod cli;
 pub mod clock;
 pub mod console;

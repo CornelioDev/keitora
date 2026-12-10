@@ -21,12 +21,13 @@
 //!   be written to a connection is capped at [`MAX_PENDING_BYTES`], and a
 //!   connection over the cap is closed.
 //!
-//! For `StartSession` only, the server also identifies the client: the user
-//! and session of the token Windows captured when the client opened the
-//! pipe, read on a short-lived thread that impersonates it at the
-//! identification level ([`ClientIdentity`], `keitora_sys::named_pipe::
-//! client_token`), never anything the client sends. The handler binds the
-//! session to that identity (ADR-0018).
+//! For `StartSession` and `ListInstalledApps` only, the server also
+//! identifies the client: the user and session of the token Windows
+//! captured when the client opened the pipe, read on a short-lived thread
+//! that impersonates it at the identification level ([`ClientIdentity`],
+//! `keitora_sys::named_pipe::client_token`), never anything the client
+//! sends. The handler binds a session to that identity (ADR-0018), and lists
+//! that user's programs for the app picker (ADR-0020).
 //!
 //! The server owns `Subscribe`: it answers [`Response::Subscribed`] itself
 //! and sends every event given to [`PipeServer::publish`] to the connections
@@ -127,9 +128,9 @@ const MAX_SID_TEXT: usize = 190;
 
 /// Whether `text` is a SID in the text form Windows writes, such as
 /// `S-1-5-21-1-2-3-1001`: `S-1-` and then decimal numbers separated by `-`.
-/// Only such a string may be put in the DACL, so that nothing else can be
-/// smuggled into it.
-fn is_sid(text: &str) -> bool {
+/// Only such a string may be put in the DACL, or in the registry path of a
+/// profile (`crate::apps`), so that nothing else can be smuggled into them.
+pub(crate) fn is_sid(text: &str) -> bool {
     let Some(authorities) = text.strip_prefix("S-1-") else {
         return false;
     };
@@ -199,11 +200,12 @@ pub trait RequestHandler: Send + Sync + 'static {
     /// Handles one request from the pipe client `client`: whoever opened
     /// the connection, as Windows identifies it, never what the client says.
     ///
-    /// The server identifies the client only for `StartSession`, the one
-    /// request whose effect depends on who sends it (the session is bound to
-    /// its starter, ADR-0018); for every other request, and when the client
-    /// can't be identified, `client` is `None`. The default ignores it and
-    /// calls [`RequestHandler::handle`].
+    /// The server identifies the client only for the two requests whose
+    /// effect depends on who sends them: `StartSession` (the session is
+    /// bound to its starter, ADR-0018) and `ListInstalledApps` (the client's
+    /// own Start Menu and running programs, ADR-0020). For every other
+    /// request, and when the client can't be identified, `client` is
+    /// `None`. The default ignores it and calls [`RequestHandler::handle`].
     fn handle_from(&self, client: Option<&ClientIdentity>, request: Request) -> Response {
         let _ = client;
         self.handle(request)
@@ -731,9 +733,12 @@ impl Connection {
             Message::Request(request) => {
                 let handler = Arc::clone(&self.handler);
                 let request = request.clone();
-                // Only a start depends on who sends it (ADR-0018).
+                // Only a start (ADR-0018) and the app picker's list (ADR-0020)
+                // depend on who sends them.
                 let identity_handle = match request {
-                    Request::StartSession { .. } => self.identity_handle.clone(),
+                    Request::StartSession { .. } | Request::ListInstalledApps { .. } => {
+                        self.identity_handle.clone()
+                    }
                     _ => None,
                 };
                 let handled = tokio::task::spawn_blocking(move || {

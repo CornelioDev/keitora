@@ -44,7 +44,7 @@ const SYSTEM_PROCESS_IDS: [u32; 2] = [0, 4];
 
 /// The SIDs of the service accounts, whose processes are never ended,
 /// whatever the owner: `SYSTEM`, `LOCAL SERVICE` and `NETWORK SERVICE`.
-const SERVICE_ACCOUNT_SIDS: [&str; 3] = ["S-1-5-18", "S-1-5-19", "S-1-5-20"];
+pub(crate) const SERVICE_ACCOUNT_SIDS: [&str; 3] = ["S-1-5-18", "S-1-5-19", "S-1-5-20"];
 
 /// The start of the kernel's name of a volume on a local disk (fixed,
 /// removable or a mounted virtual disk). Only image paths under such a
@@ -464,7 +464,7 @@ fn is_local_volume_path(native: &str) -> bool {
 /// (`GetModuleFileNameW`, through [`std::env::current_exe`]) and
 /// [`KEITORA_EXE_NAMES`] next to it. Never from a client, `HKCU` or a
 /// manifest.
-fn keitora_exes() -> Vec<String> {
+pub(crate) fn keitora_exes() -> Vec<String> {
     let own = match std::env::current_exe() {
         Ok(own) => own,
         Err(error) => {
