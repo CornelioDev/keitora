@@ -158,6 +158,8 @@ MVP phases: **F0 → F6**. Later: **F7 → F9**.
 - [ ] **T-5.2** Service recovery actions (restart on failure) and automatic start.
 - [ ] **T-5.3** ACL on `%ProgramData%\Keitora`: write for `SYSTEM` only.
   - Before opening the store, check that `keitora.db`, `keitora.db-journal`, `keitora.db-wal` and `keitora.db-shm` are absent or are regular files owned by `SYSTEM` or Administrators, with no write access for users, not reparse points, and with a link count of 1; refuse a foreign journal, which `journal_mode = PERSIST` would otherwise keep as the store's journal, and whose planted hot journal `SYSTEM` would play back at the next read, at any time while the service runs (T-2.2 security review, M2 and N3; ADR-0013).
+  - Remove Users' read access to `keitora.db` and `keitora.db-journal`: a reader can hold SQLite's `SHARED` lock, which blocks the store's writes, or its `PENDING` byte lock, which keeps the engine from starting (T-2.7 security review, M2).
+  - Make the store file check race-free, replacing T-2.7's interim one, which reads each file by its path (ADR-0019): hold a handle on each file, opened with `FILE_FLAG_OPEN_REPARSE_POINT` and without `FILE_SHARE_DELETE`, across the check and the store's open; read the owner and DACL from that handle with `GetSecurityInfo`; refuse reparse points and a link count above 1; and require the data folder to be owned by `SYSTEM` or Administrators (T-2.7 security review, N1 and L3).
 - [ ] **T-5.4** Clock-change resistance: remaining time uses the monotonic clock; integration test.
 - [ ] **T-5.5** Uninstall guard: the MSI queries the service and aborts while a strict session is active.
 - [ ] **T-5.6** Optional (off by default): block Task Manager and service management tools during strict sessions.
@@ -168,6 +170,7 @@ MVP phases: **F0 → F6**. Later: **F7 → F9**.
 ## F6 — Packaging and distribution
 
 - [ ] **T-6.1** MSI (WiX v4): installs UI, service, NMH; registers the service and native messaging manifests.
+  - Install the service as Automatic, not delayed-start, so that it opens the store before any user can sign in and hold a lock on it (T-2.7 security review, M2; [threat model](threat-model.md)).
 - [ ] **T-6.2** Code signing for binaries and MSI (e.g. SignPath Foundation's free program for open-source projects).
 - [ ] **T-6.3** Publish the extension to the Chrome Web Store and Edge Add-ons (required for `ExtensionInstallForcelist`).
 - [ ] **T-6.4** UI updates with `tauri-plugin-updater`; the service updates through the MSI.
