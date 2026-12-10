@@ -204,6 +204,38 @@ pub enum EngineStartError {
     /// it stop with no text at all.
     #[error("couldn't generate the text that stops the restored session")]
     StopText(#[source] getrandom::Error),
+    /// The store couldn't be read for a restored session's blocklist, as
+    /// when another process holds a lock on the database: that says nothing
+    /// about the blocklist, so the session isn't restored without it.
+    #[error("couldn't read the restored session's blocklists")]
+    LoadBlocklist(#[source] StoreError),
+}
+
+/// Which starter a restored session may keep (ADR-0019). Until T-5.3 any
+/// user can plant the store's files and write a snapshot naming another
+/// user, whose programs the service, as `SYSTEM`, would then end.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum OwnerTrust {
+    /// Whichever starter the snapshot names: the store's files can only
+    /// have been written by `SYSTEM` or Administrators.
+    Any,
+    /// Only a starter with this SID: under `--console`, whose process
+    /// monitor never acts on any other user's processes anyway.
+    Only(String),
+    /// None: a restored session keeps no starter, and enforces nothing.
+    Nobody,
+}
+
+impl OwnerTrust {
+    /// Whether a restored session may keep the starter `sid`.
+    fn trusts(&self, sid: &str) -> bool {
+        match self {
+            Self::Any => true,
+            Self::Only(trusted) => trusted == sid,
+            Self::Nobody => false,
+        }
+    }
 }
 
 /// The service's engine: the pomodoro engine, its store and its clock,
@@ -333,23 +365,53 @@ impl ServiceEngine {
     /// same and later ticks try again. A stored snapshot is never written by
     /// this; a restored running session is checkpointed by the next tick.
     ///
+    /// It trusts the starter the snapshot names ([`OwnerTrust::Any`]): only
+    /// for a store whose files no account but `SYSTEM` and Administrators
+    /// can write, or in tests. The service itself checks that, and calls
+    /// [`ServiceEngine::with_owner_trust`].
+    ///
     /// # Errors
     ///
     /// [`EngineStartError::LoadSnapshot`] if the stored snapshot can't be
-    /// read, and [`EngineStartError::StopText`] if a restored `RandomText`
-    /// session can't get a new text.
+    /// read, [`EngineStartError::LoadBlocklist`] if the store can't be read
+    /// for a restored session's blocklist, and [`EngineStartError::StopText`]
+    /// if a restored `RandomText` session can't get a new text.
     pub fn new(
         store: Store,
         clock: Arc<dyn Clock + Send + Sync>,
         events: Arc<dyn EventSink>,
     ) -> Result<Self, EngineStartError> {
-        let stored = store
-            .load_bound_snapshot()
-            .map_err(EngineStartError::LoadSnapshot)?;
-        let (core, session) = match &stored {
-            Some(bound) => restore(&store, bound, &*clock)?,
-            None => (Engine::new(), None),
-        };
+        Self::with_owner_trust(store, clock, events, &OwnerTrust::Any)
+    }
+
+    /// [`ServiceEngine::new`], keeping a restored session's stored starter
+    /// only if `trust` trusts it; otherwise the session keeps its lock and
+    /// enforces nothing (ADR-0019).
+    ///
+    /// The snapshot and the blocklists a restore needs are read in one read
+    /// transaction, so they come from one state of the database.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`ServiceEngine::new`].
+    pub fn with_owner_trust(
+        mut store: Store,
+        clock: Arc<dyn Clock + Send + Sync>,
+        events: Arc<dyn EventSink>,
+        trust: &OwnerTrust,
+    ) -> Result<Self, EngineStartError> {
+        let (stored_none, (core, session)) = store
+            .read_consistently(|store| {
+                let stored = store
+                    .load_bound_snapshot()
+                    .map_err(EngineStartError::LoadSnapshot)?;
+                let restored = match &stored {
+                    Some(bound) => restore(store, bound, &*clock, trust)?,
+                    None => (Engine::new(), None),
+                };
+                Ok::<_, EngineStartError>((stored.is_none(), restored))
+            })
+            .map_err(EngineStartError::LoadSnapshot)??;
         let shown = Shown::of(&core.status(&*clock));
         let engine = Self {
             clock,
@@ -365,7 +427,7 @@ impl ServiceEngine {
             }),
         };
         engine.publish_enforcement(&engine.lock());
-        if stored.is_none() {
+        if stored_none {
             let mut state = engine.lock();
             // The engine runs all the same; ticks retry the save.
             if let Err(failure) = engine.save(&mut state) {
@@ -998,7 +1060,8 @@ fn block_events(state: &State, page: PageRequest) -> Result<Response, ProtocolEr
 // ---------------------------------------------------------------------------
 
 /// The core engine and the service's record of the session restored from
-/// `bound`, on `clock`. Reads the store, never writes it.
+/// `bound`, on `clock`, keeping its stored starter only if `trust` does.
+/// Reads the store, never writes it.
 ///
 /// A snapshot that [`Engine::restore`] refuses gives an idle engine, logged
 /// without its data; so does a snapshot with no session.
@@ -1006,11 +1069,13 @@ fn block_events(state: &State, page: PageRequest) -> Result<Response, ProtocolEr
 /// # Errors
 ///
 /// [`EngineStartError::StopText`] if a `RandomText` session can't get a new
-/// text.
+/// text, and [`EngineStartError::LoadBlocklist`] if the store can't be read
+/// for its blocklist.
 fn restore(
     store: &Store,
     bound: &BoundSnapshot,
     clock: &(dyn Clock + Send + Sync),
+    trust: &OwnerTrust,
 ) -> Result<(Engine, Option<Session>), EngineStartError> {
     let engine = match Engine::restore(bound.state.clone(), clock) {
         Ok(engine) => engine,
@@ -1027,24 +1092,39 @@ fn restore(
     let (Some(preset), Some(lock)) = (bound.state.preset(), bound.state.lock()) else {
         return Ok((engine, None));
     };
+    let strict = engine.can_stop(clock).is_err();
+    let blocklist = restored_blocklist(
+        bound.blocklist_id.as_deref(),
+        strict,
+        |id| store.blocklist(id),
+        || store.usable_blocklists(),
+    )?;
     let stop_text = match lock {
         LockKind::RandomText { len } => {
             Some(StopText::generate(len).map_err(EngineStartError::StopText)?)
         }
         _ => None,
     };
-    let owner = bound.owner.as_ref().map(|owner| ClientIdentity {
-        sid: owner.sid.clone(),
-        session_id: owner.session_id,
-    });
-    if owner.is_none() {
-        tracing::warn!(
-            "the restored session doesn't name who started it, so it blocks nothing; it keeps \
-             its lock"
-        );
-    }
-    let strict = engine.can_stop(clock).is_err();
-    let blocklist = restored_blocklist(store, bound.blocklist_id.as_deref(), strict);
+    let owner = match &bound.owner {
+        Some(owner) if trust.trusts(&owner.sid) => Some(ClientIdentity {
+            sid: owner.sid.clone(),
+            session_id: owner.session_id,
+        }),
+        Some(_) => {
+            tracing::warn!(
+                "the restored session's stored starter isn't trusted, as another account could \
+                 have written the store's files, so it blocks nothing; it keeps its lock"
+            );
+            None
+        }
+        None => {
+            tracing::warn!(
+                "the restored session doesn't name who started it, so it blocks nothing; it \
+                 keeps its lock"
+            );
+            None
+        }
+    };
     tracing::info!(lock = lock_name(lock), "a session was restored");
     let session = Session {
         blocklist_id: bound.blocklist_id.clone(),
@@ -1058,17 +1138,35 @@ fn restore(
     Ok((engine, Some(session)))
 }
 
-/// What a restored session enforces: its blocklist, loaded again by `id`.
+/// What a restored session enforces: its blocklist, loaded again by `id`
+/// with `read_one`; `read_usable` reads every usable stored blocklist.
 ///
-/// If that can't be used (no id, no blocklist stored with it, or one that
-/// can't be read or fails validation), a `strict` session fails closed: it
-/// enforces every usable stored blocklist together ([`union_of`]), or
-/// nothing if there is none. Any other session enforces nothing, as when its
-/// blocklist is deleted while it runs. Logged without the blocklists.
-fn restored_blocklist(store: &Store, id: Option<&str>, strict: bool) -> Option<Arc<Blocklist>> {
-    let failure = match id.map(|id| store.blocklist(id)) {
-        Some(Ok(Some(blocklist))) => return Some(Arc::new(blocklist)),
+/// If that blocklist is definitely unusable (no id, none stored with it, or
+/// one that doesn't decode or fails validation), a `strict` session fails
+/// closed: it enforces every usable stored blocklist together
+/// ([`union_of`]), or nothing if none is left. Any other session enforces
+/// nothing, as when its blocklist is deleted while it runs. Logged without
+/// the blocklists.
+///
+/// # Errors
+///
+/// [`EngineStartError::LoadBlocklist`] if the store itself can't be read
+/// ([`StoreError::Database`]: a lock another process holds, an I/O error):
+/// that says nothing about the blocklist, so there is no engine yet, and the
+/// service tries again, rather than run a strict session that blocks less
+/// than it should.
+fn restored_blocklist(
+    id: Option<&str>,
+    strict: bool,
+    read_one: impl FnOnce(&str) -> Result<Option<Blocklist>, StoreError>,
+    read_usable: impl FnOnce() -> Result<(Vec<Blocklist>, usize), StoreError>,
+) -> Result<Option<Arc<Blocklist>>, EngineStartError> {
+    let failure = match id.map(read_one) {
+        Some(Ok(Some(blocklist))) => return Ok(Some(Arc::new(blocklist))),
         Some(Ok(None)) => "it isn't stored".to_owned(),
+        Some(Err(error @ StoreError::Database { .. })) => {
+            return Err(EngineStartError::LoadBlocklist(error));
+        }
         Some(Err(error)) => describe(&error),
         None => "the snapshot names none".to_owned(),
     };
@@ -1077,29 +1175,17 @@ fn restored_blocklist(store: &Store, id: Option<&str>, strict: bool) -> Option<A
             %failure,
             "the restored session's blocklist can't be used, so it blocks nothing"
         );
-        return None;
+        return Ok(None);
     }
-    match store.usable_blocklists() {
-        Ok((blocklists, skipped)) => {
-            tracing::warn!(
-                %failure,
-                usable = blocklists.len(),
-                skipped,
-                "the restored strict session's blocklist can't be used, so it stays strict and \
-                 blocks every usable stored blocklist together"
-            );
-            (!blocklists.is_empty()).then(|| Arc::new(union_of(id, &blocklists)))
-        }
-        Err(error) => {
-            tracing::error!(
-                %failure,
-                error = %describe(&error),
-                "the restored strict session's blocklist can't be used, nor can the others be \
-                 read, so it blocks nothing; it stays strict"
-            );
-            None
-        }
-    }
+    let (blocklists, skipped) = read_usable().map_err(EngineStartError::LoadBlocklist)?;
+    tracing::warn!(
+        %failure,
+        usable = blocklists.len(),
+        skipped,
+        "the restored strict session's blocklist can't be used, so it stays strict and blocks \
+         every usable stored blocklist together"
+    );
+    Ok((!blocklists.is_empty()).then(|| Arc::new(union_of(id, &blocklists))))
 }
 
 /// Every target of `blocklists` in one blocklist, named `id` (or nothing):
@@ -2156,5 +2242,146 @@ mod tests {
         let history = h.history();
         assert_eq!(history.len(), 1);
         assert_eq!(history[0].started_at, started_at);
+    }
+
+    #[test]
+    fn a_restored_starter_is_kept_only_if_trusted() {
+        let h = harness("restored-trust");
+        h.start(PomodoroPreset::default(), LockKind::UntilTimerEnds);
+        let me = ClientIdentity::of_current_process().expect("reads");
+        let cases = [
+            (OwnerTrust::Any, true),
+            (OwnerTrust::Only(me.sid.clone()), true),
+            (OwnerTrust::Only("S-1-5-21-1-2-3-1001".to_owned()), false),
+            (OwnerTrust::Nobody, false),
+        ];
+        for (trust, kept) in cases {
+            let second = ServiceEngine::with_owner_trust(
+                Store::open(&h.dir).expect("opens"),
+                Arc::new(HandClock::default()),
+                Arc::new(Recorder::default()),
+                &trust,
+            )
+            .expect("starts");
+            assert_eq!(
+                second
+                    .enforcement()
+                    .blocking_at(&*h.clock)
+                    .map(|blocking| blocking.owner().clone()),
+                kept.then(|| me.clone()),
+                "{trust:?}"
+            );
+            assert_eq!(
+                second.handle(Request::StopSession { text: None }),
+                Response::Error {
+                    error: strict_locked(CoreLockReason::UntilTimerEnds)
+                },
+                "an untrusted starter doesn't lift the lock: {trust:?}"
+            );
+        }
+    }
+
+    /// A store error that says nothing about the data, as when another
+    /// process holds a lock on the database.
+    fn database_error() -> StoreError {
+        StoreError::Database {
+            source: rusqlite::Error::InvalidQuery,
+        }
+    }
+
+    /// The blocklist `id`, blocking `pattern`.
+    fn blocking(id: &str, pattern: &str) -> Blocklist {
+        Blocklist {
+            id: id.to_owned(),
+            name: id.to_owned(),
+            color: "#112233".to_owned(),
+            targets: vec![Target::Site {
+                pattern: SitePattern::new(pattern),
+            }],
+            exceptions: Vec::new(),
+            block_during_breaks: false,
+        }
+    }
+
+    #[test]
+    fn a_blocklist_the_store_cant_read_gives_no_engine_rather_than_a_fallback() {
+        for strict in [false, true] {
+            let result = restored_blocklist(
+                Some("work"),
+                strict,
+                |_| Err(database_error()),
+                || panic!("no fallback is read"),
+            );
+            assert!(
+                matches!(
+                    result,
+                    Err(EngineStartError::LoadBlocklist(StoreError::Database { .. }))
+                ),
+                "strict: {strict}"
+            );
+        }
+        let result = restored_blocklist(Some("work"), true, |_| Ok(None), || Err(database_error()));
+        assert!(matches!(
+            result,
+            Err(EngineStartError::LoadBlocklist(StoreError::Database { .. }))
+        ));
+    }
+
+    #[test]
+    fn only_a_blocklist_that_is_definitely_unusable_falls_back() {
+        let invalid = Blocklist {
+            id: String::new(),
+            ..blocking("x", "example.net")
+        }
+        .validate()
+        .expect_err("an empty id is invalid");
+        let unusable = [
+            Ok(None),
+            Err(StoreError::Corrupt { what: "blocklist" }),
+            Err(StoreError::InvalidStoredBlocklist { source: invalid }),
+        ];
+        for found in unusable {
+            let shown = format!("{found:?}");
+            let strict = restored_blocklist(
+                Some("work"),
+                true,
+                |_| found,
+                || {
+                    Ok((
+                        vec![blocking("a", "a.example"), blocking("b", "b.example")],
+                        1,
+                    ))
+                },
+            )
+            .expect("a definite data problem isn't retried")
+            .expect("a strict session blocks the union");
+            assert_eq!(strict.id, "work", "{shown}");
+            assert_eq!(strict.targets.len(), 2, "{shown}");
+        }
+        let unlocked = restored_blocklist(
+            Some("work"),
+            false,
+            |_| Ok(None),
+            || panic!("an unlocked session reads no fallback"),
+        )
+        .expect("not retried");
+        assert_eq!(unlocked, None);
+        let named_none = restored_blocklist(
+            None,
+            true,
+            |_| panic!("no id to read"),
+            || Ok((Vec::new(), 0)),
+        )
+        .expect("not retried");
+        assert_eq!(named_none, None, "no usable blocklist: nothing to block");
+        let found = restored_blocklist(
+            Some("work"),
+            true,
+            |_| Ok(Some(blocking("work", "example.com"))),
+            || panic!("its own blocklist needs no fallback"),
+        )
+        .expect("read")
+        .expect("found");
+        assert_eq!(*found, blocking("work", "example.com"));
     }
 }

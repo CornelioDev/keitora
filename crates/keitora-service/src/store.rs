@@ -83,10 +83,12 @@ use serde::{Deserialize, Serialize};
 
 mod connection;
 mod error;
+mod file_trust;
 mod schema;
 mod wall_time;
 
 pub use error::StoreError;
+pub(crate) use file_trust::Distrust;
 
 /// The database's file name inside the data folder
 /// ([`crate::data_dir`]).
@@ -916,6 +918,38 @@ impl Store {
             .transpose()
     }
 
+    /// Runs `read` inside one read transaction, so that everything it reads
+    /// comes from the same state of the database: no other connection's
+    /// write lands between two of its reads. `read` must only read.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Database`] if the transaction can't begin or end; what
+    /// `read` returns is then dropped.
+    pub fn read_consistently<T>(&mut self, read: impl FnOnce(&Self) -> T) -> Result<T, StoreError> {
+        // `BEGIN` takes no lock yet; the first read takes SQLite's shared
+        // lock, which `COMMIT` releases. Nothing is written either way.
+        self.connection.execute_batch("BEGIN DEFERRED")?;
+        let found = read(self);
+        if let Err(error) = self.connection.execute_batch("COMMIT") {
+            let _ = self.connection.execute_batch("ROLLBACK");
+            return Err(error.into());
+        }
+        Ok(found)
+    }
+
+    /// Whether `keitora.db` and its rollback journal can only have been
+    /// written by `SYSTEM` or Administrators: owned by one of them, with no
+    /// write access for any other account (ADR-0019). A restored session's
+    /// stored starter is trusted in service mode only then.
+    ///
+    /// # Errors
+    ///
+    /// Why not, naming no account.
+    pub(crate) fn check_files(&self) -> Result<(), Distrust> {
+        file_trust::check_store_files(&self.path)
+    }
+
     /// The stored engine snapshot with the id of the blocklist its session
     /// enforces, who started it and when, as [`Store::save_bound_snapshot`]
     /// wrote them, or `None` if no snapshot was ever saved. A snapshot saved
@@ -1162,14 +1196,12 @@ fn is_valid_blocklist_id(id: &str) -> bool {
 /// The most sub-authorities a SID has (`SID_MAX_SUB_AUTHORITIES`).
 const MAX_SID_SUB_AUTHORITIES: usize = 15;
 
-/// The largest identifier authority a SID has: 48 bits.
-const MAX_SID_AUTHORITY: u64 = 0xFFFF_FFFF_FFFF;
-
-/// Whether `sid` is a SID in the text form Windows writes
-/// (`ConvertSidToStringSidW`): `S-1-`, the identifier authority in decimal,
-/// or as `0x` and 12 hexadecimal digits when it doesn't fit in 32 bits, then
-/// up to [`MAX_SID_SUB_AUTHORITIES`] sub-authorities, each a decimal `u32`.
-/// So the longest is 183 bytes.
+/// Whether `sid` is a SID in the canonical text form
+/// `ConvertSidToStringSidW` writes: `S-1-`, the identifier authority in
+/// decimal when it fits in 32 bits, otherwise `0x` and 12 uppercase
+/// hexadecimal digits, then 1 to [`MAX_SID_SUB_AUTHORITIES`]
+/// sub-authorities, each a decimal `u32`; no number has a leading zero. So
+/// one SID has one text, and the longest is 183 bytes.
 fn is_valid_sid(sid: &str) -> bool {
     let Some(rest) = sid.strip_prefix("S-1-") else {
         return false;
@@ -1177,27 +1209,32 @@ fn is_valid_sid(sid: &str) -> bool {
     let mut parts = rest.split('-');
     let authority = parts.next().unwrap_or_default();
     let authority_fits = match authority.strip_prefix("0x") {
-        Some(hex) => hex.len() == 12 && hex.bytes().all(|b| b.is_ascii_hexdigit()),
-        None => {
-            is_decimal(authority)
-                && authority
-                    .parse::<u64>()
-                    .is_ok_and(|n| n <= MAX_SID_AUTHORITY)
+        Some(hex) => {
+            hex.len() == 12
+                && hex
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'A'..=b'F').contains(&b))
+                && u64::from_str_radix(hex, 16).is_ok_and(|n| n > u64::from(u32::MAX))
         }
+        None => canonical_u32(authority),
     };
     let mut sub_authorities: usize = 0;
     for part in parts {
-        if !is_decimal(part) || part.parse::<u32>().is_err() {
+        if !canonical_u32(part) {
             return false;
         }
         sub_authorities = sub_authorities.saturating_add(1);
     }
-    authority_fits && sub_authorities <= MAX_SID_SUB_AUTHORITIES
+    authority_fits && (1..=MAX_SID_SUB_AUTHORITIES).contains(&sub_authorities)
 }
 
-/// Whether `text` is 1 to 20 ASCII digits.
-fn is_decimal(text: &str) -> bool {
-    (1..=20).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_digit())
+/// Whether `text` is a `u32` in decimal as Windows writes one: digits only,
+/// no leading zero but in `0` itself.
+fn canonical_u32(text: &str) -> bool {
+    !text.is_empty()
+        && text.bytes().all(|b| b.is_ascii_digit())
+        && (text == "0" || !text.starts_with('0'))
+        && text.parse::<u32>().is_ok()
 }
 
 /// The bounds of `[from, to)` in stored milliseconds.
@@ -2178,9 +2215,9 @@ mod tests {
             "S-1-5-18",
             "S-1-5-21-1004336348-1177238915-682003330-512",
             "S-1-0x123456789ABC-1",
-            "S-1-0x123456789abc",
-            "S-1-281474976710655-0",
-            "S-1-5",
+            "S-1-0x000100000000-0",
+            "S-1-4294967295-0",
+            "S-1-5-0-10",
             &format!("S-1-5{}", "-4294967295".repeat(15)),
         ] {
             assert!(is_valid_sid(sid), "{sid}");
@@ -2200,6 +2237,14 @@ mod tests {
             "S-1-0x12345678ABC-1",
             "S-1-0x123456789ABG-1",
             "S-1-5-*",
+            // Not canonical: one SID has one text.
+            "S-1-5",
+            "S-1-0x123456789abc-1",
+            "S-1-0x00000000FFFF-1",
+            "S-1-281474976710655-0",
+            "S-1-5-021",
+            "S-1-05-21",
+            "S-1-5-00",
             &format!("S-1-5{}", "-1".repeat(16)),
             &format!("S-1-5-{}", "0".repeat(21)),
         ] {
@@ -2532,5 +2577,26 @@ mod tests {
             .put_blocklist(&renamed)
             .expect("replaces a stored one");
         assert_eq!(store.blocklist("b0").expect("reads"), Some(renamed));
+    }
+
+    #[test]
+    fn a_consistent_read_sees_one_state_of_the_database() {
+        let (sandbox, mut store) = store("consistent_read");
+        store.save_snapshot(&strict(60)).expect("saves");
+        let writer = raw(&sandbox.db("data"));
+        writer
+            .busy_timeout(Duration::ZERO)
+            .expect("sets the timeout");
+        let (first, write) = store
+            .read_consistently(|store| {
+                let first = store.load_snapshot().expect("reads");
+                // Another process's write can't commit while the read runs.
+                let write = writer.execute("UPDATE engine_snapshot SET json = '{}'", []);
+                (first, write)
+            })
+            .expect("the transaction begins and ends");
+        assert_eq!(first, Some(strict(60)));
+        assert!(write.is_err(), "the write waits for the read: {write:?}");
+        assert_eq!(store.load_snapshot().expect("reads"), Some(strict(60)));
     }
 }
