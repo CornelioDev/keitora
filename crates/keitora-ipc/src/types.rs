@@ -253,13 +253,23 @@ pub struct BlocklistSummary {
     pub color: String,
 }
 
-/// An application the picker offers.
+/// An application the picker offers: a program of the Start Menu, or one
+/// the requesting user runs now.
+///
+/// On the wire every field is written, `null` for an empty option. `path`
+/// and `windows_exe` may be absent or `null`; `running` is required, so an
+/// item without it is malformed (T-2.8, an additive change that keeps
+/// protocol version 1).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InstalledApp {
     /// The name shown to the user.
     pub name: String,
     /// The executable's file name, if it is known.
     pub windows_exe: Option<String>,
+    /// The executable's full path, if it is known.
+    pub path: Option<String>,
+    /// Whether a process of the requesting user runs it now.
+    pub running: bool,
 }
 
 /// A finished session, as listed in the history.
