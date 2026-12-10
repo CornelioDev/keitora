@@ -331,8 +331,9 @@ fn read_owner_and_dacl(owner: PSID, dacl: *const ACL) -> io::Result<FileSecurity
         return Ok(FileSecurity { owner, dacl: None });
     }
     // SAFETY: `dacl` is a non-null pointer to the `ACL` header of the
-    // descriptor's DACL, which is aligned for one and alive for the call.
-    let header = unsafe { dacl.read() };
+    // descriptor's DACL, alive for the call. A self-relative descriptor
+    // doesn't promise the header's alignment, so it is read unaligned.
+    let header = unsafe { dacl.read_unaligned() };
     let size = usize::from(header.AclSize);
     if size < size_of::<ACL>() {
         return Err(io::Error::other(
