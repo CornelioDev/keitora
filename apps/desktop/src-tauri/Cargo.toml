@@ -19,7 +19,33 @@ name = "keitora_desktop_lib"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = [] }
+# The protocol's types, decoder and encoder: every request is checked with the
+# service's own decoder before it is sent, and every frame read is decoded
+# with it before it reaches the interface.
+keitora-ipc.workspace = true
+# The one Win32 call the client needs, reading who owns the pipe it opened,
+# and opening the pipe itself (ADR-0012).
+keitora-sys.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# `specta` derives the TypeScript shape of the types the interface sees.
+# tauri-specta pins it exactly, as its release candidates require.
+specta = { version = "=2.0.0-rc.29", features = ["derive"] }
+specta-typescript = "0.0.16"
+# `specta` lets Tauri describe its commands to tauri-specta.
+tauri = { version = "2.13", features = ["specta"] }
+tauri-specta = { version = "=2.0.0-rc.30", features = ["derive", "typescript"] }
+thiserror.workspace = true
+# The client's I/O on Tauri's runtime: `net` and `io-util` for the pipe, `time`
+# for its timeouts and retries, `sync` for the limit on requests in flight.
+tokio = { workspace = true, features = ["net", "io-util", "time", "sync"] }
+
+[dev-dependencies]
+# The acceptance tests (tests/acceptance_t3_1.rs) drive the commands through
+# Tauri's mock runtime and serve a fake pipe from the test process.
+keitora-core.workspace = true
+tauri = { version = "2.13", features = ["specta", "test"] }
+tokio = { workspace = true, features = ["rt", "net", "io-util", "sync", "macros", "time"] }
 
 [lints]
 workspace = true

@@ -13,7 +13,14 @@ import tseslint from "typescript-eslint";
 export default defineConfig(
   // Build output and generated files. node_modules/ is always ignored. The
   // Rust side (src-tauri/) has rustfmt and clippy instead.
-  globalIgnores(["dist/", "coverage/", "src-tauri/"]),
+  // src/services/bindings.ts is written by tauri-specta from the Rust code
+  // and kept exactly as generated; a Rust test fails if it is stale.
+  globalIgnores([
+    "dist/",
+    "coverage/",
+    "src-tauri/",
+    "src/services/bindings.ts",
+  ]),
 
   js.configs.recommended,
   tseslint.configs.recommended,

@@ -1,25 +1,27 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! Security descriptors, built from text in the Security Descriptor
-//! Definition Language (SDDL); access tokens: whose a process is, and in
-//! which session it runs; and who owns a file and its DACL.
+//! Definition Language (SDDL); access tokens: whose a process is, in which
+//! session it runs and whom it makes the owner of what it creates; who owns
+//! a file and its DACL; and who owns a kernel object, such as a pipe, open
+//! by handle.
 
 use std::ffi::c_void;
 use std::io;
 use std::os::windows::ffi::OsStrExt as _;
-use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::os::windows::io::{AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
 use std::ptr;
 
 use windows_sys::Win32::Foundation::{ERROR_SUCCESS, FALSE, HANDLE, LocalFree};
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
-    GetNamedSecurityInfoW, SDDL_REVISION_1, SE_FILE_OBJECT,
+    GetNamedSecurityInfoW, GetSecurityInfo, SDDL_REVISION_1, SE_FILE_OBJECT, SE_KERNEL_OBJECT,
 };
 use windows_sys::Win32::Security::{
-    ACL, DACL_SECURITY_INFORMATION, GetTokenInformation, OWNER_SECURITY_INFORMATION,
-    PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenSessionId,
-    TokenUser,
+    ACL, DACL_SECURITY_INFORMATION, GROUP_SECURITY_INFORMATION, GetTokenInformation,
+    OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, TOKEN_OWNER,
+    TOKEN_QUERY, TOKEN_USER, TokenOwner, TokenSessionId, TokenUser,
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
@@ -206,6 +208,52 @@ impl Token {
         sid_to_text(user.User.Sid)
     }
 
+    /// The SID the token makes the owner of the objects its process creates
+    /// without naming an owner, in the text form SDDL uses; from
+    /// `GetTokenInformation` with `TokenOwner`.
+    ///
+    /// It is usually the token's user, but an elevated administrator's token
+    /// and some of `SYSTEM`'s make the Administrators group (`S-1-5-32-544`)
+    /// the owner instead.
+    ///
+    /// # Errors
+    ///
+    /// Returns the Win32 error if the token can't be read, or if Windows
+    /// can't turn the SID into text.
+    pub fn default_owner_sid(&self) -> io::Result<String> {
+        // A `TOKEN_OWNER` is a pointer to a SID, which Windows writes after
+        // it in the same buffer; the buffer of `user_sid` has room for both.
+        let mut buffer = [0_u64; TOKEN_USER_WORDS];
+        let length = u32::try_from(size_of_val(&buffer))
+            .map_err(|_| io::Error::other("the token information buffer is too large"))?;
+        let mut needed = 0_u32;
+        // SAFETY: the handle is an open token with `TOKEN_QUERY`; `buffer` is
+        // writable, aligned for a `TOKEN_OWNER` and `length` bytes long, more
+        // than a `TOKEN_OWNER` and the largest SID take; `needed` is a valid
+        // place for the length Windows reports.
+        let read = unsafe {
+            GetTokenInformation(
+                self.handle.as_raw_handle(),
+                TokenOwner,
+                buffer.as_mut_ptr().cast::<c_void>(),
+                length,
+                &raw mut needed,
+            )
+        };
+        if read == FALSE {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: the call above succeeded, so it wrote a `TOKEN_OWNER` at
+        // the start of `buffer`, which is aligned for one; the `TOKEN_OWNER`
+        // is `Copy` and its `Owner` points into `buffer`, which outlives the
+        // borrow below.
+        let owner = unsafe { buffer.as_ptr().cast::<TOKEN_OWNER>().read() };
+        if owner.Owner.is_null() {
+            return Err(io::Error::other("the token names no default owner"));
+        }
+        sid_to_text(owner.Owner)
+    }
+
     /// The Terminal Services session the token belongs to, from
     /// `GetTokenInformation` with `TokenSessionId`.
     ///
@@ -315,6 +363,83 @@ pub fn file_security(path: &Path) -> io::Result<FileSecurity> {
     // the last use of `owner` and `dacl`, which point into it.
     let _ = unsafe { LocalFree(descriptor) };
     read
+}
+
+/// Who owns a kernel object and its primary group, as [`object_owner`]
+/// reads them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ObjectOwner {
+    /// The owner's SID, in the text form SDDL uses.
+    pub owner: String,
+    /// The primary group's SID, in the text form SDDL uses.
+    pub group: String,
+}
+
+/// The owner and the primary group of the object `handle` refers to, such as
+/// a named pipe a client opened; from `GetSecurityInfo` (`SE_KERNEL_OBJECT`,
+/// owner and group only). The handle needs `READ_CONTROL`, which
+/// [`CLIENT_ACCESS`](crate::named_pipe::CLIENT_ACCESS) includes.
+///
+/// Windows sets the owner when the object is created: the creator's default
+/// owner ([`Token::default_owner_sid`]), or one it names, which must be its
+/// own user or one of its groups that may own objects unless it holds
+/// `SeRestorePrivilege`. The primary group is the creator's default one, or
+/// any SID the creator names.
+///
+/// # Errors
+///
+/// Returns the Win32 error, such as `ERROR_ACCESS_DENIED` for a handle
+/// without `READ_CONTROL`, or an error if the descriptor has no owner or no
+/// group, or Windows can't turn a SID into text.
+pub fn object_owner(handle: BorrowedHandle<'_>) -> io::Result<ObjectOwner> {
+    let mut owner: PSID = ptr::null_mut();
+    let mut group: PSID = ptr::null_mut();
+    let mut descriptor: PSECURITY_DESCRIPTOR = ptr::null_mut();
+    // SAFETY: `handle` is open for the call; `owner`, `group` and
+    // `descriptor` are valid places for the pointers Windows returns, and the
+    // DACL and SACL, not asked for, are passed as null.
+    let error = unsafe {
+        GetSecurityInfo(
+            handle.as_raw_handle(),
+            SE_KERNEL_OBJECT,
+            OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION,
+            &raw mut owner,
+            &raw mut group,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            &raw mut descriptor,
+        )
+    };
+    if error != ERROR_SUCCESS {
+        return Err(io::Error::from_raw_os_error(
+            i32::try_from(error).unwrap_or(i32::MAX),
+        ));
+    }
+    if descriptor.is_null() {
+        return Err(io::Error::other(
+            "GetSecurityInfo returned no security descriptor",
+        ));
+    }
+    let read = read_owner_and_group(owner, group);
+    // SAFETY: `descriptor` came from `GetSecurityInfo`, which documents
+    // `LocalFree` as the way to free it, and it is freed once, here, after
+    // the last use of `owner` and `group`, which point into it.
+    let _ = unsafe { LocalFree(descriptor) };
+    read
+}
+
+/// The owner's and the group's SIDs as text. Both point into a security
+/// descriptor that stays alive for the call, and may be null.
+fn read_owner_and_group(owner: PSID, group: PSID) -> io::Result<ObjectOwner> {
+    if owner.is_null() || group.is_null() {
+        return Err(io::Error::other(
+            "the object's security descriptor has no owner or no group",
+        ));
+    }
+    Ok(ObjectOwner {
+        owner: sid_to_text(owner)?,
+        group: sid_to_text(group)?,
+    })
 }
 
 /// The owner's SID as text and a copy of the DACL's bytes. `owner` and
@@ -457,6 +582,108 @@ mod tests {
             file_security(Path::new("a\0b")).expect_err("NUL").kind(),
             io::ErrorKind::InvalidInput
         );
+    }
+
+    #[test]
+    fn the_default_owner_is_the_user_or_the_administrators() {
+        let token = Token::of_current_process().expect("opens");
+        let owner = token.default_owner_sid().expect("reads");
+        let user = token.user_sid().expect("reads");
+        assert!(
+            owner == user || owner == "S-1-5-32-544",
+            "{owner} is neither the user {user} nor the Administrators"
+        );
+    }
+
+    /// Serves a pipe named `name` protected by `sddl`, opens it as a client
+    /// and reads who owns it.
+    fn owner_of_a_pipe(name: &str, sddl: Option<&str>) -> io::Result<ObjectOwner> {
+        use std::os::windows::io::AsHandle as _;
+
+        use tokio::net::windows::named_pipe::ServerOptions;
+
+        use crate::named_pipe::{CLIENT_ACCESS, create_server, open_client};
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_io()
+            .build()
+            .expect("a runtime");
+        runtime.block_on(async {
+            let options = ServerOptions::new();
+            let _server = match sddl {
+                Some(sddl) => {
+                    let security = SecurityDescriptor::from_sddl(sddl).expect("valid SDDL");
+                    create_server(&options, name, &security).expect("the server")
+                }
+                None => options.create(name).expect("the server"),
+            };
+            let client = open_client(name, CLIENT_ACCESS).expect("the client");
+            object_owner(client.as_handle())
+        })
+    }
+
+    #[test]
+    fn a_pipe_is_owned_by_its_creators_default_owner() {
+        let name = format!(r"\\.\pipe\keitora-sys-owner-{}", std::process::id());
+        let owner = owner_of_a_pipe(&name, None).expect("reads the pipe's owner");
+        let token = Token::of_current_process().expect("opens");
+        assert_eq!(owner.owner, token.default_owner_sid().expect("reads"));
+        assert!(owner.group.starts_with("S-1-"), "{}", owner.group);
+    }
+
+    #[test]
+    fn a_creator_may_name_any_group_but_only_an_owner_it_holds() {
+        let sid = current_process_sid().expect("a SID");
+        // Any group goes, `SYSTEM` included: the group proves nothing alone.
+        let name = format!(r"\\.\pipe\keitora-sys-group-{}", std::process::id());
+        let owner = owner_of_a_pipe(&name, Some(&format!("O:{sid}G:SYD:P(A;;FA;;;{sid})")))
+            .expect("reads the pipe's owner");
+        assert_eq!(owner.owner, sid);
+        assert_eq!(owner.group, "S-1-5-18");
+
+        // But not `SYSTEM` as the owner, which this process doesn't hold.
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_io()
+            .build()
+            .expect("a runtime");
+        let created = runtime.block_on(async {
+            let name = format!(r"\\.\pipe\keitora-sys-system-owner-{}", std::process::id());
+            let security = SecurityDescriptor::from_sddl(&format!("O:SYG:SYD:P(A;;FA;;;{sid})"))
+                .expect("valid SDDL");
+            crate::named_pipe::create_server(
+                &tokio::net::windows::named_pipe::ServerOptions::new(),
+                &name,
+                &security,
+            )
+            .map(drop)
+        });
+        // ERROR_INVALID_OWNER
+        assert_eq!(created.expect_err("not ours").raw_os_error(), Some(1307));
+    }
+
+    #[test]
+    fn a_handle_without_read_control_has_no_owner_to_read() {
+        use std::os::windows::io::AsHandle as _;
+
+        use tokio::net::windows::named_pipe::ServerOptions;
+
+        use crate::named_pipe::open_client;
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_io()
+            .build()
+            .expect("a runtime");
+        let error = runtime.block_on(async {
+            let name = format!(
+                r"\\.\pipe\keitora-sys-no-read-control-{}",
+                std::process::id()
+            );
+            let _server = ServerOptions::new().create(&name).expect("the server");
+            // `FILE_READ_DATA | SYNCHRONIZE`, without `READ_CONTROL`.
+            let client = open_client(&name, 0x0010_0001).expect("the client");
+            object_owner(client.as_handle()).expect_err("no READ_CONTROL")
+        });
+        assert_eq!(error.raw_os_error(), Some(5));
     }
 
     #[test]

@@ -1,12 +1,14 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Capability for the main window. It grants only what the custom title bar needs: the window has no native decorations, so the app draws its own controls. Each feature adds only the permissions it needs.",
+  "description": "Capability for the main window. It grants only what the app needs: the custom title bar's window controls (the window has no native decorations, so the app draws its own), and listening to the service's events (`service-event`) and stopping. It never grants emitting events, so the interface can't forge one. The IPC commands are the app's own and need no permission. Each feature adds only the permissions it needs.",
   "windows": ["main"],
   "permissions": [
     "core:window:allow-close",
     "core:window:allow-minimize",
     "core:window:allow-start-dragging",
-    "core:window:allow-toggle-maximize"
+    "core:window:allow-toggle-maximize",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten"
   ]
 }
