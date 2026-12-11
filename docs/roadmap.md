@@ -122,7 +122,7 @@ MVP phases: **F0 → F6**. Later: **F7 → F9**.
 
 ## F3 — Desktop UI (Tauri + Vue)
 
-- [ ] **T-3.1** `src-tauri` IPC client: Tauri commands forward to the pipe, service events are re-emitted to the frontend; TS bindings generated with `tauri-specta`.
+- [~] **T-3.1** `src-tauri` IPC client: Tauri commands forward to the pipe, service events are re-emitted to the frontend; TS bindings generated with `tauri-specta`.
   - Depends on: T-2.4
 - [x] **T-3.2** Data layer: `services/ipc.ts`, composables on `@tanstack/vue-query` (`useEngineState`, `useBlocklists`, `useSettings`), Pinia store for UI state; invalidate queries on service events.
 - [x] **T-3.3** App shell: shadcn-vue `Sidebar` (Timer, Blocklists, History, Settings), custom title bar, Vue Router, theme following the OS.
