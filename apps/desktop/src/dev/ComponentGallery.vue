@@ -5,9 +5,12 @@
   the app uses (docs/ui-stack.md) in the light and dark themes, so that a
   change to the theme or to a component can be checked at a glance.
 
-  It is only part of development builds: App.vue loads it behind
-  `import.meta.env.DEV`, so `pnpm build` and `pnpm tauri build` leave it out.
-  Because it never reaches users, its sample text is not translated.
+  It is only part of development builds: the router's development-only
+  route (src/router/index.ts) loads it behind `import.meta.env.DEV`, inside
+  the app shell, so `pnpm build` and `pnpm tauri build` leave it out. The
+  sidebar links to it in development builds. Because it never reaches
+  users, its sample text is not translated. It renders inside the shell's
+  `<main>`, so its own root is a plain `<div>`.
 
   Each component has a section marked `data-gallery-component="<name>"`, and
   the theme button is marked `data-gallery-theme-toggle`; the acceptance
@@ -191,7 +194,7 @@ const onSubmit = handleSubmit((values) => {
 
 <template>
   <TooltipProvider>
-    <main class="bg-background text-foreground min-h-screen p-6">
+    <div class="bg-background text-foreground">
       <header class="mb-6 flex items-center justify-between gap-4">
         <div>
           <h1 class="text-2xl font-semibold">Component gallery</h1>
@@ -587,6 +590,6 @@ const onSubmit = handleSubmit((values) => {
           </SidebarProvider>
         </section>
       </div>
-    </main>
+    </div>
   </TooltipProvider>
 </template>

@@ -19,13 +19,14 @@ import {
   SlidersHorizontalIcon,
   TimerIcon,
 } from "@lucide/vue";
-import { computed } from "vue";
+import { computed, defineAsyncComponent } from "vue";
 import { useI18n } from "vue-i18n";
 import { RouterLink, useRoute } from "vue-router";
 
 import {
   Sidebar,
   SidebarContent,
+  SidebarFooter,
   SidebarGroup,
   SidebarGroupContent,
   SidebarHeader,
@@ -36,6 +37,13 @@ import {
 
 const { t } = useI18n();
 const route = useRoute();
+
+// Development builds add a link to the component gallery at the bottom.
+// Production builds replace `import.meta.env.DEV` with `false` and drop the
+// link and its import as dead code.
+const devGalleryLink = import.meta.env.DEV
+  ? defineAsyncComponent(() => import("@/dev/DevGalleryLink.vue"))
+  : undefined;
 
 /** The screens of the MVP, in the order they are listed in the roadmap. */
 const items = computed(() => [
@@ -86,5 +94,8 @@ const items = computed(() => [
         </SidebarGroup>
       </nav>
     </SidebarContent>
+    <SidebarFooter v-if="devGalleryLink">
+      <component :is="devGalleryLink" />
+    </SidebarFooter>
   </Sidebar>
 </template>
