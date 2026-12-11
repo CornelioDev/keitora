@@ -2,9 +2,10 @@
 
 //! Console mode, for development: the service runs in the foreground of a
 //! terminal, with its files in `--data-dir` or else in
-//! `%LOCALAPPDATA%\Keitora-dev` ([`crate::data_dir::console_data_dir`]),
-//! never in the installed service's `%ProgramData%\Keitora` (#190). If that
-//! folder can't be found, it runs with no data folder, as service mode does
+//! `%LOCALAPPDATA%\Keitora-dev` ([`crate::data_dir::console_data_dir`]), so
+//! not in the installed service's `%ProgramData%\Keitora` unless
+//! `--data-dir` names it (#190). If `%LOCALAPPDATA%\Keitora-dev` can't be
+//! found, it runs with no data folder, as service mode does
 //! when `%ProgramData%` can't be found: it logs why to stderr, keeps running
 //! and never has an engine ([`crate::runtime::run`]).
 //!

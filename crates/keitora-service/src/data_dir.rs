@@ -14,10 +14,11 @@
 //! already exists, and refuses `Keitora` or `logs` if either is a reparse
 //! point.
 //!
-//! Console mode never uses `%ProgramData%\Keitora` (#190): a console run,
-//! usually not elevated, would create the folder and its store owned by the
-//! user, and an installed service would later distrust those files, so a
-//! strict session it restores would block nothing.
+//! Console mode doesn't use `%ProgramData%\Keitora` unless `--data-dir`
+//! names it (#190): a console run, usually not elevated, would create the
+//! folder and its store owned by the user, and an installed service would
+//! later distrust those files, so a strict session it restores would block
+//! nothing.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};

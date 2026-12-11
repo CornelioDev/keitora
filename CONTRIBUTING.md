@@ -35,7 +35,7 @@ pnpm install --dir extension
 
 # Terminal 1: the service, without installing it (an elevated terminal is needed to block processes).
 # It keeps its files (keitora.db and logs\) in %LOCALAPPDATA%\Keitora-dev, or in the folder
-# given with --data-dir, never in the installed service's %ProgramData%\Keitora;
+# given with --data-dir; by default not in the installed service's %ProgramData%\Keitora.
 # Ctrl+C stops it. Release builds have no --console.
 cargo run -p keitora-service -- --console
 
@@ -43,7 +43,19 @@ cargo run -p keitora-service -- --console
 pnpm --dir apps/desktop tauri dev
 ```
 
-Console runs from before issue #190 kept their files in `%ProgramData%\Keitora`, the installed service's folder, owned by your user. A service distrusts a store it didn't write, so a strict session it restores from there would block nothing. If that folder exists and no Keitora service has been installed on the machine, delete it before installing one: your user owns it, so a normal terminal can (`Remove-Item -Recurse "$env:ProgramData\Keitora"` in PowerShell), unless the console ran in an elevated one.
+Console runs from before issue #190 kept their files in `%ProgramData%\Keitora`, the installed service's folder, owned by your user. A service distrusts a store it didn't write, so a strict session it restores from there would block nothing. If that folder exists, move your data out of it before installing a service, in PowerShell:
+
+1. Stop every `keitora-service --console`: an open `keitora.db` can't be deleted.
+2. Check that no Keitora service is installed: `sc.exe query Keitora` fails with error 1060 when there is none. If one is installed, the folder is its own: leave it alone and stop here.
+3. To keep your blocklists and history, copy `keitora.db`, and `keitora.db-journal` if there is one, to the console's new folder. This replaces a `keitora.db` that a newer console run left there.
+
+   ```powershell
+   New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\Keitora-dev" | Out-Null
+   Copy-Item "$env:ProgramData\Keitora\keitora.db" "$env:LOCALAPPDATA\Keitora-dev\"
+   if (Test-Path "$env:ProgramData\Keitora\keitora.db-journal") { Copy-Item "$env:ProgramData\Keitora\keitora.db-journal" "$env:LOCALAPPDATA\Keitora-dev\" }
+   ```
+
+4. Delete it: `Remove-Item -Recurse "$env:ProgramData\Keitora"`. A normal terminal can, since your user owns the folder, but if any console run was in an elevated terminal, delete it from an elevated one: the files an elevated run created are owned by Administrators.
 
 To run the main checks, from any terminal (see [`justfile`](justfile); `just --list` shows the recipes for running a part of them; [what CI runs](#what-ci-runs) lists the rest):
 
