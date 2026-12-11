@@ -126,7 +126,7 @@ MVP phases: **F0 → F6**. Later: **F7 → F9**.
   - Depends on: T-2.4
 - [x] **T-3.2** Data layer: `services/ipc.ts`, composables on `@tanstack/vue-query` (`useEngineState`, `useBlocklists`, `useSettings`), Pinia store for UI state; invalidate queries on service events.
 - [x] **T-3.3** App shell: shadcn-vue `Sidebar` (Timer, Blocklists, History, Settings), custom title bar, Vue Router, theme following the OS.
-- [ ] **T-3.4** **Timer** page (idle): `TimerRing`, preset select, blocklist select, strict switch, Start.
+- [~] **T-3.4** **Timer** page (idle): `TimerRing`, preset select, blocklist select, strict switch, Start.
 - [ ] **T-3.5** **Active session** page: remaining time, phase, cycle, `StrictLockBanner`, disabled Stop with explanation, blocks this session.
 - [ ] **T-3.6** Strict-session confirmation (`AlertDialog`) with summary and end time.
 - [ ] **T-3.7** **Blocklists** page: list of lists; detail with Sites / Apps / Exceptions tabs; add-site form (VeeValidate + Zod, same rules as T-1.4); editing locked while in use by a strict session.
