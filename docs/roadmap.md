@@ -117,7 +117,7 @@ MVP phases: **F0 → F6**. Later: **F7 → F9**.
 - [x] **T-2.7** Restore after reboot: the service reloads the snapshot and resumes a strict session with correct timing.
   - Depends on: T-2.5
 - [x] **T-2.8** Installed and running apps endpoint for the app picker (Start Menu shortcuts + running processes, with icons where possible).
-- [ ] **T-2.9** End-to-end test harness on the Windows CI runner: starts the service in `--console` mode, connects as a client over the pipe, starts a strict session, launches a dummy executable on the blocklist and asserts it is terminated; asserts stop requests are rejected while strict.
+- [~] **T-2.9** End-to-end test harness on the Windows CI runner: starts the service in `--console` mode, connects as a client over the pipe, starts a strict session, launches a dummy executable on the blocklist and asserts it is terminated; asserts stop requests are rejected while strict.
   - Depends on: T-2.6
 
 ## F3 — Desktop UI (Tauri + Vue)
