@@ -15,5 +15,53 @@
     "minimize": "Minimizar",
     "toggleMaximize": "Maximizar o restaurar",
     "close": "Cerrar"
+  },
+  "phases": {
+    "focus": "Enfoque",
+    "shortBreak": "Descanso corto",
+    "longBreak": "Descanso largo"
+  },
+  "duration": {
+    "minutes": "{minutes} min",
+    "hours": "{hours} h",
+    "hoursMinutes": "{hours} h {minutes} min"
+  },
+  "presets": {
+    "classic": "Clásico",
+    "short": "Corto",
+    "extended": "Extendido",
+    "userDefault": "Tu predeterminado",
+    "markedDefault": "{name} (predeterminado)",
+    "durations": "{focus} / {short} / {long}",
+    "cycles": "{n} ciclo | {n} ciclos"
+  },
+  "timer": {
+    "ready": "Listo para tu próximo bloque de enfoque.",
+    "cycle": "Ciclo {current} de {total}",
+    "checkingState": "Comprobando la sesión…",
+    "stateUnavailable": "No se pudo leer el estado de la sesión. Comprueba que el servicio de Keitora esté en ejecución.",
+    "sessionRunning": "Hay una sesión en curso.",
+    "summary": {
+      "focus": "Enfoque {minutes}",
+      "shortBreak": "Descanso {minutes}",
+      "longBreak": "Largo {minutes}"
+    },
+    "blocklist": "Lista de bloqueo",
+    "chooseBlocklist": "Elige una lista de bloqueo",
+    "chooseBlocklistToStart": "Elige una lista de bloqueo para iniciar una sesión.",
+    "loadingBlocklists": "Cargando las listas de bloqueo…",
+    "blocklistsUnavailable": "No se pudieron cargar las listas de bloqueo.",
+    "noBlocklists": "Aún no tienes listas de bloqueo. Crea una para elegir qué bloquear.",
+    "openBlocklists": "Abrir listas de bloqueo",
+    "preset": "Preset",
+    "strictTitle": "Modo estricto",
+    "strictDescription": "No podrás detener ni pausar hasta que termine.",
+    "strictNotYet": "Iniciar en modo estricto requiere una confirmación que aún no está disponible. Desactiva el modo estricto para iniciar.",
+    "start": "Iniciar enfoque",
+    "estimatedEnd": "Terminaría a las {time} · {duration}",
+    "startErrors": {
+      "serviceUnavailable": "El servicio de Keitora no está en ejecución, así que la sesión no se inició.",
+      "other": "No se pudo iniciar la sesión. Inténtalo de nuevo."
+    }
   }
 }

@@ -15,5 +15,53 @@
     "minimize": "Minimize",
     "toggleMaximize": "Maximize or restore",
     "close": "Close"
+  },
+  "phases": {
+    "focus": "Focus",
+    "shortBreak": "Short break",
+    "longBreak": "Long break"
+  },
+  "duration": {
+    "minutes": "{minutes} min",
+    "hours": "{hours} h",
+    "hoursMinutes": "{hours} h {minutes} min"
+  },
+  "presets": {
+    "classic": "Classic",
+    "short": "Short",
+    "extended": "Extended",
+    "userDefault": "Your default",
+    "markedDefault": "{name} (default)",
+    "durations": "{focus} / {short} / {long}",
+    "cycles": "{n} cycle | {n} cycles"
+  },
+  "timer": {
+    "ready": "Ready for your next focus block.",
+    "cycle": "Cycle {current} of {total}",
+    "checkingState": "Checking the session…",
+    "stateUnavailable": "The session's state couldn't be read. Make sure the Keitora service is running.",
+    "sessionRunning": "A session is running.",
+    "summary": {
+      "focus": "Focus {minutes}",
+      "shortBreak": "Break {minutes}",
+      "longBreak": "Long {minutes}"
+    },
+    "blocklist": "Blocklist",
+    "chooseBlocklist": "Choose a blocklist",
+    "chooseBlocklistToStart": "Choose a blocklist to start a session.",
+    "loadingBlocklists": "Loading the blocklists…",
+    "blocklistsUnavailable": "The blocklists couldn't be loaded.",
+    "noBlocklists": "You have no blocklists yet. Create one to choose what to block.",
+    "openBlocklists": "Open Blocklists",
+    "preset": "Preset",
+    "strictTitle": "Strict mode",
+    "strictDescription": "You won't be able to stop or pause the session until it ends.",
+    "strictNotYet": "Starting in strict mode needs a confirmation that isn't available yet. Turn strict mode off to start.",
+    "start": "Start focus",
+    "estimatedEnd": "Would end at {time} · {duration}",
+    "startErrors": {
+      "serviceUnavailable": "The Keitora service isn't running, so the session didn't start.",
+      "other": "The session couldn't be started. Try again."
+    }
   }
 }
