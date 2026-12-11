@@ -48,6 +48,7 @@ The engine answers every request under one lock, held during SQLite writes that 
 - **`SHGetKnownFolderPath` for the folders** — follows the user's folder redirection, which they control and which may point to a network share, and loads `shell32` into the service.
 - **Walking with `std::fs`** — follows junctions unless every entry is checked first, which leaves a window between the check and the open, and has no way to skip a file under an opportunistic lock without waiting.
 - **Icons extracted by the service** — parsing user-controlled PE and icon resources as `SYSTEM`; the desktop app can render them as the user.
+- **Listing shortcuts in the desktop app, as the user** — keeps user-controlled `.lnk` files out of a `SYSTEM` process altogether, which is what issue #12 proposed; not evaluated in T-2.8, whose roadmap entry placed the endpoint in the service. Accepted at the F2 phase review with the residual exposure tracked in #179, #180 and #181; T-3.8 may revisit it.
 - **A cached list across pages** — fewer walks while paging, but a stale `running` flag right after a program ends, and a cache to bound per client; a walk takes well under a second.
 - **Answering under the engine's lock** — the picker would wait for the store's busy timeout, and a slow walk would hold up every request and tick.
 
