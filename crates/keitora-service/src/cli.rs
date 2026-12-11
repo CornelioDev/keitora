@@ -32,7 +32,7 @@ pub enum Mode {
     /// `--console`: run in the foreground until stopped.
     Console {
         /// The folder given with `--data-dir`, if any, instead of
-        /// `%ProgramData%\Keitora`.
+        /// `%LOCALAPPDATA%\Keitora-dev`.
         data_dir: Option<PathBuf>,
     },
 }

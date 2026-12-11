@@ -46,5 +46,5 @@ body:
     id: logs
     attributes:
       label: Logs
-      description: Relevant lines from `%ProgramData%\Keitora\logs`. Remove anything private.
+      description: Relevant lines from `%ProgramData%\Keitora\logs` (in development builds, `%LOCALAPPDATA%\Keitora-dev\logs`). Remove anything private.
       render: text
