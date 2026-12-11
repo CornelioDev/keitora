@@ -9,6 +9,10 @@
 /src-tauri/gen/
 /src-tauri/target/
 
+# The TypeScript bindings tauri-specta writes from the Rust code, kept
+# exactly as generated: a Rust test fails if they differ from what it writes.
+/src/services/bindings.ts
+
 # pnpm writes its lockfile in its own format.
 /pnpm-lock.yaml
 

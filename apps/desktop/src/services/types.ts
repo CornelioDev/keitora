@@ -1,74 +1,49 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 // The shapes of docs/architecture.md ("IPC protocol") as the frontend sees
-// them: the JSON the Rust types of `keitora-ipc` and `keitora-core` produce.
-// They are written by hand until the generated bindings of T-3.1 replace
-// them; keep the field names identical to the Rust ones.
+// them. They come from `bindings.ts`, which tauri-specta generates from the
+// Rust code of `src-tauri` (T-3.1), so there is one definition of every
+// message. Where a type's JSON differs between what the service sends and
+// what it accepts, the bindings have a `_Serialize` form (what the frontend
+// receives) and a `_Deserialize` one (what it may send); the names below are
+// the forms the frontend uses.
+//
+// Two exceptions are written here by hand: `Blocklist`, whose `Target` stays
+// loose until the blocklist forms (T-3.7) narrow it, and `ServiceError`,
+// which also lists the codes the client itself rejects with.
 
-/** The phase of the session; `idle` when there is none. */
-export type Phase = "idle" | "focus" | "short_break" | "long_break";
+export type {
+  AppIdentifiers,
+  BlockEvent,
+  BlocklistSummary,
+  HistoryEntry,
+  HistoryRange,
+  InstalledApp_Serialize as InstalledApp,
+  LockKind,
+  Outcome,
+  Page_Serialize as Page,
+  PageRequest,
+  Phase,
+  PomodoroPreset,
+  ServiceEvent_Serialize as ServiceEvent,
+  SessionState_Serialize as SessionState,
+  Settings,
+  TargetKind,
+} from "./bindings";
 
-/** How firmly a session is locked against being cut short. */
-export type LockKind =
-  | { kind: "none" }
-  | { kind: "until_timer_ends" }
-  | { kind: "random_text"; len: number };
-
-/** The durations and cycles of a session. */
-export interface PomodoroPreset {
-  focus_min: number;
-  short_break_min: number;
-  long_break_min: number;
-  cycles: number;
-}
-
-/** What the service reports about the session. */
-export interface SessionState {
-  phase: Phase;
-  cycle: number;
-  remaining_ms: number;
-  paused: boolean;
-  lock: LockKind | null;
-  blocklist_id: string | null;
-}
-
-/** The user's settings. */
-export interface Settings {
-  default_preset: PomodoroPreset;
-}
-
-/** Which part of a list a request asks for (limit 1 to 100). */
-export interface PageRequest {
-  offset: number;
-  limit: number;
-}
-
-/** A page of a list; `next_offset` is `null` on the last page. */
-export interface Page<T> {
-  items: T[];
-  next_offset: number | null;
-}
-
-/** A blocklist as listed, without its targets. */
-export interface BlocklistSummary {
-  id: string;
-  name: string;
-  color: string;
-}
-
-/** The identifiers of an application on each platform. */
-export interface AppIdentifiers {
-  windows_exe?: string;
-  windows_path?: string;
-  android_package?: string;
-  ios_token?: string;
-}
+import type {
+  AppIdentifiers,
+  BlocklistSummary,
+  LockKind,
+  PomodoroPreset,
+} from "./bindings";
 
 /**
  * Something a blocklist blocks: a site (`kind: "site"` with a `pattern`) or
  * an application (`kind: "app"` with a `name` and `ids`). `kind` is a plain
  * string and the other fields are optional because the service validates
- * every target; the generated bindings of T-3.1 will narrow this.
+ * every target; the blocklist forms (T-3.7) will narrow this to the
+ * generated `Target`.
  */
 export interface Target {
   kind: string;
@@ -91,19 +66,15 @@ export interface StartSessionRequest {
   lock: LockKind;
 }
 
-/** How a session ended. */
-export type Outcome = "completed" | "stopped";
-
-/** What the service tells the UI, flat as on the wire. */
-export type ServiceEvent =
-  | { type: "state_changed"; state: SessionState }
-  | { type: "target_blocked"; event: unknown }
-  | { type: "blocklist_changed"; id: string }
-  | { type: "session_ended"; outcome: Outcome };
-
 /**
- * An error from the service, as `keitora-ipc`'s `ProtocolError` serializes
- * it: `code` tells `strict_session_locked` from `not_found` and the rest.
+ * Why a command failed: the service's error, as `keitora-ipc`'s
+ * `ProtocolError` serializes it, or one of the client's own. `code` tells
+ * `strict_session_locked` from `not_found` and the rest:
+ *
+ * - `service_unavailable`: the service isn't running, or didn't answer;
+ * - `service_untrusted`: something other than the service serves its pipe,
+ *   so nothing was sent;
+ * - `invalid_response`: the service's answer wasn't a valid one.
  */
 export interface ServiceError {
   code:
@@ -114,6 +85,9 @@ export interface ServiceError {
     | "frame_too_large"
     | "malformed"
     | "invalid_state"
-    | "internal";
+    | "internal"
+    | "service_unavailable"
+    | "service_untrusted"
+    | "invalid_response";
   [detail: string]: unknown;
 }

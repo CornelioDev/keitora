@@ -6,9 +6,11 @@
 //
 // Command names are the snake_case form of the requests in
 // docs/architecture.md, and argument names are the camelCase form of the
-// request fields (Tauri's convention). The Rust side (T-3.1) must register
-// the same names. A command that fails rejects with the service's error
-// (`{ code, ... }`, see `ServiceError`), passed on untouched. Nothing here
+// request fields (Tauri's convention). The Rust side (`src-tauri`, T-3.1)
+// registers the same names, which `bindings.ts`, generated from it, lists
+// with their types. A command that fails rejects with the service's error
+// (`{ code, ... }`, see `ServiceError`), passed on untouched, or with a code
+// of the client's own, such as `service_unavailable`. Nothing here
 // uses the network, and no request carries a time: the service owns the clock.
 
 import { invoke } from "@tauri-apps/api/core";
