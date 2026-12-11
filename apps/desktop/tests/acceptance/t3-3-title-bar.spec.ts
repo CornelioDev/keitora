@@ -26,8 +26,9 @@
 //      clicking_maximize_toggles_the_maximized_state
 //      clicking_close_closes_the_window
 //      starting_the_shell_does_not_act_on_the_window
-//  - AC-14 the app's capabilities grant exactly the four approved
-//    permissions, so a fifth one fails the suite
+//  - AC-14 the app's capabilities grant exactly the four approved window
+//    permissions, so a fifth one fails the suite (other permissions, such as
+//    T-3.1's event ones, are checked by that task's tests)
 //      the_app_grants_exactly_the_four_approved_window_permissions
 
 import { existsSync, readFileSync, readdirSync } from "node:fs";
@@ -78,7 +79,7 @@ const tauriRoot = join(
   "src-tauri",
 );
 
-/** The permissions the maintainer approved for T-3.3, and no others. */
+/** The window permissions the maintainer approved for T-3.3, and no others. */
 const APPROVED_PERMISSIONS = [
   "core:window:allow-close",
   "core:window:allow-minimize",
@@ -192,7 +193,10 @@ describe("custom title bar (T-3.3)", () => {
   });
 
   it("the_app_grants_exactly_the_four_approved_window_permissions", () => {
-    const granted = grantedPermissions();
+    // Only the window permissions: T-3.1's permission test owns the rest.
+    const granted = grantedPermissions().filter((permission) =>
+      permission.startsWith("core:window:"),
+    );
 
     expect(
       [...granted].sort(),
