@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! Console mode, for development: the service runs in the foreground of a
-//! terminal, with its files in `--data-dir` or `%ProgramData%\Keitora`.
+//! terminal, with its files in `--data-dir` or else in
+//! `%LOCALAPPDATA%\Keitora-dev` ([`crate::data_dir::console_data_dir`]),
+//! never in the installed service's `%ProgramData%\Keitora` (#190). If that
+//! folder can't be found, it runs with no data folder, as service mode does
+//! when `%ProgramData%` can't be found: it logs why to stderr, keeps running
+//! and never has an engine ([`crate::runtime::run`]).
 //!
 //! It stops cleanly, with exit code 0, when:
 //!
@@ -17,7 +22,7 @@ use std::process::ExitCode;
 use std::sync::mpsc::{self, Sender};
 use std::thread;
 
-use crate::data_dir::{default_data_dir, logs_dir};
+use crate::data_dir::{console_data_dir, logs_dir};
 use crate::monitor::Owner;
 use crate::runtime::{self, StopReason};
 use crate::{error_chain, logging, print_error};
@@ -38,7 +43,7 @@ pub fn run(data_dir: Option<PathBuf>, dll_search_restricted: io::Result<()>) -> 
         return ExitCode::FAILURE;
     }
 
-    let data_dir = data_dir.map_or_else(default_data_dir, Ok);
+    let data_dir = data_dir.map_or_else(console_data_dir, Ok);
     // Held until this function returns, which writes the last records.
     let _logs = match &data_dir {
         Ok(data_dir) => logging::init(&logs_dir(data_dir)),

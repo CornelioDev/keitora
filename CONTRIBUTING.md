@@ -34,13 +34,16 @@ pnpm install --dir apps/desktop
 pnpm install --dir extension
 
 # Terminal 1: the service, without installing it (an elevated terminal is needed to block processes).
-# It keeps its files in %ProgramData%\Keitora, or in the folder given with --data-dir;
+# It keeps its files (keitora.db and logs\) in %LOCALAPPDATA%\Keitora-dev, or in the folder
+# given with --data-dir, never in the installed service's %ProgramData%\Keitora;
 # Ctrl+C stops it. Release builds have no --console.
 cargo run -p keitora-service -- --console
 
 # Terminal 2: the desktop app
 pnpm --dir apps/desktop tauri dev
 ```
+
+Console runs from before issue #190 kept their files in `%ProgramData%\Keitora`, the installed service's folder, owned by your user. A service distrusts a store it didn't write, so a strict session it restores from there would block nothing. If that folder exists and no Keitora service has been installed on the machine, delete it before installing one: your user owns it, so a normal terminal can (`Remove-Item -Recurse "$env:ProgramData\Keitora"` in PowerShell), unless the console ran in an elevated one.
 
 To run the main checks, from any terminal (see [`justfile`](justfile); `just --list` shows the recipes for running a part of them; [what CI runs](#what-ci-runs) lists the rest):
 
