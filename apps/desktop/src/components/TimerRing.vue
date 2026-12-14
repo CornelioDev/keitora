@@ -88,12 +88,12 @@ const isBreak = computed(() => props.phase !== "focus");
       <span class="font-mono text-5xl font-medium tracking-tight tabular-nums">
         {{ clock }}
       </span>
-      <!-- The phase colors reach 4.5:1 as text only on the dark background
-           (src/styles/tokens.css, "Text contrast"); the light theme keeps
-           the label in the text color. -->
+      <!-- The phase's text color, not its fill, which is too light as text
+           on the light background (src/styles/tokens.css, "Text
+           contrast"). -->
       <span
-        class="text-foreground text-base font-medium"
-        :class="isBreak ? 'dark:text-break' : 'dark:text-primary'"
+        class="text-base font-medium"
+        :class="isBreak ? 'text-break-text' : 'text-primary-text'"
       >
         {{ phaseLabel }}
       </span>
