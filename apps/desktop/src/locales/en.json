@@ -55,12 +55,27 @@
     "preset": "Preset",
     "strictTitle": "Strict mode",
     "strictDescription": "You won't be able to stop or pause the session until it ends.",
-    "strictNotYet": "Starting in strict mode needs a confirmation that isn't available yet. Turn strict mode off to start.",
     "start": "Start focus",
     "estimatedEnd": "Would end at {time} · {duration}",
     "startErrors": {
       "serviceUnavailable": "The Keitora service isn't running, so the session didn't start.",
       "other": "The session couldn't be started. Try again."
+    },
+    "strictConfirm": {
+      "title": "Start a strict session?",
+      "locked": "During this cycle you won't be able to stop, pause or edit the list “{blocklist}”. | During these {n} cycles you won't be able to stop, pause or edit the list “{blocklist}”.",
+      "persists": "Closing the app or restarting the PC won't end the session.",
+      "endsLabel": "Ends",
+      "endsAt": "around {time}",
+      "sleepNote": "An estimate: time with the PC asleep doesn't count, so the session can end later.",
+      "lengthLabel": "Total length",
+      "blocksLabel": "Blocks",
+      "blocks": "{sites} · {apps}",
+      "sites": "{n} site | {n} sites",
+      "apps": "{n} app | {n} apps",
+      "acknowledge": "I understand I won't be able to stop it early.",
+      "cancel": "Cancel",
+      "confirm": "Start strict session"
     }
   },
   "session": {

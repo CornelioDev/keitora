@@ -12,10 +12,11 @@
   nothing here can start one.
 
   Start sends `start_session` with the chosen blocklist and preset and no
-  lock. A strict session can't be undone, so it needs the confirmation of
-  T-3.6: until then, Start is unavailable while strict mode is on. Nothing
-  sent carries a time; the wall clock is read only to show when the session
-  would end.
+  lock. With strict mode on, it sends nothing: a strict session can't be
+  undone, so Start opens its confirmation (timer/StrictConfirmDialog.vue),
+  and only confirming there sends the request, with the
+  `until_timer_ends` lock. Nothing sent carries a time; the wall clock is
+  read only to show when the session would end.
 
   An unavailable Start keeps its place in the tab order and says why
   (`aria-disabled` and `aria-describedby`) instead of being `disabled`.
@@ -30,7 +31,7 @@
 <script setup lang="ts">
 import { LockIcon, PlayIcon } from "@lucide/vue";
 import { useIntervalFn, useNow } from "@vueuse/core";
-import { computed, useId } from "vue";
+import { computed, ref, useId, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { useRouter } from "vue-router";
 
@@ -56,10 +57,11 @@ import {
 import { useStartSession } from "@/composables/useStartSession";
 import { useTimeFormat } from "@/composables/useTimeFormat";
 import { estimatedEnd, sessionMinutes } from "@/lib/presets";
-import type { PomodoroPreset } from "@/services/types";
+import type { LockKind, PomodoroPreset } from "@/services/types";
 import { useUiStore } from "@/stores/ui";
 
 import ActiveSession from "./timer/ActiveSession.vue";
+import StrictConfirmDialog from "./timer/StrictConfirmDialog.vue";
 
 const { t } = useI18n();
 const router = useRouter();
@@ -82,7 +84,7 @@ const {
   select: selectBlocklist,
 } = useBlocklistChoice();
 const { start, pending: starting, error: startErrorCode } = useStartSession();
-const { formatDuration, formatTimeOfDay } = useTimeFormat();
+const { formatDuration, formatTimeOfDay, shownHour } = useTimeFormat();
 
 /** Ids that tie the labels and explanations to their controls. */
 const ids = {
@@ -91,7 +93,6 @@ const ids = {
   presetLabel: useId(),
   strictTitle: useId(),
   strictDescription: useId(),
-  strictHint: useId(),
 };
 
 /**
@@ -114,11 +115,17 @@ const focusMs = computed(() => preset.value.focus_min * 60_000);
 // than on every animation frame, useNow's default): fine enough for a time
 // shown to the minute.
 const now = useNow({ scheduler: (tick) => useIntervalFn(tick, 1000) });
-const endTime = computed(() =>
-  formatTimeOfDay(estimatedEnd(now.value, preset.value)),
-);
+const endsAt = computed(() => estimatedEnd(now.value, preset.value));
 const totalLength = computed(() =>
   formatDuration(sessionMinutes(preset.value)),
+);
+// The hour is the plural count, for Spanish "a la 1:05" but "a las 14:10".
+const estimatedEndText = computed(() =>
+  t(
+    "timer.estimatedEnd",
+    { time: formatTimeOfDay(endsAt.value), duration: totalLength.value },
+    shownHour(endsAt.value),
+  ),
 );
 
 /** A preset's name: a built-in one's, or "Your default". */
@@ -175,18 +182,13 @@ const canStart = computed(
     view.value === "idle" &&
     presetsReady.value &&
     blocklistStatus.value === "ready" &&
-    !ui.strictRequested &&
     !starting.value,
 );
 
-/** The explanations Start points at, when they are shown. */
-const startDescribedBy = computed(() => {
-  const described = [
-    blocklistHint.value !== null ? ids.blocklistHint : null,
-    ui.strictRequested ? ids.strictHint : null,
-  ].filter((id) => id !== null);
-  return described.length > 0 ? described.join(" ") : undefined;
-});
+/** The explanation Start points at, when it is shown. */
+const startDescribedBy = computed(() =>
+  blocklistHint.value !== null ? ids.blocklistHint : undefined,
+);
 
 const startError = computed<string | null>(() => {
   if (startErrorCode.value === null) return null;
@@ -195,22 +197,55 @@ const startError = computed<string | null>(() => {
     : t("timer.startErrors.other");
 });
 
-function onStart(): void {
+/** Sends `start_session` with the chosen blocklist and preset. */
+async function startWith(lock: LockKind): Promise<void> {
   const blocklist = selectedBlocklist.value;
   if (!canStart.value || blocklist === undefined) return;
   const chosen = preset.value;
-  void start({
+  await start({
     blocklist_id: blocklist.id,
-    // Exactly the four fields of a preset, and no lock: a strict start
-    // waits for the confirmation of T-3.6.
+    // Exactly the four fields of a preset.
     preset: {
       focus_min: chosen.focus_min,
       short_break_min: chosen.short_break_min,
       long_break_min: chosen.long_break_min,
       cycles: chosen.cycles,
     },
-    lock: { kind: "none" },
+    lock,
   });
+}
+
+/** Whether the strict confirmation is open. */
+const confirming = ref(false);
+/** Whether a start was tried since the confirmation opened. */
+const confirmTried = ref(false);
+
+// A session that starts some other way (the tray, say) closes the
+// confirmation, so it doesn't come back when the session ends.
+watch(view, (value) => {
+  if (value !== "idle") confirming.value = false;
+});
+
+/** The start error, once a start from the confirmation failed. */
+const confirmError = computed(() =>
+  confirmTried.value ? startError.value : null,
+);
+
+function onStart(): void {
+  if (!canStart.value) return;
+  if (ui.strictRequested) {
+    confirmTried.value = false;
+    confirming.value = true;
+    return;
+  }
+  void startWith({ kind: "none" });
+}
+
+async function onConfirmStrict(): Promise<void> {
+  if (!canStart.value) return;
+  confirmTried.value = true;
+  await startWith({ kind: "until_timer_ends" });
+  if (startErrorCode.value === null) confirming.value = false;
 }
 </script>
 
@@ -414,13 +449,6 @@ function onStart(): void {
               {{ t("timer.start") }}
             </Button>
             <p
-              v-if="ui.strictRequested"
-              :id="ids.strictHint"
-              class="text-muted-foreground text-sm"
-            >
-              {{ t("timer.strictNotYet") }}
-            </p>
-            <p
               v-if="startError !== null"
               role="alert"
               class="text-destructive text-sm"
@@ -428,16 +456,22 @@ function onStart(): void {
               {{ startError }}
             </p>
             <p class="text-muted-foreground text-center text-sm">
-              {{
-                t("timer.estimatedEnd", {
-                  time: endTime,
-                  duration: totalLength,
-                })
-              }}
+              {{ estimatedEndText }}
             </p>
           </div>
         </CardContent>
       </Card>
+
+      <StrictConfirmDialog
+        v-if="selectedBlocklist !== undefined"
+        v-model:open="confirming"
+        :blocklist="selectedBlocklist"
+        :preset="preset"
+        :ends-at="endsAt"
+        :pending="starting"
+        :error="confirmError"
+        @confirm="onConfirmStrict"
+      />
     </div>
   </div>
 </template>
