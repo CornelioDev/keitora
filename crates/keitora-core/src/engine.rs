@@ -496,6 +496,8 @@ pub struct Status {
     cycle: u32,
     /// Time left in the phase.
     remaining: Duration,
+    /// Active time left in the whole session, the phase's included.
+    session_remaining: Duration,
     /// Whether the session is paused.
     paused: bool,
 }
@@ -506,6 +508,7 @@ impl Status {
         phase: Phase::Idle,
         cycle: 0,
         remaining: Duration::ZERO,
+        session_remaining: Duration::ZERO,
         paused: false,
     };
 
@@ -528,6 +531,36 @@ impl Status {
     #[must_use]
     pub fn remaining(&self) -> Duration {
         self.remaining
+    }
+
+    /// The exact active time left in the whole session, never rounded: the
+    /// phase's [remaining](Status::remaining) time plus the full length of
+    /// every later phase, following the schedule as it stands (a skipped
+    /// short break is no longer part of it). Zero when idle.
+    ///
+    /// It is active time, like the rest of the schedule (ADR-0010): it stands
+    /// still while the session is paused, so the wall time at which a session
+    /// ends can only be estimated from it.
+    ///
+    /// ```
+    /// use std::time::{Duration, UNIX_EPOCH};
+    ///
+    /// use keitora_core::clock::FakeClock;
+    /// use keitora_core::engine::{Engine, LockKind, PomodoroPreset};
+    ///
+    /// let clock = FakeClock::new(UNIX_EPOCH);
+    /// let mut engine = Engine::new();
+    /// engine.start(PomodoroPreset::default(), LockKind::None, &clock)?;
+    /// // 4 focuses of 25 minutes, 3 short breaks of 5 and a long break of 15.
+    /// assert_eq!(engine.status(&clock).session_remaining(), Duration::from_secs(130 * 60));
+    ///
+    /// clock.advance(Duration::from_secs(10 * 60))?;
+    /// assert_eq!(engine.status(&clock).session_remaining(), Duration::from_secs(120 * 60));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use]
+    pub fn session_remaining(&self) -> Duration {
+        self.session_remaining
     }
 
     /// Whether the session is paused. Never true when idle.
@@ -714,6 +747,30 @@ fn locate(preset: &PomodoroPreset, first_cycle: u32, active: Duration) -> Option
         cycle,
         remaining: break_length.saturating_sub(into_break),
     })
+}
+
+/// The full length of every phase after `position`'s, to the end of a
+/// session on `preset`.
+///
+/// After cycle `c`'s focus come its short break (or the long break, if `c`
+/// is the last cycle), then a focus and a short break for each cycle up to
+/// the last, whose focus is followed by the long break instead.
+fn after(preset: &PomodoroPreset, position: &Position) -> Duration {
+    // The cycles whose focus is still ahead.
+    let cycles_ahead = preset.cycles.saturating_sub(position.cycle);
+    let short_breaks = match position.phase {
+        // This cycle's short break, if it has one, and one for each cycle
+        // ahead but the last.
+        Phase::Focus => cycles_ahead,
+        Phase::ShortBreak => cycles_ahead.saturating_sub(1),
+        // The long break is the last phase; a position is never idle.
+        Phase::LongBreak | Phase::Idle => return Duration::ZERO,
+    };
+    preset
+        .focus()
+        .saturating_mul(cycles_ahead)
+        .saturating_add(preset.short_break().saturating_mul(short_breaks))
+        .saturating_add(preset.long_break())
 }
 
 impl Engine {
@@ -912,6 +969,9 @@ impl Engine {
                 phase: position.phase,
                 cycle: position.cycle,
                 remaining: position.remaining,
+                session_remaining: position
+                    .remaining
+                    .saturating_add(after(&session.preset, &position)),
                 paused: session.run.is_paused(),
             },
             None => Status::IDLE,

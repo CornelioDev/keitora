@@ -141,6 +141,47 @@ fn locate_handles_the_longest_active_time_without_panicking() {
     assert_eq!(locate(&PomodoroPreset::default(), 1, Duration::MAX), None);
 }
 
+#[test]
+fn after_counts_every_later_phase_of_the_schedule() {
+    let preset = PomodoroPreset::default();
+    let after_at = |phase, cycle| {
+        after(
+            &preset,
+            &Position {
+                phase,
+                cycle,
+                remaining: mins(1),
+            },
+        )
+    };
+    // Focus 1 → Short 1, Focus 2, Short 2, Focus 3, Short 3, Focus 4, Long.
+    assert_eq!(after_at(Phase::Focus, 1), mins(105));
+    // Short 1 → Focus 2, Short 2, Focus 3, Short 3, Focus 4, Long.
+    assert_eq!(after_at(Phase::ShortBreak, 1), mins(100));
+    assert_eq!(after_at(Phase::ShortBreak, 3), mins(40));
+    assert_eq!(after_at(Phase::Focus, 4), mins(15));
+    assert_eq!(after_at(Phase::LongBreak, 4), Duration::ZERO);
+    assert_eq!(after_at(Phase::Idle, 0), Duration::ZERO);
+}
+
+#[test]
+fn after_handles_the_longest_preset_without_overflowing() {
+    let longest = PomodoroPreset::new(
+        MAX_FOCUS_MIN,
+        MAX_SHORT_BREAK_MIN,
+        MAX_LONG_BREAK_MIN,
+        MAX_CYCLES,
+    )
+    .expect("in range");
+    let first_focus = Position {
+        phase: Phase::Focus,
+        cycle: 1,
+        remaining: mins(120),
+    };
+    // 7 more focuses of 120 minutes, 7 short breaks of 30 and the long break.
+    assert_eq!(after(&longest, &first_focus), mins(7 * 120 + 7 * 30 + 60));
+}
+
 // --- Engine -----------------------------------------------------------------
 
 #[test]
@@ -466,6 +507,8 @@ fn restore_continues_from_the_stored_active_time_on_any_clock() {
             phase: Phase::ShortBreak,
             cycle: 2,
             remaining: mins(4),
+            // Focus 3, short break 3, focus 4 and the long break.
+            session_remaining: mins(4 + 25 + 5 + 25 + 15),
             paused: false,
         }
     );
@@ -519,4 +562,102 @@ fn restore_reports_each_problem_with_its_own_error() {
         assert_eq!(error, expected, "{state:?}");
         assert!(!error.to_string().is_empty(), "{error:?}");
     }
+}
+
+// --- Status::session_remaining ------------------------------------------------
+
+#[test]
+fn session_remaining_is_the_whole_schedule_left_at_every_instant() {
+    let clock = ManualClock::at(Duration::ZERO);
+    let engine = running(PomodoroPreset::default(), LockKind::None, &clock);
+    let total = mins(130);
+    for elapsed in [
+        Duration::ZERO,
+        Duration::from_nanos(1),
+        mins(10),
+        mins(25),
+        mins(30) - Duration::from_nanos(1),
+        mins(30),
+        mins(90),
+        mins(115),
+        mins(130) - Duration::from_nanos(1),
+    ] {
+        clock.set(elapsed);
+        let status = engine.status(&clock);
+        assert_eq!(
+            status.session_remaining(),
+            total - elapsed,
+            "at {elapsed:?}"
+        );
+        assert!(status.session_remaining() >= status.remaining());
+    }
+    clock.set(total);
+    assert_eq!(engine.status(&clock).session_remaining(), Duration::ZERO);
+}
+
+#[test]
+fn session_remaining_of_a_one_cycle_session_is_its_focus_and_long_break() {
+    let clock = ManualClock::at(Duration::ZERO);
+    let engine = running(
+        PomodoroPreset::new(1, 30, 60, 1).expect("in range"),
+        LockKind::UntilTimerEnds,
+        &clock,
+    );
+    assert_eq!(engine.status(&clock).session_remaining(), mins(61));
+    clock.set(mins(1));
+    let status = engine.status(&clock);
+    assert_eq!(status.phase(), Phase::LongBreak);
+    assert_eq!(status.session_remaining(), mins(60));
+}
+
+#[test]
+fn session_remaining_stands_still_while_paused() {
+    let clock = ManualClock::at(Duration::ZERO);
+    let mut engine = running(PomodoroPreset::default(), LockKind::None, &clock);
+    clock.set(mins(10));
+    engine.pause(&clock).expect("pause");
+    clock.set(mins(500));
+    let status = engine.status(&clock);
+    assert!(status.is_paused());
+    assert_eq!(status.session_remaining(), mins(120));
+
+    engine.resume(&clock).expect("resume");
+    clock.set(mins(505));
+    assert_eq!(engine.status(&clock).session_remaining(), mins(115));
+}
+
+#[test]
+fn skipping_a_short_break_drops_what_was_left_of_it_from_session_remaining() {
+    let clock = ManualClock::at(Duration::ZERO);
+    let mut engine = running(PomodoroPreset::default(), LockKind::None, &clock);
+    clock.set(mins(26));
+    // Short break 1 with 4 minutes left, then 100 minutes of schedule.
+    assert_eq!(engine.status(&clock).session_remaining(), mins(104));
+    engine.skip_break(&clock).expect("skip");
+    // Focus 2 from its start: the 100 minutes after the skipped break.
+    let status = engine.status(&clock);
+    assert_eq!((status.phase(), status.cycle()), (Phase::Focus, 2));
+    assert_eq!(status.session_remaining(), mins(100));
+
+    // Short break 2 with 4 minutes left, then focus 3, short break 3, focus
+    // 4 and the long break.
+    clock.set(mins(52));
+    let status = engine.status(&clock);
+    assert_eq!((status.phase(), status.cycle()), (Phase::ShortBreak, 2));
+    assert_eq!(status.session_remaining(), mins(4 + 25 + 5 + 25 + 15));
+}
+
+#[test]
+fn a_restored_session_has_the_session_remaining_it_had() {
+    let clock = ManualClock::at(Duration::ZERO);
+    let mut engine = running(PomodoroPreset::default(), LockKind::None, &clock);
+    clock.set(mins(26));
+    engine.skip_break(&clock).expect("skip");
+    clock.set(mins(36));
+    let before = engine.status(&clock);
+
+    let later = ManualClock::at(mins(9_999));
+    let restored = Engine::restore(engine.snapshot(&clock), &later).expect("restore");
+    assert_eq!(restored.status(&later), before);
+    assert_eq!(before.session_remaining(), mins(90));
 }
