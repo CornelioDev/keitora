@@ -81,6 +81,19 @@ pub struct SessionState {
     pub lock: Option<LockKind>,
     /// The blocklist the session uses; `null` when there is no session.
     pub blocklist_id: Option<String>,
+    /// The preset the session was started with; `null` when there is no
+    /// session.
+    pub preset: Option<PomodoroPreset>,
+    /// When the session started, by the service's wall clock, in
+    /// milliseconds since the Unix epoch; `null` when there is no session.
+    #[specta(type = Option<Number>)]
+    pub started_at_unix_ms: Option<u64>,
+    /// Active time left in the whole session, the current phase's
+    /// `remaining_ms` included, in milliseconds; `null` when there is no
+    /// session. Pauses and sleep don't count, so an end time worked out
+    /// from it is an estimate.
+    #[specta(type = Option<Number>)]
+    pub session_remaining_ms: Option<u64>,
 }
 
 /// The user's settings.
@@ -336,6 +349,9 @@ mod tests {
                 paused: true,
                 lock: Some(lock),
                 blocklist_id: Some("work".to_owned()),
+                preset: Some(preset()),
+                started_at_unix_ms: Some(1_765_000_000_000),
+                session_remaining_ms: Some(5_700_000),
             });
         }
         same_json::<SessionState>(&IpcState {
@@ -345,6 +361,9 @@ mod tests {
             paused: false,
             lock: None,
             blocklist_id: None,
+            preset: None,
+            started_at_unix_ms: None,
+            session_remaining_ms: None,
         });
     }
 
@@ -449,6 +468,9 @@ mod tests {
                     paused: false,
                     lock: Some(CoreLock::UntilTimerEnds),
                     blocklist_id: Some("work".to_owned()),
+                    preset: Some(preset()),
+                    started_at_unix_ms: Some(1_765_000_000_000),
+                    session_remaining_ms: Some(900_000),
                 },
             },
             Event::TargetBlocked {

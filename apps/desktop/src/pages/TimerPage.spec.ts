@@ -22,6 +22,9 @@ vi.mock("@/services/ipc", async (importOriginal) => ({
       paused: false,
       lock: null,
       blocklist_id: null,
+      preset: null,
+      started_at_unix_ms: null,
+      session_remaining_ms: null,
     }),
   getSettings: () =>
     Promise.resolve({
