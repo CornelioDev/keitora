@@ -139,6 +139,10 @@ const FOCUS_STATE = {
   paused: false,
   lock: { kind: "until_timer_ends" },
   blocklist_id: "work",
+  // Added by T-3.4a (t3-4a-session-state.spec.ts).
+  preset: PRESET,
+  started_at_unix_ms: 1_800_000_000_000,
+  session_remaining_ms: 7_800_000,
 } satisfies StateData;
 
 const IDLE_STATE = {
@@ -148,6 +152,9 @@ const IDLE_STATE = {
   paused: false,
   lock: null,
   blocklist_id: null,
+  preset: null,
+  started_at_unix_ms: null,
+  session_remaining_ms: null,
 } satisfies StateData;
 
 const WIRE_SAMPLES = [
@@ -168,6 +175,9 @@ const WIRE_SAMPLES = [
     paused: true,
     lock: { kind: "random_text", len: 12 },
     blocklist_id: "work",
+    preset: PRESET,
+    started_at_unix_ms: 1_800_000_000_000,
+    session_remaining_ms: 4_500_000,
   } satisfies StateData,
   {
     items: [{ id: "work", name: "Work", color: "#3366ff" }],

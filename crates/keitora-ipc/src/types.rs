@@ -219,6 +219,12 @@ pub enum HistoryRange {
 }
 
 /// What the service reports about the session, as of when it answers.
+///
+/// On the wire every field is written, `null` for an empty option.
+/// `preset`, `started_at_unix_ms` and `session_remaining_ms` may be absent
+/// or `null` when read, so a state from a service built before them still
+/// decodes, with them `None` (T-3.4a, an additive change that keeps protocol
+/// version 1). A preset is checked like every other one when read.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionState {
     /// The phase the session is in.
@@ -233,6 +239,19 @@ pub struct SessionState {
     pub lock: Option<LockKind>,
     /// The blocklist the session uses; `None` when there is no session.
     pub blocklist_id: Option<String>,
+    /// The preset the session was started with; `None` when there is no
+    /// session. A later change to the default preset doesn't affect it.
+    pub preset: Option<PomodoroPreset>,
+    /// When the session started, by the service's wall clock, in
+    /// milliseconds since the Unix epoch; `None` when there is no session.
+    /// It never moves while the session runs, nor when it is restored.
+    pub started_at_unix_ms: Option<u64>,
+    /// Active time left in the whole session, the current phase's
+    /// `remaining_ms` included, in milliseconds; `None` when there is no
+    /// session. It stands still while the session is paused and while the
+    /// machine sleeps (ADR-0010), so an end time worked out from it is an
+    /// estimate.
+    pub session_remaining_ms: Option<u64>,
 }
 
 /// The user's settings.

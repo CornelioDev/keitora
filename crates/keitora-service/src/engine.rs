@@ -327,9 +327,10 @@ struct Session {
     preset: PomodoroPreset,
     /// How it is locked.
     lock: LockKind,
-    /// When it started, by the wall clock, for the history. Saved with
-    /// every snapshot; the restore's time for a session restored from a
-    /// snapshot that didn't hold it.
+    /// When it started, by the wall clock, for the history and for the
+    /// state clients read (`started_at_unix_ms`). Saved with every
+    /// snapshot; the restore's time for a session restored from a snapshot
+    /// that didn't hold it.
     started_at: SystemTime,
     /// The text that stops a `RandomText` session. Never saved: a restored
     /// session gets a new one.
@@ -1308,6 +1309,10 @@ fn union_of(id: Option<&str>, blocklists: &[Blocklist]) -> Blocklist {
 // ---------------------------------------------------------------------------
 
 /// What `GetState` reports for `status`.
+///
+/// Every time is floored to whole milliseconds. The phases after the
+/// current one last whole minutes, so `session_remaining_ms` is exactly
+/// `remaining_ms` plus their length.
 fn session_state(state: &State, status: &Status) -> SessionState {
     match &state.session {
         Some(session) if status.phase() != CorePhase::Idle => SessionState {
@@ -1317,6 +1322,9 @@ fn session_state(state: &State, status: &Status) -> SessionState {
             paused: status.is_paused(),
             lock: Some(session.lock),
             blocklist_id: session.blocklist_id.clone(),
+            preset: Some(session.preset.clone()),
+            started_at_unix_ms: Some(unix_millis(session.started_at)),
+            session_remaining_ms: Some(millis(status.session_remaining())),
         },
         _ => idle_state(),
     }
@@ -1331,6 +1339,9 @@ fn idle_state() -> SessionState {
         paused: false,
         lock: None,
         blocklist_id: None,
+        preset: None,
+        started_at_unix_ms: None,
+        session_remaining_ms: None,
     }
 }
 

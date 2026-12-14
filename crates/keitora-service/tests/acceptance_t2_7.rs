@@ -589,6 +589,22 @@ fn running(
         paused,
         lock: Some(lock),
         blocklist_id: Some(WORK.to_owned()),
+        preset: None,
+        started_at_unix_ms: None,
+        session_remaining_ms: None,
+    }
+}
+
+/// `state` with the fields T-3.4a added (the session's preset, start time
+/// and remaining session time) cleared, so that this file's comparisons keep
+/// checking what T-2.7 specifies; `acceptance_t3_4a.rs` checks those fields,
+/// restored sessions included.
+fn without_t3_4a_fields(state: SessionState) -> SessionState {
+    SessionState {
+        preset: None,
+        started_at_unix_ms: None,
+        session_remaining_ms: None,
+        ..state
     }
 }
 
@@ -625,9 +641,18 @@ struct Recorder {
 }
 
 impl Recorder {
-    /// The events published since the last call, in order.
+    /// The events published since the last call, in order, their states
+    /// without the fields T-3.4a added (see [`without_t3_4a_fields`]).
     fn take(&self) -> Vec<Event> {
         std::mem::take(&mut *self.events.lock().unwrap_or_else(PoisonError::into_inner))
+            .into_iter()
+            .map(|event| match event {
+                Event::StateChanged { state } => Event::StateChanged {
+                    state: without_t3_4a_fields(state),
+                },
+                other => other,
+            })
+            .collect()
     }
 }
 
@@ -756,10 +781,11 @@ impl Run {
         );
     }
 
-    /// The state `GetState` reports.
+    /// The state `GetState` reports, without the fields T-3.4a added (see
+    /// [`without_t3_4a_fields`]).
     fn state(&self) -> SessionState {
         match self.call(Request::GetState) {
-            Response::State { state } => state,
+            Response::State { state } => without_t3_4a_fields(state),
             other => panic!("GetState should answer State, got {other:?}"),
         }
     }

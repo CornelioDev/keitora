@@ -227,6 +227,9 @@ fn idle_state() -> SessionState {
         paused: false,
         lock: None,
         blocklist_id: None,
+        preset: None,
+        started_at_unix_ms: None,
+        session_remaining_ms: None,
     }
 }
 

@@ -393,6 +393,23 @@ export type SessionState_Deserialize = {
 	lock?: LockKind | null,
 	/**  The blocklist the session uses; `null` when there is no session. */
 	blocklist_id?: string | null,
+	/**
+	 *  The preset the session was started with; `null` when there is no
+	 *  session.
+	 */
+	preset?: PomodoroPreset | null,
+	/**
+	 *  When the session started, by the service's wall clock, in
+	 *  milliseconds since the Unix epoch; `null` when there is no session.
+	 */
+	started_at_unix_ms?: number | null,
+	/**
+	 *  Active time left in the whole session, the current phase's
+	 *  `remaining_ms` included, in milliseconds; `null` when there is no
+	 *  session. Pauses and sleep don't count, so an end time worked out
+	 *  from it is an estimate.
+	 */
+	session_remaining_ms?: number | null,
 };
 
 /**  What the service reports about the session. */
@@ -409,6 +426,23 @@ export type SessionState_Serialize = {
 	lock: LockKind | null,
 	/**  The blocklist the session uses; `null` when there is no session. */
 	blocklist_id: string | null,
+	/**
+	 *  The preset the session was started with; `null` when there is no
+	 *  session.
+	 */
+	preset: PomodoroPreset | null,
+	/**
+	 *  When the session started, by the service's wall clock, in
+	 *  milliseconds since the Unix epoch; `null` when there is no session.
+	 */
+	started_at_unix_ms: number | null,
+	/**
+	 *  Active time left in the whole session, the current phase's
+	 *  `remaining_ms` included, in milliseconds; `null` when there is no
+	 *  session. Pauses and sleep don't count, so an end time worked out
+	 *  from it is an estimate.
+	 */
+	session_remaining_ms: number | null,
 };
 
 /**  The user's settings. */
