@@ -1,14 +1,15 @@
 <!-- SPDX-License-Identifier: MIT OR Apache-2.0 -->
 
 <!--
-  The Timer screen at rest (docs/ui-stack.md, "MVP screens", 1; mockup
-  docs/assets/mockups/01-timer-idle.png): the ring with the coming focus,
-  a summary of the preset's phases, and the choices for the next session
-  (blocklist, preset, strict mode) above Start.
+  The Timer screen (docs/ui-stack.md, "MVP screens", 1 and 3). At rest
+  (mockup docs/assets/mockups/01-timer-idle.png): the ring with the coming
+  focus, a summary of the preset's phases, and the choices for the next
+  session (blocklist, preset, strict mode) above Start. While a session
+  runs, the same route shows it instead (timer/ActiveSession.vue).
 
   The choices only show once the service has said that no session runs
   (`phase: "idle"`); while a session runs, or while its state is unknown,
-  nothing here can start one. The screen of a running session is T-3.5.
+  nothing here can start one.
 
   Start sends `start_session` with the chosen blocklist and preset and no
   lock. A strict session can't be undone, so it needs the confirmation of
@@ -58,10 +59,16 @@ import { estimatedEnd, sessionMinutes } from "@/lib/presets";
 import type { PomodoroPreset } from "@/services/types";
 import { useUiStore } from "@/stores/ui";
 
+import ActiveSession from "./timer/ActiveSession.vue";
+
 const { t } = useI18n();
 const router = useRouter();
 const ui = useUiStore();
-const { data: engineState, status: engineStatus } = useEngineState();
+const {
+  data: engineState,
+  status: engineStatus,
+  dataUpdatedAt: engineUpdatedAt,
+} = useEngineState();
 const {
   options: presetOptions,
   selected: selectedPreset,
@@ -229,10 +236,11 @@ function onStart(): void {
     <p v-else-if="view === 'unavailable'" class="text-muted-foreground">
       {{ t("timer.stateUnavailable") }}
     </p>
-    <!-- The screen of a running session is T-3.5. -->
-    <p v-else-if="view === 'running'" class="text-muted-foreground">
-      {{ t("timer.sessionRunning") }}
-    </p>
+    <ActiveSession
+      v-else-if="view === 'running' && engineState !== undefined"
+      :state="engineState"
+      :updated-at="engineUpdatedAt"
+    />
 
     <div
       v-else

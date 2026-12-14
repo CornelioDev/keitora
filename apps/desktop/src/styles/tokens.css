@@ -30,11 +30,13 @@
  *
  * Text contrast: every *-foreground on its surface, and --muted-foreground
  * on --background and --card, reaches 4.5:1 (WCAG 2.2 AA) in both themes;
- * tests/acceptance/t0-9-design-tokens.spec.ts checks it. Known gap: the
- * light --primary, --break and --strict used as text on the light
- * background reach only 3.75, 2.94 and 1.95:1. Use them as fills (with
- * their -foreground text) or for icons and borders; text variants for them
- * come with the screens in phase F3.
+ * tests/acceptance/t0-9-design-tokens.spec.ts checks it. The light
+ * --primary, --break and --strict reach only 3.75, 2.94 and 1.95:1 as text
+ * on the light background, so they are fills (with their -foreground text),
+ * icons and borders. Text in a phase's color uses --primary-text,
+ * --break-text or --strict-text instead (text-primary-text, ...), which
+ * reach 4.5:1 on --background and --card in both themes (T-3.5): darker
+ * shades in the light theme, the fill colors themselves in the dark one.
  *
  * The shadcn-vue CLI writes its own `:root` and `.dark` variables into
  * main.css when it adds some components; move them here with Keitora's
@@ -60,6 +62,11 @@
   /* Strict mode and the lock. */
   --strict: #f5a524;
   --strict-foreground: #18181b;
+  /* The three colors above as text on --background and --card: 5.33,
+     5.00 and 5.20:1 on the light background. */
+  --primary-text: #c62a2f;
+  --break-text: #0a7a6d;
+  --strict-text: #9a5b00;
 
   --secondary: #f4f4f5;
   --secondary-foreground: #18181b;
@@ -105,6 +112,11 @@
   --break-foreground: #18181b;
   --strict: #f7b955;
   --strict-foreground: #18181b;
+  /* The fills read well enough as text on the dark surfaces (5.35:1 or
+     more on --card). */
+  --primary-text: #f2555a;
+  --break-text: #1fc7b1;
+  --strict-text: #f7b955;
 
   --secondary: #26262b;
   --secondary-foreground: #f4f4f5;
@@ -135,6 +147,9 @@
   --color-break-foreground: var(--break-foreground);
   --color-strict: var(--strict);
   --color-strict-foreground: var(--strict-foreground);
+  --color-primary-text: var(--primary-text);
+  --color-break-text: var(--break-text);
+  --color-strict-text: var(--strict-text);
 
   /* Geist and Geist Mono are bundled (fonts.css); the system's fonts are
      the fallback for characters they lack. The rest of each list is

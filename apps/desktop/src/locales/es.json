@@ -40,7 +40,6 @@
     "cycle": "Ciclo {current} de {total}",
     "checkingState": "Comprobando la sesión…",
     "stateUnavailable": "No se pudo leer el estado de la sesión. Comprueba que el servicio de Keitora esté en ejecución.",
-    "sessionRunning": "Hay una sesión en curso.",
     "summary": {
       "focus": "Enfoque {minutes}",
       "shortBreak": "Descanso {minutes}",
@@ -63,5 +62,40 @@
       "serviceUnavailable": "El servicio de Keitora no está en ejecución, así que la sesión no se inició.",
       "other": "No se pudo iniciar la sesión. Inténtalo de nuevo."
     }
+  },
+  "session": {
+    "phaseAndCycle": "{phase}\u00a0· {cycle}",
+    "cycleOf": "ciclo {current} de {total}",
+    "cycle": "ciclo {current}",
+    "paused": "En pausa",
+    "next": "Después: {phase} · {duration}",
+    "lastPhase": "Última fase de la sesión",
+    "pause": "Pausar",
+    "resume": "Reanudar",
+    "stop": "Detener",
+    "skipBreak": "Saltar descanso",
+    "strictTitle": "Modo estricto activo.",
+    "strictUntil": "La sesión no puede detenerse hasta que termine, hacia la {time}. | La sesión no puede detenerse hasta que termine, hacia las {time}.",
+    "strictUntilUnknown": "La sesión no puede detenerse hasta que termine.",
+    "summary": "{cycles} · {duration}",
+    "availableAt": "Disponibles cuando termine la sesión, hacia la {time}. | Disponibles cuando termine la sesión, hacia las {time}.",
+    "availableAtEnd": "Disponibles cuando termine la sesión.",
+    "stopNotYet": "Detener una sesión bloqueada con un texto aún no está disponible.",
+    "errors": {
+      "serviceUnavailable": "El servicio de Keitora no está en ejecución, así que nada cambió.",
+      "locked": "La sesión está bloqueada, así que no puede cambiarse ahora.",
+      "other": "No funcionó. Se volvió a leer la sesión."
+    },
+    "blockingNow": "Bloqueando ahora",
+    "moreTargets": "+{n} más",
+    "noTargets": "Esta lista de bloqueo no bloquea nada.",
+    "loadingTargets": "Cargando lo que bloquea esta sesión…",
+    "targetsUnavailable": "No se pudo cargar la lista de bloqueo.",
+    "thisSession": "En esta sesión",
+    "attempts": "Ningún intento bloqueado | {n} intento bloqueado | {n} intentos bloqueados",
+    "noAttempts": "Aún no se ha bloqueado nada.",
+    "attemptsUnavailable": "No se pudieron cargar los intentos bloqueados.",
+    "siteBlocked": "Sitio bloqueado",
+    "appClosed": "Aplicación cerrada"
   }
 }

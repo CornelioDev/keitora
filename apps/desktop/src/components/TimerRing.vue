@@ -88,12 +88,15 @@ const isBreak = computed(() => props.phase !== "focus");
       <span class="font-mono text-5xl font-medium tracking-tight tabular-nums">
         {{ clock }}
       </span>
-      <!-- The phase colors reach 4.5:1 as text only on the dark background
-           (src/styles/tokens.css, "Text contrast"); the light theme keeps
-           the label in the text color. -->
+      <!-- The phase's text color, not its fill, which is too light as text
+           on the light background (src/styles/tokens.css, "Text
+           contrast"). The width keeps the label inside the circle: a
+           short one ("Enfoque · ciclo 2 de 4") stays on one line, and a
+           longer one ("Descanso corto · ciclo 1 de 2") wraps to two
+           lines of even length. -->
       <span
-        class="text-foreground text-base font-medium"
-        :class="isBreak ? 'dark:text-break' : 'dark:text-primary'"
+        class="max-w-42 text-center text-base leading-snug font-medium text-balance"
+        :class="isBreak ? 'text-break-text' : 'text-primary-text'"
       >
         {{ phaseLabel }}
       </span>

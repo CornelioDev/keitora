@@ -21,10 +21,24 @@ export function useTimeFormat() {
 
   /** A time of day as the language writes it: `2:10 PM` (en), `14:10` (es). */
   function formatTimeOfDay(date: Date): string {
-    return new Intl.DateTimeFormat(locale.value, { timeStyle: "short" }).format(
-      date,
-    );
+    return timeFormat().format(date);
   }
 
-  return { formatDuration, formatTimeOfDay };
+  /**
+   * The hour that {@link formatTimeOfDay} shows for `date`: 1 for `1:05 PM`
+   * (en) and `1:05` (es), 13 for `13:05` (es). Messages pass it as the
+   * plural count, so Spanish can write "a la 1:05" but "a las 13:05".
+   */
+  function shownHour(date: Date): number {
+    const hour = timeFormat()
+      .formatToParts(date)
+      .find((part) => part.type === "hour");
+    return Number(hour?.value ?? date.getHours());
+  }
+
+  function timeFormat(): Intl.DateTimeFormat {
+    return new Intl.DateTimeFormat(locale.value, { timeStyle: "short" });
+  }
+
+  return { formatDuration, formatTimeOfDay, shownHour };
 }

@@ -17,6 +17,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
 import type {
+  BlockEvent,
   Blocklist,
   BlocklistSummary,
   Page,
@@ -87,6 +88,11 @@ export function upsertBlocklist(blocklist: Blocklist): Promise<void> {
 /** Deletes a blocklist. */
 export function deleteBlocklist(id: string): Promise<void> {
   return invoke<void>("delete_blocklist", { id });
+}
+
+/** One page of the sites and applications that were blocked, newest first. */
+export function getBlockEvents(page: PageRequest): Promise<Page<BlockEvent>> {
+  return invoke<Page<BlockEvent>>("get_block_events", { page });
 }
 
 /** The user's settings. */
