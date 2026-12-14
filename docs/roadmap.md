@@ -130,7 +130,7 @@ MVP phases: **F0 → F6**. Later: **F7 → F9**.
 - [x] **T-3.4a** Session state carries the session's preset, start time and remaining session time: `SessionState` gains `preset`, `started_at_unix_ms` and `session_remaining_ms`, all `null` when idle, filled by the service for new and restored sessions. The change is additive (protocol `v` stays 1); the desktop app's `wire.rs` mirror and generated bindings follow.
   - `session_remaining_ms` is the active time left in the whole session, current phase included, following the engine's schedule (`skip_break` included). Pauses and sleep don't count, so clients word end times as estimates (#198).
   - Depends on: T-2.4
-- [ ] **T-3.5** **Active session** page: remaining time, phase, cycle, `StrictLockBanner`, disabled Stop with explanation, blocks this session.
+- [~] **T-3.5** **Active session** page: remaining time, phase, cycle, `StrictLockBanner`, disabled Stop with explanation, blocks this session.
   - Depends on: T-3.4a
 - [ ] **T-3.6** Strict-session confirmation (`AlertDialog`) with summary and end time.
 - [ ] **T-3.7** **Blocklists** page: list of lists; detail with Sites / Apps / Exceptions tabs; add-site form (VeeValidate + Zod, same rules as T-1.4); editing locked while in use by a strict session.
