@@ -5,13 +5,13 @@ import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
 import { createPinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { createAppI18n } from "@/i18n";
+import { createAppI18n, type Locale } from "@/i18n";
 import { createAppRouter } from "@/router";
 
 import TimerPage from "./TimerPage.vue";
 
 // The service, at rest: no session, the classic preset as the default, and
-// two blocklists.
+// two blocklists. Starting a session fails, as with the service stopped.
 vi.mock("@/services/ipc", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/services/ipc")>()),
   getState: () =>
@@ -43,20 +43,22 @@ vi.mock("@/services/ipc", async (importOriginal) => ({
       ],
       next_offset: null,
     }),
+  getBlocklist: () => Promise.reject({ code: "internal" }),
+  startSession: () => Promise.reject({ code: "service_unavailable" }),
   onServiceEvent: () => Promise.resolve(() => {}),
 }));
 
 let wrapper: VueWrapper | undefined;
 
 /** Mounts the page in the document, since the open lists render in <body>. */
-async function mountPage(): Promise<HTMLElement> {
+async function mountPage(locale: Locale = "en"): Promise<HTMLElement> {
   const host = document.createElement("div");
   document.body.appendChild(host);
   wrapper = mount(TimerPage, {
     attachTo: host,
     global: {
       plugins: [
-        createAppI18n("en"),
+        createAppI18n(locale),
         createPinia(),
         [VueQueryPlugin, { queryClient: new QueryClient() }],
         createAppRouter(),
@@ -132,6 +134,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   wrapper?.unmount();
   wrapper = undefined;
   document.body.innerHTML = "";
@@ -173,5 +176,62 @@ describe("TimerPage selects, with the mouse", () => {
     expect(document.body.style.pointerEvents).toBe("");
     expect(host.textContent).toContain("Focus 15");
     expect(combobox(host, "Preset").textContent).toContain("Short");
+  });
+});
+
+describe("TimerPage end time", () => {
+  // Spanish says "a la 1:05" but "a las 14:10": the hour is the plural count.
+  it("takes the singular article at one o'clock in Spanish", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 11, 14, 22, 55, 0));
+
+    const host = await mountPage("es");
+
+    expect(host.textContent).toMatch(/Terminaría a la 1:05\b/);
+  });
+});
+
+describe("TimerPage strict confirmation", () => {
+  /** The open alert dialog. */
+  function dialog(): HTMLElement {
+    const found = document.querySelector<HTMLElement>("[role=alertdialog]");
+    expect(found, "an open alert dialog").not.toBeNull();
+    return found as HTMLElement;
+  }
+
+  function buttonIn(root: HTMLElement, text: string): HTMLElement {
+    const found = [...root.querySelectorAll<HTMLElement>("button")].find(
+      (button) => button.textContent?.trim() === text,
+    );
+    expect(found, `the ${text} button`).toBeDefined();
+    return found as HTMLElement;
+  }
+
+  async function press(element: HTMLElement): Promise<void> {
+    element.click();
+    for (let round = 0; round < 5; round += 1) await flushPromises();
+  }
+
+  // A failed start shows its error in the dialog; opening the dialog again
+  // starts afresh, without the old error.
+  it("shows a failed start's error until the dialog opens again", async () => {
+    const host = await mountPage();
+    await press(
+      host.querySelector<HTMLElement>("[role=switch]") as HTMLElement,
+    );
+    await press(buttonIn(host, "Start focus"));
+
+    await press(
+      dialog().querySelector<HTMLElement>("[role=checkbox]") as HTMLElement,
+    );
+    await press(buttonIn(dialog(), "Start strict session"));
+    expect(dialog().querySelector("[role=alert]")?.textContent).toContain(
+      "service isn't running",
+    );
+
+    await press(buttonIn(dialog(), "Cancel"));
+    expect(document.querySelector("[role=alertdialog]")).toBeNull();
+    await press(buttonIn(host, "Start focus"));
+    expect(dialog().querySelector("[role=alert]")).toBeNull();
   });
 });

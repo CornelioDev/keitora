@@ -1,0 +1,192 @@
+<!-- SPDX-License-Identifier: MIT OR Apache-2.0 -->
+
+<!--
+  The confirmation before a strict session starts (docs/ui-stack.md, "MVP
+  screens", 2; mockup docs/assets/mockups/02-strict-confirmation.png), part
+  of the Timer page, which opens it from Start while strict mode is on.
+
+  It says what can't be undone (stop, pause, editing the chosen blocklist,
+  and that closing the app or restarting the PC doesn't end the session)
+  and sums the session up: when it would end, how long it lasts and how
+  many sites and apps the blocklist has. The end is an estimate (issue
+  #198): the service counts only time the PC is awake, so it is worded as
+  one and never sent anywhere. The counts come from `get_blocklist`; while
+  they load, or if they can't be read, they are left out and the dialog
+  works the same.
+
+  The confirm action stays unavailable until the acknowledgment is checked,
+  which it never is when the dialog opens. Confirming only emits `confirm`:
+  the page sends the request, and closes the dialog once it succeeded.
+  Cancel and Escape close it; a click outside does nothing (the default of
+  an alert dialog).
+-->
+<script setup lang="ts">
+import { LockIcon } from "@lucide/vue";
+import { computed, ref, useId, watch } from "vue";
+import { useI18n } from "vue-i18n";
+
+import {
+  AlertDialog,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogMedia,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Label } from "@/components/ui/label";
+import { useSessionBlocklist } from "@/composables/useSessionBlocks";
+import { useTimeFormat } from "@/composables/useTimeFormat";
+import { sessionMinutes } from "@/lib/presets";
+import type { BlocklistSummary, PomodoroPreset } from "@/services/types";
+
+const props = defineProps<{
+  /** The blocklist the session would use. */
+  blocklist: BlocklistSummary;
+  /** The preset the session would run. */
+  preset: PomodoroPreset;
+  /** When the session would end if it started now (display only). */
+  endsAt: Date;
+  /** Whether a start request is on its way. */
+  pending: boolean;
+  /** Why the last start from this dialog failed, already translated. */
+  error: string | null;
+}>();
+
+const emit = defineEmits<{
+  /** The user acknowledged and asked to start the strict session. */
+  confirm: [];
+}>();
+
+/** Whether the dialog is open. */
+const open = defineModel<boolean>("open", { required: true });
+
+const { t } = useI18n();
+const { formatDuration, formatTimeOfDay, shownHour } = useTimeFormat();
+
+const ids = { acknowledge: useId() };
+const acknowledged = ref(false);
+
+// Every opening asks for the acknowledgment again.
+watch(open, (isOpen) => {
+  if (isOpen) acknowledged.value = false;
+});
+
+// Read only while the dialog is open.
+const details = useSessionBlocklist(
+  computed(() => (open.value ? props.blocklist.id : null)),
+);
+
+/** "7 sites · 3 apps", or `null` while the targets are unknown. */
+const blocks = computed<string | null>(() => {
+  const targets = details.data.value?.targets;
+  if (targets === undefined) return null;
+  const sites = targets.filter((target) => target.kind === "site").length;
+  const apps = targets.filter((target) => target.kind === "app").length;
+  return t("timer.strictConfirm.blocks", {
+    sites: t("timer.strictConfirm.sites", sites),
+    apps: t("timer.strictConfirm.apps", apps),
+  });
+});
+
+const lockedText = computed(() =>
+  t(
+    "timer.strictConfirm.locked",
+    { n: props.preset.cycles, blocklist: props.blocklist.name },
+    props.preset.cycles,
+  ),
+);
+
+const endText = computed(() =>
+  t(
+    "timer.strictConfirm.endsAt",
+    { time: formatTimeOfDay(props.endsAt) },
+    shownHour(props.endsAt),
+  ),
+);
+
+const lengthText = computed(() => formatDuration(sessionMinutes(props.preset)));
+
+const canConfirm = computed(() => acknowledged.value && !props.pending);
+
+function onConfirm(): void {
+  if (canConfirm.value) emit("confirm");
+}
+</script>
+
+<template>
+  <AlertDialog v-model:open="open">
+    <AlertDialogContent class="sm:max-w-lg">
+      <AlertDialogHeader>
+        <AlertDialogMedia class="bg-strict/15 ring-strict/40 ring-1">
+          <LockIcon class="text-strict" aria-hidden="true" />
+        </AlertDialogMedia>
+        <AlertDialogTitle class="text-lg font-semibold">
+          {{ t("timer.strictConfirm.title") }}
+        </AlertDialogTitle>
+        <AlertDialogDescription class="text-pretty">
+          {{ lockedText }}
+          {{ t("timer.strictConfirm.persists") }}
+        </AlertDialogDescription>
+      </AlertDialogHeader>
+
+      <div class="flex flex-col gap-2">
+        <dl class="grid grid-cols-2 gap-4 rounded-lg border p-4">
+          <div class="flex flex-col gap-0.5">
+            <dt class="text-muted-foreground text-sm">
+              {{ t("timer.strictConfirm.endsLabel") }}
+            </dt>
+            <dd class="font-semibold">{{ endText }}</dd>
+          </div>
+          <div class="flex flex-col gap-0.5">
+            <dt class="text-muted-foreground text-sm">
+              {{ t("timer.strictConfirm.lengthLabel") }}
+            </dt>
+            <dd class="font-semibold">{{ lengthText }}</dd>
+          </div>
+          <div v-if="blocks !== null" class="flex flex-col gap-0.5">
+            <dt class="text-muted-foreground text-sm">
+              {{ t("timer.strictConfirm.blocksLabel") }}
+            </dt>
+            <dd class="font-semibold">{{ blocks }}</dd>
+          </div>
+        </dl>
+        <p class="text-muted-foreground text-xs">
+          {{ t("timer.strictConfirm.sleepNote") }}
+        </p>
+      </div>
+
+      <div class="flex items-center gap-3">
+        <Checkbox
+          :id="ids.acknowledge"
+          v-model="acknowledged"
+          class="data-checked:bg-strict data-checked:border-strict data-checked:text-strict-foreground dark:data-checked:bg-strict"
+        />
+        <Label :for="ids.acknowledge" class="font-normal">
+          {{ t("timer.strictConfirm.acknowledge") }}
+        </Label>
+      </div>
+
+      <p v-if="error !== null" role="alert" class="text-destructive text-sm">
+        {{ error }}
+      </p>
+
+      <AlertDialogFooter>
+        <AlertDialogCancel>
+          {{ t("timer.strictConfirm.cancel") }}
+        </AlertDialogCancel>
+        <Button
+          class="bg-strict text-strict-foreground hover:bg-strict/90 aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+          :aria-disabled="canConfirm ? undefined : 'true'"
+          @click="onConfirm"
+        >
+          <LockIcon aria-hidden="true" />
+          {{ t("timer.strictConfirm.confirm") }}
+        </Button>
+      </AlertDialogFooter>
+    </AlertDialogContent>
+  </AlertDialog>
+</template>

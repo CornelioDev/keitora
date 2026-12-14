@@ -45,8 +45,9 @@ function newestFirst(events: BlockEvent[]): BlockEvent[] {
 }
 
 /**
- * The blocklist a session uses, with its targets. Read again when the
- * service says it changed.
+ * The blocklist a session uses, or would use, with its targets: the running
+ * session's, or the one the strict confirmation sums up. Nothing is read
+ * while `id` is `null`. Read again when the service says it changed.
  */
 export function useSessionBlocklist(id: Ref<string | null>) {
   const queryClient = useQueryClient();

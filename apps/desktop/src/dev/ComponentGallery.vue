@@ -86,6 +86,7 @@ import {
   FormLabel,
   FormMessage,
 } from "@/components/ui/form";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
@@ -138,6 +139,8 @@ function toggleTheme(): void {
 // --- Sample data -------------------------------------------------------------
 
 const strict = ref(true);
+
+const acknowledged = ref(false);
 
 const blocklists = ["Social media", "News", "Games"];
 
@@ -308,6 +311,17 @@ const onSubmit = handleSubmit((values) => {
           <div class="flex items-center gap-2">
             <Switch id="gallery-switch" v-model="strict" />
             <Label for="gallery-switch">Strict mode</Label>
+          </div>
+        </section>
+
+        <section
+          data-gallery-component="checkbox"
+          class="space-y-3 rounded-xl border p-4"
+        >
+          <h2 class="font-medium">Checkbox</h2>
+          <div class="flex items-center gap-2">
+            <Checkbox id="gallery-checkbox" v-model="acknowledged" />
+            <Label for="gallery-checkbox">I understand</Label>
           </div>
         </section>
 

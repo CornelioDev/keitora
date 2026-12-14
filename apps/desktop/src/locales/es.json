@@ -55,12 +55,27 @@
     "preset": "Preset",
     "strictTitle": "Modo estricto",
     "strictDescription": "No podrás detener ni pausar hasta que termine.",
-    "strictNotYet": "Iniciar en modo estricto requiere una confirmación que aún no está disponible. Desactiva el modo estricto para iniciar.",
     "start": "Iniciar enfoque",
-    "estimatedEnd": "Terminaría a las {time} · {duration}",
+    "estimatedEnd": "Terminaría a la {time} · {duration} | Terminaría a las {time} · {duration}",
     "startErrors": {
       "serviceUnavailable": "El servicio de Keitora no está en ejecución, así que la sesión no se inició.",
       "other": "No se pudo iniciar la sesión. Inténtalo de nuevo."
+    },
+    "strictConfirm": {
+      "title": "¿Iniciar sesión estricta?",
+      "locked": "Durante este ciclo no podrás detener, pausar ni editar la lista «{blocklist}». | Durante los {n} ciclos no podrás detener, pausar ni editar la lista «{blocklist}».",
+      "persists": "Ni cerrar la app ni reiniciar el equipo terminan la sesión.",
+      "endsLabel": "Termina",
+      "endsAt": "hacia la {time} | hacia las {time}",
+      "sleepNote": "Es una estimación: el tiempo con el equipo en suspensión no cuenta, así que la sesión puede terminar más tarde.",
+      "lengthLabel": "Duración total",
+      "blocksLabel": "Se bloquean",
+      "blocks": "{sites} · {apps}",
+      "sites": "{n} sitio | {n} sitios",
+      "apps": "{n} app | {n} apps",
+      "acknowledge": "Entiendo que no podré detenerla antes de tiempo.",
+      "cancel": "Cancelar",
+      "confirm": "Iniciar sesión estricta"
     }
   },
   "session": {
