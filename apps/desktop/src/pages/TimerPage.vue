@@ -18,6 +18,13 @@
 
   An unavailable Start keeps its place in the tab order and says why
   (`aria-disabled` and `aria-describedby`) instead of being `disabled`.
+
+  Select triggers: what a trigger shows goes inside `SelectValue`, even
+  when it is our own markup. The list opens over its trigger with the
+  chosen option in line with it (`position: "item-aligned"`, the default of
+  `SelectContent`), and reka-ui places it from the `SelectValue` element:
+  without one, the open list stays outside the window while the rest of
+  the window ignores the mouse until Escape closes it.
 -->
 <script setup lang="ts">
 import { LockIcon, PlayIcon } from "@lucide/vue";
@@ -36,6 +43,7 @@ import {
   SelectContent,
   SelectItem,
   SelectTrigger,
+  SelectValue,
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { useBlocklistChoice } from "@/composables/useBlocklistChoice";
@@ -271,20 +279,23 @@ function onStart(): void {
                 :aria-labelledby="ids.blocklistLabel"
                 class="w-full data-[size=default]:h-10"
               >
-                <span
-                  v-if="selectedBlocklist"
-                  class="flex min-w-0 items-center gap-2"
-                >
+                <!-- SelectValue is required: see "Select triggers" above. -->
+                <SelectValue>
                   <span
-                    class="bg-muted size-3 shrink-0 rounded-sm"
-                    :style="swatchStyle(selectedBlocklist.color)"
-                    aria-hidden="true"
-                  />
-                  <span class="truncate">{{ selectedBlocklist.name }}</span>
-                </span>
-                <span v-else class="text-muted-foreground">
-                  {{ t("timer.chooseBlocklist") }}
-                </span>
+                    v-if="selectedBlocklist"
+                    class="flex min-w-0 items-center gap-2"
+                  >
+                    <span
+                      class="bg-muted size-3 shrink-0 rounded-sm"
+                      :style="swatchStyle(selectedBlocklist.color)"
+                      aria-hidden="true"
+                    />
+                    <span class="truncate">{{ selectedBlocklist.name }}</span>
+                  </span>
+                  <span v-else class="text-muted-foreground">
+                    {{ t("timer.chooseBlocklist") }}
+                  </span>
+                </SelectValue>
               </SelectTrigger>
               <SelectContent>
                 <SelectItem
@@ -330,15 +341,18 @@ function onStart(): void {
                 :aria-labelledby="ids.presetLabel"
                 class="w-full data-[size=default]:h-10"
               >
-                <span class="truncate">
-                  <span class="font-medium">{{
-                    presetName(selectedPreset)
-                  }}</span>
-                  <span class="text-muted-foreground">
-                    · {{ presetDurations(selectedPreset.preset) }} ·
-                    {{ t("presets.cycles", selectedPreset.preset.cycles) }}
+                <!-- SelectValue is required: see "Select triggers" above. -->
+                <SelectValue>
+                  <span class="truncate">
+                    <span class="font-medium">{{
+                      presetName(selectedPreset)
+                    }}</span>
+                    <span class="text-muted-foreground">
+                      · {{ presetDurations(selectedPreset.preset) }} ·
+                      {{ t("presets.cycles", selectedPreset.preset.cycles) }}
+                    </span>
                   </span>
-                </span>
+                </SelectValue>
               </SelectTrigger>
               <SelectContent>
                 <SelectItem
