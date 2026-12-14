@@ -22,10 +22,10 @@ Subagent definitions live in [`.claude/agents/`](../.claude/agents/).
 The maintainer starts a task with: **"Run task T-x.y"** (or several, see *Running a group of tasks*). The orchestrator then:
 
 1. **Prepare.** Check that the task's dependencies are done. Create a branch `task/t<phase>-<n>-<short-slug>` (e.g. `task/t1-3-pomodoro-state-machine`) from `main`. Mark the task `[~]` in the roadmap, and move its issue to *In progress* on the [project board](#project-board).
-2. **Tests first.** Invoke `qa-engineer` in `write-tests` mode. Record the commit hash of the acceptance tests. If QA reports ambiguous criteria → stop and ask the maintainer.
+2. **Tests first.** Pick the task's [test depth](#test-depth) and invoke `qa-engineer` in `write-tests` mode. Record the commit hash of the acceptance tests. If QA reports ambiguous criteria → stop and ask the maintainer.
 3. **Implement.** Invoke `developer` with the task ID and the tests commit hash. If the developer reports a wrong test → stop and ask the maintainer.
 4. **Automated checks.** Run `just check`. If anything fails, send the failure back to `developer` (step 3).
-5. **Independent review.** Invoke `qa-engineer` in `validate` mode and `security-reviewer` in parallel. If either returns FAIL, send the findings to `developer` (step 3). Until the MVP ships, only the security findings that block under [MVP security triage](#mvp-security-triage) make security FAIL; the orchestrator opens an issue for each deferred one and lists them in the report.
+5. **Independent review.** Invoke `qa-engineer` in `validate` mode and `security-reviewer` in parallel, telling the reviewer the task's [test depth](#test-depth). If either returns FAIL, send the findings to `developer` (step 3). Until the MVP ships, only the security findings that block under [MVP security triage](#mvp-security-triage) make security FAIL; the orchestrator opens an issue for each deferred one and lists them in the report.
 6. **Retry limit.** After **3** round-trips from step 4 or 5 back to step 3, stop and escalate to the maintainer with the reports so far.
 7. **Report.** Compile the maintainer report (template below), move the task's issue to *Awaiting approval*, and **stop**. Do not merge.
 8. **On approval** ("aprobado" / "approved"): tick the task `[x]`, update **Current status**, add ADRs the developer flagged, and push the branch. `CHANGELOG.md` isn't edited by hand: `release-please` generates it from the squash commit, so the type in the pull request's title, which becomes its subject, normally decides whether the change is listed (`feat`, `fix`, `perf`, `revert`) or not ([CONTRIBUTING.md](../CONTRIBUTING.md#what-decides-the-version)). Open a pull request to `main` titled with the squash commit's subject (`feat(core): add pomodoro state machine (T-1.3)`; GitHub appends ` (#N)`), with `Closes #<the task's issue>` in its description, wait for the required checks, squash-merge it on GitHub, and delete the branch ([CONTRIBUTING.md](../CONTRIBUTING.md#pull-requests) has the command, and how the subject and the DCO sign-off carry over). `main` takes no direct push: its ruleset's `pull_request` rule requires a pull request, with an empty bypass list.
@@ -36,6 +36,22 @@ Reports to the maintainer are written in **Spanish**. Everything committed to th
 ### Tasks without testable behavior
 
 Some tasks (mostly in F0: tooling, configuration, CI) have no product behavior to test. For those, `qa-engineer` skips `write-tests` and instead lists in its validation the exact commands that prove the acceptance criteria (for example, `cargo build --workspace` succeeds), runs them, and reports their output. The rest of the loop is unchanged.
+
+### Test depth
+
+Tests and reviews are sized to what a mistake would cost. The maintainer decided this on 2026-12-14, after acceptance tests for small changes grew to thousands of lines and took most of a task's time. The orchestrator picks the depth at step 2, gives it in every brief, and states it in the report.
+
+| Depth | When | Acceptance tests | Security review |
+|---|---|---|---|
+| **Critical** | Any change to `keitora-core`, `keitora-ipc`, `keitora-sys`, `keitora-service`, `keitora-nmh` or the installer; anything that touches strict mode, the pipe, persistence or blocking; Tauri capabilities, CSP or commands; extension permissions or native messaging | Every criterion, with the edge cases and failure paths it implies | Full review |
+| **Standard** | Everything else, mostly screens of the desktop app and the extension | One or two tests per criterion: the main path, and the failure that matters to the user. No matrices of combinations, and existing harnesses and fixtures are reused. As a rule of thumb, a few hundred lines in total; past that, cut combinations before adding files | Focused review (see `.claude/agents/security-reviewer.md`) |
+
+A task with both kinds of change is critical for its critical part and standard for the rest. When in doubt, choose critical. The phase gate's security review still covers everything built in the phase at full depth.
+
+Two rules apply at both depths:
+
+- **Short briefs.** The orchestrator's brief to QA gives the task, its depth, its criteria and the specific risks already known (carry-overs from earlier reviews, open issues). It doesn't ask for open-ended lists of edge cases.
+- **No prototypes.** QA confirms that its tests fail for the right reason from the test output alone: a compile error naming the missing item, or an assertion on the missing behavior. It doesn't build a stub, prototype or throwaway implementation, in a worktree, a scratch copy or the tests folder, to check them. If a test turns out to be wrong, the developer reports it at step 3.
 
 ### Running a group of tasks
 

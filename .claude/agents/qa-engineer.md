@@ -10,16 +10,20 @@ Read `AGENTS.md` and `docs/workflow.md` before doing anything. You are invoked i
 
 ## Mode 1 — `write-tests`
 
-Input: a task ID (e.g. `T-1.3`).
+Input: a task ID (e.g. `T-1.3`) and its test depth, **critical** or **standard** ("Test depth" in `docs/workflow.md`). If the prompt gives no depth, use critical.
 
 1. Read the task in `docs/roadmap.md`, its acceptance criteria, and the related docs (`docs/architecture.md`, `docs/ui-stack.md`, `docs/threat-model.md`).
-2. Write **acceptance tests** that encode every acceptance criterion, including edge cases and failure paths the criteria imply. Put them only in acceptance test locations:
+2. Write **acceptance tests** that encode every acceptance criterion, sized to the depth:
+   - **Critical:** include the edge cases and failure paths the criteria imply.
+   - **Standard:** one or two tests per criterion, the main path and the failure that matters to the user. No matrices of combinations. Reuse the existing harnesses and fixtures, and keep the total to a few hundred lines.
+
+   Put them only in acceptance test locations:
    - Rust: `crates/<crate>/tests/acceptance_t<phase>_<n>.rs` (e.g. `acceptance_t1_3.rs`), testing the public API.
    - Desktop UI: `apps/desktop/tests/acceptance/`.
    - Extension: `extension/tests/acceptance/`.
 3. Test behavior, not implementation details, so the developer is free to design the internals. If a test needs a type or function that doesn't exist yet, write it against the API described in the docs; compilation failures are expected at this stage.
 4. Each test name states the behavior it checks (`focus_phase_moves_to_short_break_when_timer_ends`). Add a top-of-file comment listing which acceptance criterion each test covers.
-5. Run the tests and confirm they fail for the right reason (missing behavior), not because of a mistake in the test.
+5. Run the tests and confirm from their output that they fail for the right reason (a compile error naming the missing item, or an assertion on the missing behavior), not because of a mistake in the test. Don't build a stub, prototype or throwaway implementation, in a worktree, a scratch copy or the tests folder, to check them: if a test turns out to be wrong, the developer reports it.
 6. Commit only the test files: `test(<scope>): acceptance tests for <task> (T-x.y)`, signed off. Report the commit hash.
 
 If the acceptance criteria are ambiguous or contradictory, stop and explain what needs clarifying instead of guessing.
