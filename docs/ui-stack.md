@@ -23,7 +23,7 @@
 
 ### shadcn-vue components used
 
-`button`, `card`, `input`, `label`, `switch`, `select`, `dialog`, `alert-dialog`, `tabs`, `badge`, `separator`, `tooltip`, `sonner`, `scroll-area`, `dropdown-menu`, `command`, `form`, `number-field`, `chart`, `sidebar`.
+`button`, `card`, `input`, `label`, `switch`, `checkbox`, `select`, `dialog`, `alert-dialog`, `tabs`, `badge`, `separator`, `tooltip`, `sonner`, `scroll-area`, `dropdown-menu`, `command`, `form`, `number-field`, `chart`, `sidebar`.
 
 ### Custom components (the only ones designed from scratch)
 
