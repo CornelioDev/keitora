@@ -20,8 +20,9 @@
 //    time), then the page shows the new state; a second press while the
 //    first is pending sends nothing; a failure shows a translated message
 //    that tells `service_unavailable` from other errors, and the page stays
-//    usable. With strict on, T-3.4 sends no start_session at all: a strict
-//    start needs the confirmation of T-3.6, which doesn't exist yet
+//    usable. (T-3.4 also sent nothing with strict on, until the
+//    confirmation of T-3.6, whose tests now cover a strict start:
+//    t3-6-strict-confirmation.spec.ts.)
 //      start_sends_one_start_session_with_the_blocklist_preset_and_no_lock
 //      start_sends_the_default_preset_unchanged
 //      start_sends_the_preset_and_blocklist_chosen_in_the_selects
@@ -30,7 +31,6 @@
 //      a_failed_start_because_the_service_is_unavailable_says_so
 //      other_start_failures_show_a_different_message
 //      the_page_stays_usable_after_a_failed_start
-//      with_strict_on_start_sends_no_start_session
 //
 // "Start is offered" means a Start button a person can press: present and
 // neither `disabled` nor `aria-disabled="true"`. A failure message may be a
@@ -372,36 +372,6 @@ describe("what Start sends (T-3.4)", () => {
       blocklistId: "work",
       preset: CLASSIC,
       lock: { kind: "none" },
-    });
-  });
-
-  it("with_strict_on_start_sends_no_start_session", async () => {
-    serveService();
-    const shell = await readyToStart();
-
-    strictSwitch(shell).click();
-    await settle();
-    await pressEveryStart(shell);
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    await settle();
-
-    expect(
-      tauri.count("startsession"),
-      "a strict session can't be undone, so it waits for the confirmation of T-3.6",
-    ).toBe(0);
-
-    strictSwitch(shell).click();
-    await settle();
-    await eventually(() => {
-      expect(enabledStartButtons(shell)).toHaveLength(1);
-    });
-    startButton(shell).click();
-    await settle();
-
-    await eventually(() => {
-      expect(tauri.argsOf("startsession")).toEqual([
-        { blocklistId: "work", preset: CLASSIC, lock: { kind: "none" } },
-      ]);
     });
   });
 });
