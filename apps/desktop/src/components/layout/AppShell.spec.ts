@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+import { QueryClient, VueQueryPlugin } from "@tanstack/vue-query";
 import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
 import { createPinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -18,6 +19,16 @@ const appWindow = vi.hoisted(() => ({
 
 vi.mock("@tauri-apps/api/window", () => ({
   getCurrentWindow: () => appWindow,
+}));
+
+// The Timer page asks the service for its state; here it never answers, so
+// the page stays on "checking" and these tests are about the shell.
+vi.mock("@/services/ipc", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/services/ipc")>()),
+  getState: () => new Promise(() => {}),
+  getSettings: () => new Promise(() => {}),
+  listBlocklists: () => new Promise(() => {}),
+  onServiceEvent: () => Promise.resolve(() => {}),
 }));
 
 /** The screens of the shell: route name, path and label in both languages. */
@@ -61,7 +72,14 @@ async function mountShell(locale: Locale = "en"): Promise<{
   // installed, so it is only ready after mounting.
   wrapper = mount(AppShell, {
     attachTo: host,
-    global: { plugins: [createAppI18n(locale), createPinia(), router] },
+    global: {
+      plugins: [
+        createAppI18n(locale),
+        createPinia(),
+        [VueQueryPlugin, { queryClient: new QueryClient() }],
+        router,
+      ],
+    },
   });
   await router.isReady();
   await flushPromises();

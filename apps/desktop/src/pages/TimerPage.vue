@@ -1,15 +1,435 @@
 <!-- SPDX-License-Identifier: MIT OR Apache-2.0 -->
 
 <!--
-  The Timer screen. The app shell (T-3.3) only gives it its name; the ring,
-  the presets and the Start button are T-3.4.
+  The Timer screen at rest (docs/ui-stack.md, "MVP screens", 1; mockup
+  docs/assets/mockups/01-timer-idle.png): the ring with the coming focus,
+  a summary of the preset's phases, and the choices for the next session
+  (blocklist, preset, strict mode) above Start.
+
+  The choices only show once the service has said that no session runs
+  (`phase: "idle"`); while a session runs, or while its state is unknown,
+  nothing here can start one. The screen of a running session is T-3.5.
+
+  Start sends `start_session` with the chosen blocklist and preset and no
+  lock. A strict session can't be undone, so it needs the confirmation of
+  T-3.6: until then, Start is unavailable while strict mode is on. Nothing
+  sent carries a time; the wall clock is read only to show when the session
+  would end.
+
+  An unavailable Start keeps its place in the tab order and says why
+  (`aria-disabled` and `aria-describedby`) instead of being `disabled`.
+
+  Select triggers: what a trigger shows goes inside `SelectValue`, even
+  when it is our own markup. The list opens over its trigger with the
+  chosen option in line with it (`position: "item-aligned"`, the default of
+  `SelectContent`), and reka-ui places it from the `SelectValue` element:
+  without one, the open list stays outside the window while the rest of
+  the window ignores the mouse until Escape closes it.
 -->
 <script setup lang="ts">
+import { LockIcon, PlayIcon } from "@lucide/vue";
+import { useIntervalFn, useNow } from "@vueuse/core";
+import { computed, useId } from "vue";
 import { useI18n } from "vue-i18n";
+import { useRouter } from "vue-router";
+
+import TimerRing from "@/components/TimerRing.vue";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent } from "@/components/ui/card";
+import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { Switch } from "@/components/ui/switch";
+import { useBlocklistChoice } from "@/composables/useBlocklistChoice";
+import { useEngineState } from "@/composables/useEngineState";
+import {
+  usePresetChoice,
+  type PresetOption,
+} from "@/composables/usePresetChoice";
+import { useStartSession } from "@/composables/useStartSession";
+import { useTimeFormat } from "@/composables/useTimeFormat";
+import { estimatedEnd, sessionMinutes } from "@/lib/presets";
+import type { PomodoroPreset } from "@/services/types";
+import { useUiStore } from "@/stores/ui";
 
 const { t } = useI18n();
+const router = useRouter();
+const ui = useUiStore();
+const { data: engineState, status: engineStatus } = useEngineState();
+const {
+  options: presetOptions,
+  selected: selectedPreset,
+  ready: presetsReady,
+  select: selectPreset,
+} = usePresetChoice();
+const {
+  lists: blocklists,
+  selected: selectedBlocklist,
+  status: blocklistStatus,
+  select: selectBlocklist,
+} = useBlocklistChoice();
+const { start, pending: starting, error: startErrorCode } = useStartSession();
+const { formatDuration, formatTimeOfDay } = useTimeFormat();
+
+/** Ids that tie the labels and explanations to their controls. */
+const ids = {
+  blocklistLabel: useId(),
+  blocklistHint: useId(),
+  presetLabel: useId(),
+  strictTitle: useId(),
+  strictDescription: useId(),
+  strictHint: useId(),
+};
+
+/**
+ * What the screen shows: the idle controls only once the service has said
+ * no session runs. A state that couldn't be read (or read again) is
+ * unknown, and offers no Start either.
+ */
+const view = computed<"checking" | "unavailable" | "running" | "idle">(() => {
+  if (engineStatus.value === "pending") return "checking";
+  if (engineStatus.value === "error" || engineState.value === undefined) {
+    return "unavailable";
+  }
+  return engineState.value.phase === "idle" ? "idle" : "running";
+});
+
+const preset = computed<PomodoroPreset>(() => selectedPreset.value.preset);
+const focusMs = computed(() => preset.value.focus_min * 60_000);
+
+// The wall clock, for the estimated end only, read once a second (rather
+// than on every animation frame, useNow's default): fine enough for a time
+// shown to the minute.
+const now = useNow({ scheduler: (tick) => useIntervalFn(tick, 1000) });
+const endTime = computed(() =>
+  formatTimeOfDay(estimatedEnd(now.value, preset.value)),
+);
+const totalLength = computed(() =>
+  formatDuration(sessionMinutes(preset.value)),
+);
+
+/** A preset's name: a built-in one's, or "Your default". */
+function presetName(option: PresetOption): string {
+  if (option.builtIn === undefined) return t("presets.userDefault");
+  const name = t(`presets.${option.builtIn}`);
+  return option.isDefault ? t("presets.markedDefault", { name }) : name;
+}
+
+/** A preset's lengths, `25 / 5 / 15`. */
+function presetDurations(value: PomodoroPreset): string {
+  return t("presets.durations", {
+    focus: value.focus_min,
+    short: value.short_break_min,
+    long: value.long_break_min,
+  });
+}
+
+/** The color of a blocklist's swatch, if it is a `#rrggbb` color. */
+function swatchStyle(color: string): Record<string, string> {
+  return /^#[0-9a-f]{6}$/i.test(color) ? { backgroundColor: color } : {};
+}
+
+function onPresetChosen(value: unknown): void {
+  if (typeof value === "string") selectPreset(value);
+}
+
+function onBlocklistChosen(value: unknown): void {
+  if (typeof value === "string") selectBlocklist(value);
+}
+
+function openBlocklists(): void {
+  void router.push({ name: "blocklists" });
+}
+
+/** Why the blocklist can't be used yet, if it can't. */
+const blocklistHint = computed<string | null>(() => {
+  switch (blocklistStatus.value) {
+    case "loading":
+      return t("timer.loadingBlocklists");
+    case "error":
+      return t("timer.blocklistsUnavailable");
+    case "empty":
+      return t("timer.noBlocklists");
+    case "missing":
+      return t("timer.chooseBlocklistToStart");
+    default:
+      return null;
+  }
+});
+
+const canStart = computed(
+  () =>
+    view.value === "idle" &&
+    presetsReady.value &&
+    blocklistStatus.value === "ready" &&
+    !ui.strictRequested &&
+    !starting.value,
+);
+
+/** The explanations Start points at, when they are shown. */
+const startDescribedBy = computed(() => {
+  const described = [
+    blocklistHint.value !== null ? ids.blocklistHint : null,
+    ui.strictRequested ? ids.strictHint : null,
+  ].filter((id) => id !== null);
+  return described.length > 0 ? described.join(" ") : undefined;
+});
+
+const startError = computed<string | null>(() => {
+  if (startErrorCode.value === null) return null;
+  return startErrorCode.value === "service_unavailable"
+    ? t("timer.startErrors.serviceUnavailable")
+    : t("timer.startErrors.other");
+});
+
+function onStart(): void {
+  const blocklist = selectedBlocklist.value;
+  if (!canStart.value || blocklist === undefined) return;
+  const chosen = preset.value;
+  void start({
+    blocklist_id: blocklist.id,
+    // Exactly the four fields of a preset, and no lock: a strict start
+    // waits for the confirmation of T-3.6.
+    preset: {
+      focus_min: chosen.focus_min,
+      short_break_min: chosen.short_break_min,
+      long_break_min: chosen.long_break_min,
+      cycles: chosen.cycles,
+    },
+    lock: { kind: "none" },
+  });
+}
 </script>
 
 <template>
-  <h1 class="font-heading text-2xl font-semibold">{{ t("screens.timer") }}</h1>
+  <div class="flex flex-col gap-8 @container">
+    <header class="flex items-start justify-between gap-4">
+      <div class="flex flex-col gap-1">
+        <h1 class="font-heading text-2xl font-semibold">
+          {{ t("screens.timer") }}
+        </h1>
+        <p v-if="view === 'idle'" class="text-muted-foreground">
+          {{ t("timer.ready") }}
+        </p>
+      </div>
+      <Badge v-if="view === 'idle'" variant="outline" class="h-7 px-3 text-sm">
+        {{ t("timer.cycle", { current: 1, total: preset.cycles }) }}
+      </Badge>
+    </header>
+
+    <p v-if="view === 'checking'" class="text-muted-foreground">
+      {{ t("timer.checkingState") }}
+    </p>
+    <p v-else-if="view === 'unavailable'" class="text-muted-foreground">
+      {{ t("timer.stateUnavailable") }}
+    </p>
+    <!-- The screen of a running session is T-3.5. -->
+    <p v-else-if="view === 'running'" class="text-muted-foreground">
+      {{ t("timer.sessionRunning") }}
+    </p>
+
+    <div
+      v-else
+      class="grid items-center gap-8 @2xl:grid-cols-[1fr_minmax(0,20rem)]"
+    >
+      <div class="flex flex-col items-center gap-6">
+        <TimerRing
+          :remaining-ms="focusMs"
+          :total-ms="focusMs"
+          :phase-label="t('phases.focus')"
+          idle
+        />
+        <ul class="bg-card flex gap-1 rounded-xl border p-1 text-sm">
+          <li class="bg-primary/15 rounded-lg px-3 py-1.5 font-medium">
+            {{ t("timer.summary.focus", { minutes: preset.focus_min }) }}
+          </li>
+          <li class="text-muted-foreground px-3 py-1.5">
+            {{
+              t("timer.summary.shortBreak", { minutes: preset.short_break_min })
+            }}
+          </li>
+          <li class="text-muted-foreground px-3 py-1.5">
+            {{
+              t("timer.summary.longBreak", { minutes: preset.long_break_min })
+            }}
+          </li>
+        </ul>
+      </div>
+
+      <Card>
+        <CardContent class="flex flex-col gap-5">
+          <div class="flex flex-col gap-2">
+            <Label :id="ids.blocklistLabel" as="span">
+              {{ t("timer.blocklist") }}
+            </Label>
+            <Select
+              v-if="
+                blocklistStatus === 'ready' || blocklistStatus === 'missing'
+              "
+              :model-value="ui.selectedBlocklistId ?? undefined"
+              @update:model-value="onBlocklistChosen"
+            >
+              <SelectTrigger
+                :aria-labelledby="ids.blocklistLabel"
+                class="w-full data-[size=default]:h-10"
+              >
+                <!-- SelectValue is required: see "Select triggers" above. -->
+                <SelectValue>
+                  <span
+                    v-if="selectedBlocklist"
+                    class="flex min-w-0 items-center gap-2"
+                  >
+                    <span
+                      class="bg-muted size-3 shrink-0 rounded-sm"
+                      :style="swatchStyle(selectedBlocklist.color)"
+                      aria-hidden="true"
+                    />
+                    <span class="truncate">{{ selectedBlocklist.name }}</span>
+                  </span>
+                  <span v-else class="text-muted-foreground">
+                    {{ t("timer.chooseBlocklist") }}
+                  </span>
+                </SelectValue>
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem
+                  v-for="list in blocklists"
+                  :key="list.id"
+                  :value="list.id"
+                >
+                  <span
+                    class="bg-muted size-3 shrink-0 rounded-sm"
+                    :style="swatchStyle(list.color)"
+                    aria-hidden="true"
+                  />
+                  {{ list.name }}
+                </SelectItem>
+              </SelectContent>
+            </Select>
+            <p
+              v-if="blocklistHint !== null"
+              :id="ids.blocklistHint"
+              class="text-muted-foreground text-sm"
+            >
+              {{ blocklistHint }}
+            </p>
+            <Button
+              v-if="blocklistStatus === 'empty'"
+              variant="outline"
+              class="self-start"
+              @click="openBlocklists"
+            >
+              {{ t("timer.openBlocklists") }}
+            </Button>
+          </div>
+
+          <div class="flex flex-col gap-2">
+            <Label :id="ids.presetLabel" as="span">
+              {{ t("timer.preset") }}
+            </Label>
+            <Select
+              :model-value="selectedPreset.key"
+              @update:model-value="onPresetChosen"
+            >
+              <SelectTrigger
+                :aria-labelledby="ids.presetLabel"
+                class="w-full data-[size=default]:h-10"
+              >
+                <!-- SelectValue is required: see "Select triggers" above. -->
+                <SelectValue>
+                  <span class="truncate">
+                    <span class="font-medium">{{
+                      presetName(selectedPreset)
+                    }}</span>
+                    <span class="text-muted-foreground">
+                      · {{ presetDurations(selectedPreset.preset) }} ·
+                      {{ t("presets.cycles", selectedPreset.preset.cycles) }}
+                    </span>
+                  </span>
+                </SelectValue>
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem
+                  v-for="option in presetOptions"
+                  :key="option.key"
+                  :value="option.key"
+                >
+                  <span class="font-medium">{{ presetName(option) }}</span>
+                  <span class="text-muted-foreground">
+                    · {{ presetDurations(option.preset) }} ·
+                    {{ t("presets.cycles", option.preset.cycles) }}
+                  </span>
+                </SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+
+          <div
+            class="border-strict/40 bg-strict/10 flex items-start gap-3 rounded-lg border p-3"
+          >
+            <LockIcon
+              class="text-strict mt-0.5 size-5 shrink-0"
+              aria-hidden="true"
+            />
+            <div class="flex min-w-0 flex-1 flex-col gap-0.5">
+              <p :id="ids.strictTitle" class="font-medium">
+                {{ t("timer.strictTitle") }}
+              </p>
+              <p :id="ids.strictDescription" class="text-muted-foreground">
+                {{ t("timer.strictDescription") }}
+              </p>
+            </div>
+            <Switch
+              :model-value="ui.strictRequested"
+              :aria-labelledby="ids.strictTitle"
+              :aria-describedby="ids.strictDescription"
+              class="data-checked:bg-strict mt-0.5"
+              @update:model-value="ui.setStrictRequested"
+            />
+          </div>
+
+          <div class="flex flex-col gap-3">
+            <Button
+              size="lg"
+              class="h-11 w-full text-base aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+              :aria-disabled="canStart ? undefined : 'true'"
+              :aria-describedby="startDescribedBy"
+              @click="onStart"
+            >
+              <PlayIcon class="fill-current" aria-hidden="true" />
+              {{ t("timer.start") }}
+            </Button>
+            <p
+              v-if="ui.strictRequested"
+              :id="ids.strictHint"
+              class="text-muted-foreground text-sm"
+            >
+              {{ t("timer.strictNotYet") }}
+            </p>
+            <p
+              v-if="startError !== null"
+              role="alert"
+              class="text-destructive text-sm"
+            >
+              {{ startError }}
+            </p>
+            <p class="text-muted-foreground text-center text-sm">
+              {{
+                t("timer.estimatedEnd", {
+                  time: endTime,
+                  duration: totalLength,
+                })
+              }}
+            </p>
+          </div>
+        </CardContent>
+      </Card>
+    </div>
+  </div>
 </template>
