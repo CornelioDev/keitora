@@ -132,7 +132,7 @@ MVP phases: **F0 → F6**. Later: **F7 → F9**.
   - Depends on: T-2.4
 - [x] **T-3.5** **Active session** page: remaining time, phase, cycle, `StrictLockBanner`, disabled Stop with explanation, blocks this session.
   - Depends on: T-3.4a
-- [ ] **T-3.6** Strict-session confirmation (`AlertDialog`) with summary and end time.
+- [~] **T-3.6** Strict-session confirmation (`AlertDialog`) with summary and end time.
 - [ ] **T-3.7** **Blocklists** page: list of lists; detail with Sites / Apps / Exceptions tabs; add-site form (VeeValidate + Zod, same rules as T-1.4); editing locked while in use by a strict session.
 - [ ] **T-3.8** **Add application** dialog: `Command` search over T-2.8 results, plus "Browse for .exe".
 - [ ] **T-3.9** **Settings** page: durations, cycles, launch at login, sounds, strict by default, browser/extension status, language, theme.
