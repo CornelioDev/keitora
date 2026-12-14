@@ -146,7 +146,10 @@ function swatchStyle(color: string): Record<string, string> {
         :aria-labelledby="ids.attempts"
         class="flex flex-col gap-3"
       >
-        <div class="flex items-center justify-between gap-3">
+        <!-- The count moves under the heading when both don't fit. -->
+        <div
+          class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1"
+        >
           <h2 :id="ids.attempts" class="font-heading text-base font-semibold">
             {{ t("session.thisSession") }}
           </h2>

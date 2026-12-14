@@ -109,6 +109,8 @@ function phaseName(value: RunningPhase): string {
 // `?? null` here and below: an older service may leave these fields out.
 const preset = computed(() => props.state.preset ?? null);
 
+// `session.phaseAndCycle` has a no-break space before its "·", so a label
+// too long for the ring wraps after the dot, not before it.
 const ringLabel = computed(() => {
   const total = preset.value?.cycles;
   const cycle =
@@ -222,7 +224,10 @@ function onSkip(): void {
       :summary="bannerSummary"
     />
 
-    <div class="grid items-start gap-8 @2xl:grid-cols-[1fr_minmax(0,22rem)]">
+    <!-- Two columns from 36rem of page width: the default window (960 px)
+         keeps them even when the strict banner adds a scrollbar, and the
+         narrowest one (780 px) stacks them. -->
+    <div class="grid items-start gap-6 @xl:grid-cols-[1fr_minmax(0,20rem)]">
       <section class="flex flex-col items-center gap-5">
         <TimerRing
           :remaining-ms="remainingMs"
