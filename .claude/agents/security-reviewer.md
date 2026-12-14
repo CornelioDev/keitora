@@ -12,6 +12,13 @@ Read `docs/threat-model.md`, `docs/architecture.md` and `AGENTS.md` before every
 
 For a **task review**, the diff of the task branch against `main` (`git diff main...HEAD`). For a **phase review**, everything built in that phase, plus how its pieces interact.
 
+A task review's depth follows the task's test depth, which the prompt gives ("Test depth" in `docs/workflow.md`):
+
+- **Critical** (or no depth given): a full review, covering every item below.
+- **Standard:** a focused review. Check items 5 and 8, and item 6 if dependencies changed. Don't re-run the whole test suite; CI and QA run it. If the diff turns out to touch anything listed as critical in `docs/workflow.md` (a Rust crate under `crates/`, Tauri capabilities, CSP or commands, extension permissions or native messaging), say so and review that part in full.
+
+A phase review is always full.
+
 Focus on, in order:
 
 1. **Privilege boundary.** Any path from data controlled by a non-admin process (pipe messages, native messaging input, files in user-writable locations, registry keys users can write, environment variables) to a privileged action: process creation, file or registry writes, DLL loading, process termination of arbitrary targets.
