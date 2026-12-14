@@ -40,7 +40,6 @@
     "cycle": "Cycle {current} of {total}",
     "checkingState": "Checking the session…",
     "stateUnavailable": "The session's state couldn't be read. Make sure the Keitora service is running.",
-    "sessionRunning": "A session is running.",
     "summary": {
       "focus": "Focus {minutes}",
       "shortBreak": "Break {minutes}",
@@ -63,5 +62,40 @@
       "serviceUnavailable": "The Keitora service isn't running, so the session didn't start.",
       "other": "The session couldn't be started. Try again."
     }
+  },
+  "session": {
+    "phaseAndCycle": "{phase} · {cycle}",
+    "cycleOf": "cycle {current} of {total}",
+    "cycle": "cycle {current}",
+    "paused": "Paused",
+    "next": "Next: {phase} · {duration}",
+    "lastPhase": "Last phase of the session",
+    "pause": "Pause",
+    "resume": "Resume",
+    "stop": "Stop",
+    "skipBreak": "Skip break",
+    "strictTitle": "Strict mode on.",
+    "strictUntil": "The session can't be stopped until it ends, at about {time}.",
+    "strictUntilUnknown": "The session can't be stopped until it ends.",
+    "summary": "{cycles} · {duration}",
+    "availableAt": "Available when the session ends, at about {time}.",
+    "availableAtEnd": "Available when the session ends.",
+    "stopNotYet": "Stopping a session locked with a text is not available yet.",
+    "errors": {
+      "serviceUnavailable": "The Keitora service isn't running, so nothing changed.",
+      "locked": "The session is locked, so it can't be changed now.",
+      "other": "That didn't work. The session was read again."
+    },
+    "blockingNow": "Blocking now",
+    "moreTargets": "+{n} more",
+    "noTargets": "This blocklist blocks nothing.",
+    "loadingTargets": "Loading what this session blocks…",
+    "targetsUnavailable": "The blocklist couldn't be loaded.",
+    "thisSession": "This session",
+    "attempts": "No blocked attempts | {n} blocked attempt | {n} blocked attempts",
+    "noAttempts": "Nothing has been blocked yet.",
+    "attemptsUnavailable": "The blocked attempts couldn't be loaded.",
+    "siteBlocked": "Site blocked",
+    "appClosed": "App closed"
   }
 }

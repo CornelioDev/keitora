@@ -37,4 +37,13 @@ describe("useTimeFormat", () => {
     expect(load("en").formatTimeOfDay(afternoon)).toMatch(/^2:10\sPM$/);
     expect(load("es").formatTimeOfDay(afternoon)).toBe("14:10");
   });
+
+  it("tells which hour a time of day shows", () => {
+    const afternoon = new Date(2026, 11, 11, 13, 5);
+    const night = new Date(2026, 11, 11, 1, 5);
+
+    expect(load("en").shownHour(afternoon)).toBe(1);
+    expect(load("es").shownHour(afternoon)).toBe(13);
+    expect(load("es").shownHour(night)).toBe(1);
+  });
 });
