@@ -243,6 +243,12 @@ fn focus_state() -> SessionState {
         paused: false,
         lock: Some(LockKind::UntilTimerEnds),
         blocklist_id: Some("work".to_owned()),
+        // Added by T-3.4a (acceptance_t3_4a.rs): the session's preset, its
+        // start time and the time left in the whole session (this focus,
+        // then three short breaks, three focuses and the long break).
+        preset: Some(classic_preset()),
+        started_at_unix_ms: Some(1_800_000_000_000),
+        session_remaining_ms: Some(7_800_000),
     }
 }
 
@@ -256,6 +262,9 @@ fn focus_state_json() -> Value {
         "paused": false,
         "lock": { "kind": "until_timer_ends" },
         "blocklist_id": "work",
+        "preset": classic_preset_json(),
+        "started_at_unix_ms": 1_800_000_000_000_u64,
+        "session_remaining_ms": 7_800_000,
     })
 }
 

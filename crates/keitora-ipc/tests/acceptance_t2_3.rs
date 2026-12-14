@@ -294,6 +294,13 @@ fn state() -> SessionState {
         paused: false,
         lock: Some(LockKind::UntilTimerEnds),
         blocklist_id: Some("work".to_owned()),
+        // Added by T-3.4a (acceptance_t3_4a.rs): the session's preset, its
+        // wall start time and the active time left in the whole session:
+        // this focus, then a short break, a focus, a short break, a focus
+        // and the long break, 75 minutes.
+        preset: Some(preset()),
+        started_at_unix_ms: Some(1_800_000_000_000),
+        session_remaining_ms: Some(1_234_567 + 75 * 60_000),
     }
 }
 

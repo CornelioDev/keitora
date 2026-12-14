@@ -363,6 +363,32 @@ fn running(
         paused: false,
         lock: Some(lock),
         blocklist_id: Some(blocklist_id.to_owned()),
+        preset: None,
+        started_at_unix_ms: None,
+        session_remaining_ms: None,
+    }
+}
+
+/// `state` with the fields T-3.4a added (the session's preset, start time
+/// and remaining session time) cleared, so that this file's comparisons keep
+/// checking what T-2.5 specifies; `acceptance_t3_4a.rs` checks those fields.
+fn without_t3_4a_fields(state: SessionState) -> SessionState {
+    SessionState {
+        preset: None,
+        started_at_unix_ms: None,
+        session_remaining_ms: None,
+        ..state
+    }
+}
+
+/// `response` with the fields T-3.4a added cleared from the state it
+/// carries, if it is `State` (see [`without_t3_4a_fields`]).
+fn response_without_t3_4a_fields(response: Response) -> Response {
+    match response {
+        Response::State { state } => Response::State {
+            state: without_t3_4a_fields(state),
+        },
+        other => other,
     }
 }
 
@@ -461,10 +487,11 @@ impl Harness {
         assert_eq!(self.call(request), Response::Ok, "{what} should succeed");
     }
 
-    /// The state `GetState` reports.
+    /// The state `GetState` reports, without the fields T-3.4a added (see
+    /// [`without_t3_4a_fields`]).
     fn state(&self) -> SessionState {
         match self.call(Request::GetState) {
-            Response::State { state } => state,
+            Response::State { state } => without_t3_4a_fields(state),
             other => panic!("GetState should answer State, got {other:?}"),
         }
     }
@@ -483,9 +510,19 @@ impl Harness {
         self.clock.advance(Duration::from_secs(secs));
     }
 
-    /// The events published since the last call.
+    /// The events published since the last call, their states without the
+    /// fields T-3.4a added (see [`without_t3_4a_fields`]).
     fn take_events(&self) -> Vec<Event> {
-        self.events.take()
+        self.events
+            .take()
+            .into_iter()
+            .map(|event| match event {
+                Event::StateChanged { state } => Event::StateChanged {
+                    state: without_t3_4a_fields(state),
+                },
+                other => other,
+            })
+            .collect()
     }
 
     /// The whole history, as `GetHistory` reports it.
@@ -1900,7 +1937,7 @@ fn the_engine_answers_requests_through_the_pipe_server() {
             Response::Ok
         );
         assert_eq!(
-            client.call(Request::GetState).await,
+            response_without_t3_4a_fields(client.call(Request::GetState).await),
             Response::State {
                 state: running(Phase::Focus, 1, 25 * 60, LockKind::UntilTimerEnds, WORK),
             }

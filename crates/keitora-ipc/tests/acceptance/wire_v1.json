@@ -285,7 +285,15 @@
           "lock": {
             "kind": "until_timer_ends"
           },
-          "blocklist_id": "work"
+          "blocklist_id": "work",
+          "preset": {
+            "focus_min": 25,
+            "short_break_min": 5,
+            "long_break_min": 15,
+            "cycles": 4
+          },
+          "started_at_unix_ms": 1800000000000,
+          "session_remaining_ms": 5734567
         }
       }
     }
@@ -549,7 +557,15 @@
           "lock": {
             "kind": "until_timer_ends"
           },
-          "blocklist_id": "work"
+          "blocklist_id": "work",
+          "preset": {
+            "focus_min": 25,
+            "short_break_min": 5,
+            "long_break_min": 15,
+            "cycles": 4
+          },
+          "started_at_unix_ms": 1800000000000,
+          "session_remaining_ms": 5734567
         }
       }
     }

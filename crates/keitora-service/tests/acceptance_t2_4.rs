@@ -159,6 +159,9 @@ fn idle_state() -> SessionState {
         paused: false,
         lock: None,
         blocklist_id: None,
+        preset: None,
+        started_at_unix_ms: None,
+        session_remaining_ms: None,
     }
 }
 
@@ -170,6 +173,9 @@ fn focus_state(remaining_ms: u64) -> SessionState {
         paused: false,
         lock: Some(LockKind::UntilTimerEnds),
         blocklist_id: Some("work".to_owned()),
+        preset: None,
+        started_at_unix_ms: None,
+        session_remaining_ms: None,
     }
 }
 
