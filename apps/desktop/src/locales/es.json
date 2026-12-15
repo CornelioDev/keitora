@@ -112,5 +112,95 @@
     "attemptsUnavailable": "No se pudieron cargar los intentos bloqueados.",
     "siteBlocked": "Sitio bloqueado",
     "appClosed": "Aplicación cerrada"
+  },
+  "blocklists": {
+    "newList": "Nueva lista",
+    "listsLabel": "Tus listas de bloqueo",
+    "loading": "Cargando las listas de bloqueo…",
+    "unavailable": "No se pudieron cargar las listas de bloqueo. Comprueba que el servicio de Keitora esté en ejecución.",
+    "empty": "Todavía no tienes listas de bloqueo. Crea una para elegir qué bloquear.",
+    "counts": "{sites} · {apps}",
+    "sites": "{n} sitio | {n} sitios",
+    "apps": "{n} app | {n} apps",
+    "countsLoading": "Contando…",
+    "countsUnavailable": "No se pudo leer",
+    "loadingDetail": "Cargando la lista de bloqueo…",
+    "detailUnavailable": "No se pudo cargar esta lista de bloqueo.",
+    "actions": "Acciones de {name}",
+    "rename": "Cambiar nombre",
+    "delete": "Eliminar",
+    "tabs": {
+      "sites": "Sitios · {n}",
+      "apps": "Apps · {n}",
+      "exceptions": "Excepciones · {n}"
+    },
+    "kinds": {
+      "domain": "Dominio",
+      "subdomains": "Subdominios",
+      "path": "Ruta"
+    },
+    "remove": "Quitar {item}",
+    "addSite": {
+      "label": "Sitio que bloquear",
+      "placeholder": "youtube.com, *.reddit.com o youtube.com/shorts",
+      "add": "Agregar"
+    },
+    "addException": {
+      "label": "Sitio que permitir",
+      "placeholder": "music.youtube.com o reddit.com/r/rust",
+      "add": "Agregar"
+    },
+    "noSites": "Esta lista todavía no bloquea ningún sitio.",
+    "noApps": "Esta lista todavía no bloquea ninguna app.",
+    "noExceptions": "Esta lista no tiene excepciones.",
+    "exceptionsHelp": "Las excepciones se permiten aunque coincidan con un sitio bloqueado.",
+    "breaks": {
+      "title": "Mantener bloqueo en los descansos",
+      "description": "Si está apagado, los descansos liberan esta lista."
+    },
+    "patternErrors": {
+      "empty": "Escribe un sitio, como example.com.",
+      "tooLong": "Este sitio supera los 512 bytes que puede tener un sitio.",
+      "spaces": "Un sitio no puede tener espacios.",
+      "scheme": "Quita la parte https://: basta con example.com.",
+      "invalid": "Escribe un sitio como example.com, *.example.com o example.com/ruta.",
+      "duplicate": "Esta lista ya lo tiene."
+    },
+    "nameDialog": {
+      "newTitle": "Nueva lista de bloqueo",
+      "newDescription": "Ponle un nombre a la lista. Después podrás agregarle sitios y apps.",
+      "renameTitle": "Cambiar el nombre de «{name}»",
+      "renameDescription": "El nombre nuevo se muestra en todos los lugares donde aparece la lista.",
+      "label": "Nombre",
+      "create": "Crear lista",
+      "save": "Guardar",
+      "cancel": "Cancelar"
+    },
+    "nameErrors": {
+      "empty": "Escribe un nombre.",
+      "tooLong": "Este nombre es demasiado largo.",
+      "invalid": "Un nombre no puede tener caracteres de control."
+    },
+    "deleteDialog": {
+      "title": "¿Eliminar «{name}»?",
+      "description": "Sus sitios, apps y excepciones se eliminan con ella. No se puede deshacer.",
+      "confirm": "Eliminar lista",
+      "cancel": "Cancelar"
+    },
+    "locked": {
+      "title": "Modo estricto activado.",
+      "until": "Las listas de bloqueo no se pueden editar hasta que termine la sesión, hacia la {time}. | Las listas de bloqueo no se pueden editar hasta que termine la sesión, hacia las {time}.",
+      "untilUnknown": "Las listas de bloqueo no se pueden editar hasta que termine la sesión."
+    },
+    "errors": {
+      "locked": "Hay una sesión estricta en curso, así que ahora no se pueden editar las listas de bloqueo.",
+      "serviceUnavailable": "El servicio de Keitora no está en ejecución, así que no cambió nada.",
+      "notFound": "Esta lista de bloqueo ya no existe.",
+      "notASitePattern": "El servicio no aceptó un sitio de esta lista, así que no cambió nada. Escribe uno como example.com, *.example.com o example.com/ruta.",
+      "tooMany": "Esta lista no admite más elementos, así que no cambió nada.",
+      "tooLong": "El servicio encontró un nombre o un sitio demasiado largo, así que no cambió nada.",
+      "refused": "El servicio no aceptó este cambio, así que no cambió nada.",
+      "other": "No funcionó, así que no cambió nada."
+    }
   }
 }

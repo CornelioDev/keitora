@@ -53,7 +53,7 @@ src/
 └── styles/tokens.css       # design tokens (below)
 ```
 
-IPC types are generated with [`specta`](https://github.com/specta-rs/specta) / `tauri-specta` into `services/bindings.ts`, from Rust types that tests check against the `keitora-ipc` crate (docs/architecture.md, "IPC protocol"); `services/types.ts` re-exports them, so the frontend doesn't hand-write message shapes (`Blocklist` stays loose until the blocklist forms of T-3.7).
+IPC types are generated with [`specta`](https://github.com/specta-rs/specta) / `tauri-specta` into `services/bindings.ts`, from Rust types that tests check against the `keitora-ipc` crate (docs/architecture.md, "IPC protocol"); `services/types.ts` re-exports them, so the frontend doesn't hand-write message shapes (`Blocklist` is written there from the generated `Target`, so that both generated forms are one; `BlocklistInput`, what `upsert_blocklist` takes, stays loose for T-3.2's acceptance tests).
 
 ## Design tokens
 

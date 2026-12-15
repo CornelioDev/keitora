@@ -112,5 +112,95 @@
     "attemptsUnavailable": "The blocked attempts couldn't be loaded.",
     "siteBlocked": "Site blocked",
     "appClosed": "App closed"
+  },
+  "blocklists": {
+    "newList": "New list",
+    "listsLabel": "Your blocklists",
+    "loading": "Loading the blocklists…",
+    "unavailable": "The blocklists couldn't be loaded. Make sure the Keitora service is running.",
+    "empty": "You have no blocklists yet. Create one to choose what to block.",
+    "counts": "{sites} · {apps}",
+    "sites": "{n} site | {n} sites",
+    "apps": "{n} app | {n} apps",
+    "countsLoading": "Counting…",
+    "countsUnavailable": "Couldn't be read",
+    "loadingDetail": "Loading the blocklist…",
+    "detailUnavailable": "This blocklist couldn't be loaded.",
+    "actions": "Actions for {name}",
+    "rename": "Rename",
+    "delete": "Delete",
+    "tabs": {
+      "sites": "Sites · {n}",
+      "apps": "Apps · {n}",
+      "exceptions": "Exceptions · {n}"
+    },
+    "kinds": {
+      "domain": "Domain",
+      "subdomains": "Subdomains",
+      "path": "Path"
+    },
+    "remove": "Remove {item}",
+    "addSite": {
+      "label": "Site to block",
+      "placeholder": "youtube.com, *.reddit.com or youtube.com/shorts",
+      "add": "Add"
+    },
+    "addException": {
+      "label": "Site to allow",
+      "placeholder": "music.youtube.com or reddit.com/r/rust",
+      "add": "Add"
+    },
+    "noSites": "This list blocks no sites yet.",
+    "noApps": "This list blocks no apps yet.",
+    "noExceptions": "This list has no exceptions.",
+    "exceptionsHelp": "Exceptions are allowed even when they match a blocked site.",
+    "breaks": {
+      "title": "Keep blocking during breaks",
+      "description": "When off, breaks release this list."
+    },
+    "patternErrors": {
+      "empty": "Enter a site, such as example.com.",
+      "tooLong": "This site is longer than the 512 bytes a site can have.",
+      "spaces": "A site can't contain spaces.",
+      "scheme": "Leave out the https:// part: example.com is enough.",
+      "invalid": "Write a site like example.com, *.example.com or example.com/path.",
+      "duplicate": "This list already has it."
+    },
+    "nameDialog": {
+      "newTitle": "New blocklist",
+      "newDescription": "Give the list a name. You can add sites and apps to it next.",
+      "renameTitle": "Rename “{name}”",
+      "renameDescription": "The new name is shown everywhere the list is.",
+      "label": "Name",
+      "create": "Create list",
+      "save": "Save",
+      "cancel": "Cancel"
+    },
+    "nameErrors": {
+      "empty": "Enter a name.",
+      "tooLong": "This name is too long.",
+      "invalid": "A name can't contain control characters."
+    },
+    "deleteDialog": {
+      "title": "Delete “{name}”?",
+      "description": "Its sites, apps and exceptions are deleted with it. This can't be undone.",
+      "confirm": "Delete list",
+      "cancel": "Cancel"
+    },
+    "locked": {
+      "title": "Strict mode on.",
+      "until": "Blocklists can't be edited until the session ends, at about {time}.",
+      "untilUnknown": "Blocklists can't be edited until the session ends."
+    },
+    "errors": {
+      "locked": "A strict session is running, so blocklists can't be edited now.",
+      "serviceUnavailable": "The Keitora service isn't running, so nothing changed.",
+      "notFound": "This blocklist no longer exists.",
+      "notASitePattern": "The service didn't accept a site of this list, so nothing changed. Write one like example.com, *.example.com or example.com/path.",
+      "tooMany": "This list can't hold more items, so nothing changed.",
+      "tooLong": "The service found a name or a site too long, so nothing changed.",
+      "refused": "The service didn't accept this change, so nothing changed.",
+      "other": "That didn't work, so nothing changed."
+    }
   }
 }

@@ -9,6 +9,19 @@
 
 import type { PomodoroPreset, SessionState } from "@/services/types";
 
+/**
+ * Whether `state` is a running strict session (`until_timer_ends`), which
+ * nothing can stop and whose blocklists the service won't let anyone edit.
+ * A running session without a lock counts as strict: the page errs on the
+ * strict side, as the active session page does.
+ */
+export function isStrictSession(state: SessionState): boolean {
+  if (state.phase === "idle") return false;
+  // `?? null`: an older service may leave the field out altogether.
+  const lock = state.lock ?? null;
+  return lock === null || lock.kind === "until_timer_ends";
+}
+
 /** A phase of a running session (every phase but `idle`). */
 export type RunningPhase = "focus" | "short_break" | "long_break";
 
