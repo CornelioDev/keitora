@@ -27,6 +27,8 @@
   `SelectContent`), and reka-ui places it from the `SelectValue` element:
   without one, the open list stays outside the window while the rest of
   the window ignores the mouse until Escape closes it.
+
+  Under the idle Timer, today's totals (timer/TodayTotals.vue).
 -->
 <script setup lang="ts">
 import { LockIcon, PlayIcon } from "@lucide/vue";
@@ -62,6 +64,7 @@ import { useUiStore } from "@/stores/ui";
 
 import ActiveSession from "./timer/ActiveSession.vue";
 import StrictConfirmDialog from "./timer/StrictConfirmDialog.vue";
+import TodayTotals from "./timer/TodayTotals.vue";
 
 const { t } = useI18n();
 const router = useRouter();
@@ -277,9 +280,13 @@ async function onConfirmStrict(): Promise<void> {
       :updated-at="engineUpdatedAt"
     />
 
+    <!-- Two columns from 38rem of page width: the ring's column keeps
+         at least 16rem, and the default window (960 px) keeps both even when
+         today's totals add a scrollbar. The narrowest one (780 px) stacks
+         them. -->
     <div
       v-else
-      class="grid items-center gap-8 @2xl:grid-cols-[1fr_minmax(0,20rem)]"
+      class="grid items-center gap-8 @min-[38rem]:grid-cols-[1fr_minmax(0,20rem)]"
     >
       <div class="flex flex-col items-center gap-6">
         <TimerRing
@@ -473,5 +480,7 @@ async function onConfirmStrict(): Promise<void> {
         @confirm="onConfirmStrict"
       />
     </div>
+
+    <TodayTotals v-if="view === 'idle'" />
   </div>
 </template>

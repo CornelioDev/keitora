@@ -76,6 +76,12 @@
       "acknowledge": "Entiendo que no podré detenerla antes de tiempo.",
       "cancel": "Cancelar",
       "confirm": "Iniciar sesión estricta"
+    },
+    "today": {
+      "title": "Hoy",
+      "pomodoros": "Pomodoros hoy",
+      "focusTime": "Tiempo de enfoque",
+      "blockedAttempts": "Intentos bloqueados"
     }
   },
   "session": {

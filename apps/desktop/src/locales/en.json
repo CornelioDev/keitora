@@ -76,6 +76,12 @@
       "acknowledge": "I understand I won't be able to stop it early.",
       "cancel": "Cancel",
       "confirm": "Start strict session"
+    },
+    "today": {
+      "title": "Today",
+      "pomodoros": "Pomodoros today",
+      "focusTime": "Focus time",
+      "blockedAttempts": "Blocked attempts"
     }
   },
   "session": {
