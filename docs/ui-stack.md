@@ -13,7 +13,7 @@
 | Routing | Vue Router (memory history) | Desktop app, no URL bar |
 | UI state | Pinia | Official Vue store |
 | Service data | `@tanstack/vue-query` | Caching and invalidation of IPC data; refetch on service events |
-| Forms | VeeValidate + Zod (shadcn-vue `Form`) | Same schema validates input and documents shape |
+| Forms | VeeValidate with validation functions (shadcn-vue `Form`) | Messages under each field, translated when checked; the rules live in `src/lib` with unit tests. Zod is left out: its core ships code that evaluates strings, which T-0.10 and the CSP forbid, and `@vee-validate/zod` needs zod 3, which has advisory GHSA-mrhx-c7xc-m3w5 |
 | Charts | shadcn-vue `Chart` (Unovis) | History screen |
 | Toasts | shadcn-vue `Sonner` (`vue-sonner`) | In-app feedback |
 | Utilities | VueUse | Timers, media queries, focus management |
