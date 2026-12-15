@@ -79,7 +79,7 @@
     }
   },
   "session": {
-    "phaseAndCycle": "{phase} · {cycle}",
+    "phaseAndCycle": "{phase}\u00a0· {cycle}",
     "cycleOf": "cycle {current} of {total}",
     "cycle": "cycle {current}",
     "paused": "Paused",
