@@ -21,7 +21,11 @@ vi.mock("@/services/ipc", () => ({
   }),
 }));
 
-import { useHistoryAttempts, useHistorySessions } from "./useHistory";
+import {
+  ATTEMPTS_REFRESH_GAP_MS,
+  useHistoryAttempts,
+  useHistorySessions,
+} from "./useHistory";
 
 const MINUTE = 60_000;
 const NOW = new Date(2026, 11, 14, 12, 0);
@@ -184,5 +188,53 @@ describe("useHistoryAttempts", () => {
     await vi.waitFor(() =>
       expect(hoisted.getBlockEvents).toHaveBeenCalledTimes(2),
     );
+  });
+
+  it("reads again at most once per gap, the last attempt always counted", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    vi.setSystemTime(NOW);
+    hoisted.getBlockEvents.mockResolvedValue({ items: [], next_offset: null });
+    const result = load(() => useHistoryAttempts("month"));
+    await vi.waitFor(() => expect(result.data.value).toBeDefined());
+    await vi.waitFor(() => expect(hoisted.emit).toBeDefined());
+    const reads = () => hoisted.getBlockEvents.mock.calls.length;
+
+    // A program blocked every half second: the first attempt reads at once.
+    for (let i = 0; i < 4; i += 1) {
+      hoisted.emit?.({ type: "target_blocked", event: attempt(14) });
+      await vi.advanceTimersByTimeAsync(500);
+    }
+    expect(reads()).toBe(2);
+
+    // The attempts during the gap make one more read when it ends.
+    await vi.advanceTimersByTimeAsync(ATTEMPTS_REFRESH_GAP_MS);
+    expect(reads()).toBe(3);
+
+    // Nothing new: no more reads.
+    await vi.advanceTimersByTimeAsync(ATTEMPTS_REFRESH_GAP_MS * 3);
+    expect(reads()).toBe(3);
+  });
+
+  it("doesn't cancel a read under way, and reads again after it", async () => {
+    let finish: ((page: unknown) => void) | undefined;
+    hoisted.getBlockEvents
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finish = resolve;
+          }),
+      )
+      .mockResolvedValue({ items: [attempt(14)], next_offset: null });
+    const result = load(() => useHistoryAttempts("today"));
+    await vi.waitFor(() => expect(hoisted.emit).toBeDefined());
+    await vi.waitFor(() => expect(finish).toBeDefined());
+
+    hoisted.emit?.({ type: "target_blocked", event: attempt(14) });
+    await flushPromises();
+    expect(hoisted.getBlockEvents).toHaveBeenCalledTimes(1);
+
+    finish?.({ items: [], next_offset: null });
+    await vi.waitFor(() => expect(result.data.value?.total).toBe(1));
+    expect(hoisted.getBlockEvents).toHaveBeenCalledTimes(2);
   });
 });

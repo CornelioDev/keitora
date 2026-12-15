@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 import { useQuery, useQueryClient } from "@tanstack/vue-query";
-import { computed, toValue, type MaybeRefOrGetter } from "vue";
+import { computed, onScopeDispose, toValue, type MaybeRefOrGetter } from "vue";
 
 import {
   RANGE_DAYS,
@@ -138,8 +138,58 @@ export function useHistorySessions(range: MaybeRefOrGetter<DaysRange>) {
 }
 
 /**
+ * How long, after reading the attempts again, before the next new attempt
+ * makes them read again. A blocked program that restarts every half second
+ * then costs one read every few seconds, not one per attempt.
+ */
+export const ATTEMPTS_REFRESH_GAP_MS = 3000;
+
+/**
+ * Runs `run` when asked, one run at a time and at most once per `gapMs`
+ * after the last run ended. Asking while a run or its gap is under way
+ * runs it once more at the end of the gap, so the last request is always
+ * served; any number of requests in between make that one run.
+ */
+function coalesce(run: () => Promise<unknown>, gapMs: number) {
+  let busy = false;
+  let pending = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let disposed = false;
+
+  async function start(): Promise<void> {
+    busy = true;
+    pending = false;
+    try {
+      await run();
+    } catch {
+      // The query shows its own error; the next request tries again.
+    }
+    if (disposed) return;
+    timer = setTimeout(() => {
+      timer = undefined;
+      if (pending && !disposed) void start();
+      else busy = false;
+    }, gapMs);
+  }
+
+  return {
+    request(): void {
+      if (disposed) return;
+      if (busy) pending = true;
+      else void start();
+    },
+    dispose(): void {
+      disposed = true;
+      if (timer !== undefined) clearTimeout(timer);
+    },
+  };
+}
+
+/**
  * The blocked attempts of `range`: how many, and the targets blocked most
- * often. Read again when the service reports a new attempt.
+ * often. Read again when the service reports a new attempt, at most once
+ * per {@link ATTEMPTS_REFRESH_GAP_MS}, with the last attempt always counted.
+ * A read under way is never cancelled for a new one.
  */
 export function useHistoryAttempts(range: MaybeRefOrGetter<DaysRange>) {
   const queryClient = useQueryClient();
@@ -148,10 +198,20 @@ export function useHistoryAttempts(range: MaybeRefOrGetter<DaysRange>) {
     queryFn: ({ queryKey, signal }) => loadAttempts(queryKey[1], signal),
   });
 
-  useServiceEvents((event) => {
-    if (event.type === "target_blocked") {
-      void queryClient.invalidateQueries({ queryKey: ["history-attempts"] });
+  const filter = { queryKey: ["history-attempts"] };
+  const refresh = coalesce(async () => {
+    // A read already under way may have passed the newest attempt, so it is
+    // awaited, not cancelled, and followed by a read of our own.
+    const joined = queryClient.isFetching(filter) > 0;
+    await queryClient.invalidateQueries(filter, { cancelRefetch: false });
+    if (joined) {
+      await queryClient.invalidateQueries(filter, { cancelRefetch: false });
     }
+  }, ATTEMPTS_REFRESH_GAP_MS);
+  onScopeDispose(refresh.dispose);
+
+  useServiceEvents((event) => {
+    if (event.type === "target_blocked") refresh.request();
   });
 
   return query;
