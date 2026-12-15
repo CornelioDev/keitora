@@ -253,9 +253,12 @@ async function onConfirmStrict(): Promise<void> {
 </script>
 
 <template>
-  <div class="flex flex-col gap-8 @container">
+  <div
+    class="flex flex-col @container"
+    :class="view === 'idle' ? 'gap-5' : 'gap-8'"
+  >
     <header class="flex items-start justify-between gap-4">
-      <div class="flex flex-col gap-1">
+      <div class="flex flex-col gap-0.5">
         <h1 class="font-heading text-2xl font-semibold">
           {{ t("screens.timer") }}
         </h1>
@@ -280,13 +283,16 @@ async function onConfirmStrict(): Promise<void> {
       :updated-at="engineUpdatedAt"
     />
 
-    <!-- Two columns from 38rem of page width: the ring's column keeps
-         at least 16rem, and the default window (960 px) keeps both even when
-         today's totals add a scrollbar. The narrowest one (780 px) stacks
-         them. -->
+    <!-- Two columns from 40rem of page width, so the ring's column keeps
+         at least 16rem; the default window (960 px) has them, with room to
+         spare if a scrollbar appears, and the narrowest one (780 px) stacks
+         them. The choices' column is 21.5rem, wide enough for the strict
+         mode text to take two lines in English, which, with the spacing
+         below, keeps the whole idle page within the default window, as in
+         the mockup. -->
     <div
       v-else
-      class="grid items-center gap-8 @min-[38rem]:grid-cols-[1fr_minmax(0,20rem)]"
+      class="grid items-center gap-8 @min-[40rem]:grid-cols-[1fr_minmax(0,21.5rem)]"
     >
       <div class="flex flex-col items-center gap-6">
         <TimerRing
@@ -313,8 +319,8 @@ async function onConfirmStrict(): Promise<void> {
       </div>
 
       <Card>
-        <CardContent class="flex flex-col gap-5">
-          <div class="flex flex-col gap-2">
+        <CardContent class="flex flex-col gap-4">
+          <div class="flex flex-col gap-1.5">
             <Label :id="ids.blocklistLabel" as="span">
               {{ t("timer.blocklist") }}
             </Label>
@@ -327,7 +333,7 @@ async function onConfirmStrict(): Promise<void> {
             >
               <SelectTrigger
                 :aria-labelledby="ids.blocklistLabel"
-                class="w-full data-[size=default]:h-10"
+                class="w-full data-[size=default]:h-9"
               >
                 <!-- SelectValue is required: see "Select triggers" above. -->
                 <SelectValue>
@@ -379,7 +385,7 @@ async function onConfirmStrict(): Promise<void> {
             </Button>
           </div>
 
-          <div class="flex flex-col gap-2">
+          <div class="flex flex-col gap-1.5">
             <Label :id="ids.presetLabel" as="span">
               {{ t("timer.preset") }}
             </Label>
@@ -389,7 +395,7 @@ async function onConfirmStrict(): Promise<void> {
             >
               <SelectTrigger
                 :aria-labelledby="ids.presetLabel"
-                class="w-full data-[size=default]:h-10"
+                class="w-full data-[size=default]:h-9"
               >
                 <!-- SelectValue is required: see "Select triggers" above. -->
                 <SelectValue>
@@ -444,10 +450,10 @@ async function onConfirmStrict(): Promise<void> {
             />
           </div>
 
-          <div class="flex flex-col gap-3">
+          <div class="flex flex-col gap-2">
             <Button
               size="lg"
-              class="h-11 w-full text-base aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+              class="h-10 w-full text-base aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
               :aria-disabled="canStart ? undefined : 'true'"
               :aria-describedby="startDescribedBy"
               @click="onStart"

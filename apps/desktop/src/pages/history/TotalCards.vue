@@ -38,7 +38,7 @@ const { t } = useI18n();
     <Card
       v-for="total in totals"
       :key="total.label"
-      class="min-w-0 gap-1 py-4"
+      class="min-w-0 gap-1 py-3"
       :aria-busy="
         total.value === undefined && !total.failed ? 'true' : undefined
       "
