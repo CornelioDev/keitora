@@ -45,14 +45,19 @@ async function listAllBlocklists(): Promise<BlocklistSummary[]> {
 }
 
 /**
- * Every blocklist (summaries), plus the mutations that change them. The list
- * is fetched again after a mutation and on `blocklist_changed` events.
- * Mutations reject with the service's error, such as `strict_session_locked`.
+ * Every blocklist (summaries), plus the mutations that change them. The
+ * list, and every blocklist read with its targets, is fetched again after a
+ * mutation and on `blocklist_changed` events; a mutation resolves once
+ * that is done. Mutations reject with the service's error, such as
+ * `strict_session_locked`.
  */
 export function useBlocklists() {
   const queryClient = useQueryClient();
   const refresh = () =>
-    queryClient.invalidateQueries({ queryKey: queryKeys.blocklists });
+    Promise.all([
+      queryClient.invalidateQueries({ queryKey: queryKeys.blocklists }),
+      queryClient.invalidateQueries({ queryKey: ["blocklist"] }),
+    ]);
 
   const query = useQuery({
     queryKey: queryKeys.blocklists,

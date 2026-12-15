@@ -13,7 +13,7 @@
 | Routing | Vue Router (memory history) | Desktop app, no URL bar |
 | UI state | Pinia | Official Vue store |
 | Service data | `@tanstack/vue-query` | Caching and invalidation of IPC data; refetch on service events |
-| Forms | VeeValidate + Zod (shadcn-vue `Form`) | Same schema validates input and documents shape |
+| Forms | VeeValidate with validation functions (shadcn-vue `Form`) | Messages under each field, translated when checked; the rules live in `src/lib` with unit tests. Zod is left out: its core ships code that evaluates strings, which T-0.10 and the CSP forbid, and `@vee-validate/zod` needs zod 3, which has advisory GHSA-mrhx-c7xc-m3w5 |
 | Charts | shadcn-vue `Chart` (Unovis) | History screen |
 | Toasts | shadcn-vue `Sonner` (`vue-sonner`) | In-app feedback |
 | Utilities | VueUse | Timers, media queries, focus management |
@@ -53,7 +53,7 @@ src/
 └── styles/tokens.css       # design tokens (below)
 ```
 
-IPC types are generated with [`specta`](https://github.com/specta-rs/specta) / `tauri-specta` into `services/bindings.ts`, from Rust types that tests check against the `keitora-ipc` crate (docs/architecture.md, "IPC protocol"); `services/types.ts` re-exports them, so the frontend doesn't hand-write message shapes (`Blocklist` stays loose until the blocklist forms of T-3.7).
+IPC types are generated with [`specta`](https://github.com/specta-rs/specta) / `tauri-specta` into `services/bindings.ts`, from Rust types that tests check against the `keitora-ipc` crate (docs/architecture.md, "IPC protocol"); `services/types.ts` re-exports them, so the frontend doesn't hand-write message shapes (`Blocklist` is written there from the generated `Target`, so that both generated forms are one; `BlocklistInput`, what `upsert_blocklist` takes, stays loose for T-3.2's acceptance tests).
 
 ## Design tokens
 

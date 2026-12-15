@@ -8,9 +8,12 @@
 // receives) and a `_Deserialize` one (what it may send); the names below are
 // the forms the frontend uses.
 //
-// Two exceptions are written here by hand: `Blocklist`, whose `Target` stays
-// loose until the blocklist forms (T-3.7) narrow it, and `ServiceError`,
-// which also lists the codes the client itself rejects with.
+// `Target` is the generated union of both forms, and `Blocklist` is
+// written from it, so that both generated forms of a blocklist are one: the
+// frontend sends a list back as it received it, and the service accepts
+// either. Two more are written here by hand: `BlocklistInput`, what
+// `upsert_blocklist` may be given, and `ServiceError`, which also lists
+// the codes the client itself rejects with.
 
 export type {
   AppIdentifiers,
@@ -28,6 +31,7 @@ export type {
   ServiceEvent_Serialize as ServiceEvent,
   SessionState_Serialize as SessionState,
   Settings,
+  Target,
   TargetKind,
 } from "./bindings";
 
@@ -36,25 +40,37 @@ import type {
   BlocklistSummary,
   LockKind,
   PomodoroPreset,
+  Target,
 } from "./bindings";
 
 /**
- * Something a blocklist blocks: a site (`kind: "site"` with a `pattern`) or
- * an application (`kind: "app"` with a `name` and `ids`). `kind` is a plain
- * string and the other fields are optional because the service validates
- * every target; the blocklist forms (T-3.7) will narrow this to the
- * generated `Target`.
+ * A blocklist with its targets: what `get_blocklist` returns
+ * (`Blocklist_Serialize`) and what `upsert_blocklist` accepts
+ * (`Blocklist_Deserialize`) are both one.
  */
-export interface Target {
-  kind: string;
-  pattern?: string;
-  name?: string;
-  ids?: AppIdentifiers;
+export interface Blocklist extends BlocklistSummary {
+  /** What the list blocks. */
+  targets: Target[];
+  /** Site patterns that stay allowed even when a target covers them. */
+  exceptions: string[];
+  /** Whether the list keeps blocking during breaks. */
+  block_during_breaks: boolean;
 }
 
-/** A blocklist with its targets. */
-export interface Blocklist extends BlocklistSummary {
-  targets: Target[];
+/**
+ * A blocklist as `upsert_blocklist` takes it. Every `Blocklist` is one;
+ * this is looser, with a target's `kind` a plain string and its other
+ * fields optional, because the T-3.2 acceptance tests send such a list,
+ * written before `Target` was narrowed. The service validates every
+ * target, whatever its type here.
+ */
+export interface BlocklistInput extends BlocklistSummary {
+  targets: {
+    kind: string;
+    pattern?: string;
+    name?: string;
+    ids?: AppIdentifiers;
+  }[];
   exceptions: string[];
   block_during_breaks: boolean;
 }

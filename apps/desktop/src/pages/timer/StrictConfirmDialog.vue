@@ -15,7 +15,8 @@
   works the same.
 
   The confirm action stays unavailable until the acknowledgment is checked,
-  which it never is when the dialog opens. Confirming only emits `confirm`:
+  which it never is when the dialog opens, nor after the blocklist (or its
+  name) or the preset it sums up changes while open. Confirming only emits `confirm`:
   the page sends the request, and closes the dialog once it succeeded.
   Cancel and Escape close it; a click outside does nothing (the default of
   an alert dialog).
@@ -70,10 +71,25 @@ const { formatDuration, formatTimeOfDay, shownHour } = useTimeFormat();
 const ids = { acknowledge: useId() };
 const acknowledged = ref(false);
 
-// Every opening asks for the acknowledgment again.
+// Every opening asks for the acknowledgment again, and so does any change
+// to what it acknowledges while the dialog is open: another blocklist, a
+// renamed one, or another preset.
 watch(open, (isOpen) => {
   if (isOpen) acknowledged.value = false;
 });
+watch(
+  [
+    () => props.blocklist.id,
+    () => props.blocklist.name,
+    () => props.preset.focus_min,
+    () => props.preset.short_break_min,
+    () => props.preset.long_break_min,
+    () => props.preset.cycles,
+  ],
+  () => {
+    acknowledged.value = false;
+  },
+);
 
 // Read only while the dialog is open.
 const details = useSessionBlocklist(
