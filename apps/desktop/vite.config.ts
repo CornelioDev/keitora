@@ -4,13 +4,52 @@ import { fileURLToPath, URL } from "node:url";
 
 import tailwindcss from "@tailwindcss/vite";
 import vue from "@vitejs/plugin-vue";
-import { defineConfig } from "vite";
+import { defineConfig, type Plugin } from "vite";
+
+/**
+ * Removes from zod the code that builds functions from strings, so that the
+ * app ships none (T-0.10): its probe for whether `new Function` works
+ * (`allowsEval`, which then answers no) and the one method that would use
+ * it (`Doc.compile`, which then throws). Zod only compiles a faster parser
+ * for synchronous parses when the probe answers yes; without it, it takes
+ * its normal path, the one it already takes under the app's Content Security
+ * Policy, which forbids evaluating strings. The build fails if zod's code no
+ * longer reads as expected, so an update can't bring the code back quietly.
+ * Vitest loads zod from node_modules without this change, which only
+ * makes some parses slower, never different.
+ */
+function zodWithoutEval(): Plugin {
+  const edits: Record<string, [RegExp, string]> = {
+    "util.js": [
+      /try\s*\{\s*const F = Function;\s*new F\(""\);\s*return true;\s*\}\s*catch\s*\(_\)\s*\{\s*return false;\s*\}/,
+      "return false;",
+    ],
+    "doc.js": [
+      /compile\(\)\s*\{[^}]*const F = Function;[\s\S]*?return factory\(\.\.\.Object\.values\(this\.closed\)\);\s*\}/,
+      'compile() { throw new Error("zod: code generation is off (vite.config.ts)"); }',
+    ],
+  };
+  return {
+    name: "keitora:zod-without-eval",
+    transform(code, id) {
+      const file = /\/node_modules\/zod\/v4\/core\/(util|doc)\.js(?:\?|$)/.exec(
+        id.replaceAll("\\", "/"),
+      )?.[1];
+      if (file === undefined) return null;
+      const [pattern, replacement] = edits[`${file}.js`];
+      if (!pattern.test(code)) {
+        this.error(`zod's ${file}.js changed: review zodWithoutEval`);
+      }
+      return { code: code.replace(pattern, replacement), map: null };
+    },
+  };
+}
 
 // https://vite.dev/config/
 export default defineConfig({
   // Tailwind CSS v4 builds the stylesheet from the classes used in the
   // source files (src/styles/main.css is its entry point).
-  plugins: [vue(), tailwindcss()],
+  plugins: [vue(), tailwindcss(), zodWithoutEval()],
 
   // vue-i18n's compile-time feature flags, set here so that the bundler
   // drops the code the app does not use. See
