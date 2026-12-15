@@ -79,7 +79,7 @@
     }
   },
   "session": {
-    "phaseAndCycle": "{phase}\u00a0· {cycle}",
+    "phaseAndCycle": "{phase} · {cycle}",
     "cycleOf": "cycle {current} of {total}",
     "cycle": "cycle {current}",
     "paused": "Paused",
@@ -232,6 +232,13 @@
         "invalid": "This program's path has characters Keitora can't use.",
         "pickFailed": "The file couldn't be chosen. Try again."
       }
+    }
+  },
+  "sidebar": {
+    "service": {
+      "checking": "Checking the service…",
+      "running": "Service running",
+      "notConnected": "Service not connected"
     }
   }
 }

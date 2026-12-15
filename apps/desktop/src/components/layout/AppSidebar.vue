@@ -10,6 +10,9 @@
   vue-router marks the open screen's link with `aria-current="page"`, which
   a screen reader announces, and `isActive` gives it the highlight of the
   mockups (docs/assets/mockups).
+
+  At the bottom, the blocking service's status (docs/ui-stack.md,
+  "Window"), in a live region so that a screen reader announces a change.
 -->
 <script setup lang="ts">
 import {
@@ -34,9 +37,14 @@ import {
   SidebarMenuButton,
   SidebarMenuItem,
 } from "@/components/ui/sidebar";
+import {
+  SERVICE_STATUS_DOT,
+  useServiceStatus,
+} from "@/composables/useServiceStatus";
 
 const { t } = useI18n();
 const route = useRoute();
+const serviceStatus = useServiceStatus();
 
 // Development builds add a link to the component gallery at the bottom.
 // Production builds replace `import.meta.env.DEV` with `false` and drop the
@@ -94,8 +102,19 @@ const items = computed(() => [
         </SidebarGroup>
       </nav>
     </SidebarContent>
-    <SidebarFooter v-if="devGalleryLink">
-      <component :is="devGalleryLink" />
+    <SidebarFooter>
+      <p
+        role="status"
+        class="text-muted-foreground flex items-center gap-2 px-2 py-1 text-sm"
+      >
+        <span
+          class="size-2 shrink-0 rounded-full"
+          :class="SERVICE_STATUS_DOT[serviceStatus]"
+          aria-hidden="true"
+        />
+        <span>{{ t(`sidebar.service.${serviceStatus}`) }}</span>
+      </p>
+      <component :is="devGalleryLink" v-if="devGalleryLink" />
     </SidebarFooter>
   </Sidebar>
 </template>

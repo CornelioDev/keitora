@@ -79,7 +79,7 @@
     }
   },
   "session": {
-    "phaseAndCycle": "{phase}\u00a0· {cycle}",
+    "phaseAndCycle": "{phase} · {cycle}",
     "cycleOf": "ciclo {current} de {total}",
     "cycle": "ciclo {current}",
     "paused": "En pausa",
@@ -232,6 +232,13 @@
         "invalid": "La ruta de este programa tiene caracteres que Keitora no puede usar.",
         "pickFailed": "No se pudo elegir el archivo. Inténtalo de nuevo."
       }
+    }
+  },
+  "sidebar": {
+    "service": {
+      "checking": "Comprobando el servicio…",
+      "running": "Servicio en ejecución",
+      "notConnected": "Servicio no conectado"
     }
   }
 }
