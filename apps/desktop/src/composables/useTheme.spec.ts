@@ -2,7 +2,9 @@
 
 import { mount } from "@vue/test-utils";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { defineComponent, h, type PropType } from "vue";
+import { defineComponent, h, ref, type PropType, type Ref } from "vue";
+
+import type { ThemePreference } from "@/lib/preferences";
 
 import { useTheme } from "./useTheme";
 
@@ -63,15 +65,20 @@ function osSwitchesToDark(dark: boolean): void {
 }
 
 /**
- * A component that does nothing but follow the system's theme, on the
- * element given as `root`, or on `<html>` without one.
+ * A component that does nothing but apply the theme, on the element given
+ * as `root`, or on `<html>` without one: the one `choice` holds, or the
+ * system's without one.
  */
 const Themed = defineComponent({
   props: {
     root: { type: Object as PropType<HTMLElement>, default: undefined },
+    choice: {
+      type: Object as PropType<Ref<ThemePreference>>,
+      default: undefined,
+    },
   },
   setup(props) {
-    useTheme(props.root);
+    useTheme(props.root, props.choice);
     return () => h("div");
   },
 });
@@ -116,6 +123,34 @@ describe("useTheme", () => {
     mount(Themed, { props: { root } });
 
     expect(root.classList.contains("dark")).toBe(true);
+    expect(document.documentElement.classList.contains("dark")).toBe(false);
+  });
+});
+
+describe("useTheme with a choice", () => {
+  beforeEach(() => {
+    installMatchMedia(false);
+  });
+
+  it("keeps Dark and Light whatever the system asks for", () => {
+    const choice = ref<ThemePreference>("dark");
+    mount(Themed, { props: { choice } });
+    expect(document.documentElement.classList.contains("dark")).toBe(true);
+
+    choice.value = "light";
+    osSwitchesToDark(true);
+    expect(document.documentElement.classList.contains("dark")).toBe(false);
+  });
+
+  it("follows the system again with System", () => {
+    const choice = ref<ThemePreference>("light");
+    mount(Themed, { props: { choice } });
+    osSwitchesToDark(true);
+    expect(document.documentElement.classList.contains("dark")).toBe(false);
+
+    choice.value = "system";
+    expect(document.documentElement.classList.contains("dark")).toBe(true);
+    osSwitchesToDark(false);
     expect(document.documentElement.classList.contains("dark")).toBe(false);
   });
 });
