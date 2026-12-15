@@ -14,6 +14,7 @@ import { RouterView } from "vue-router";
 
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import { useTheme } from "@/composables/useTheme";
+import { usePreferencesStore } from "@/stores/preferences";
 
 import AppSidebar from "./AppSidebar.vue";
 import AppTitleBar from "./AppTitleBar.vue";
@@ -24,8 +25,10 @@ import AppTitleBar from "./AppTitleBar.vue";
  */
 const SIDEBAR_WIDTH = "220px";
 
-// The window follows the theme of the operating system while it runs.
-useTheme();
+// The window follows the theme of the operating system while it runs,
+// unless Settings fixes it to Light or Dark.
+const preferences = usePreferencesStore();
+useTheme(document.documentElement, () => preferences.theme);
 </script>
 
 <template>

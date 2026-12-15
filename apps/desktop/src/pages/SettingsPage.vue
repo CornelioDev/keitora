@@ -1,17 +1,418 @@
 <!-- SPDX-License-Identifier: MIT OR Apache-2.0 -->
 
 <!--
-  The Settings screen. The app shell (T-3.3) only gives it its name; the
-  durations, the behavior switches and the service status are T-3.9.
+  The Settings screen (docs/ui-stack.md, "MVP screens", 7; mockup
+  docs/assets/mockups/07-settings.png): the Timer and Behavior cards on the
+  left, the Blocking service card on the right.
+
+  Timer: the default preset, read with `get_settings`, in four number
+  fields. Save checks each one against the service's ranges
+  (`PRESET_LIMITS`), with VeeValidate and validation functions (ADR-0022),
+  and sends only a valid preset with `update_settings`. A value out of
+  range stays as typed, with a message under it. If the service refuses,
+  the message says so and the typed values stay. A new default from the
+  service replaces the fields only while they hold no unsaved change.
+
+  Behavior: strict mode by default, the language and the theme stay in the
+  app (src/stores/preferences.ts) and apply at once; nothing is sent to the
+  service. Strict by default only turns the Timer page's strict switch on:
+  a strict start is still confirmed there.
+
+  Blocking service: whether the service answers (useServiceStatus).
+
+  Select triggers: what a trigger shows goes inside `SelectValue`, as on
+  the Timer page (TimerPage.vue, "Select triggers"): without it, the open
+  list is placed outside the window.
 -->
 <script setup lang="ts">
+import { useForm } from "vee-validate";
+import { computed, ref, useId, watch } from "vue";
 import { useI18n } from "vue-i18n";
 
-const { t } = useI18n();
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader } from "@/components/ui/card";
+import {
+  FormControl,
+  FormField,
+  FormItem,
+  FormLabel,
+  FormMessage,
+} from "@/components/ui/form";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { Switch } from "@/components/ui/switch";
+import {
+  SERVICE_STATUS_DOT,
+  useServiceStatus,
+} from "@/composables/useServiceStatus";
+import { useSettings } from "@/composables/useSettings";
+import { errorCode } from "@/composables/useStartSession";
+import { preferredLanguages } from "@/i18n";
+import {
+  isLanguagePreference,
+  isThemePreference,
+  LANGUAGE_PREFERENCES,
+  localeFor,
+  THEME_PREFERENCES,
+} from "@/lib/preferences";
+import {
+  isWithinLimits,
+  PRESET_LIMITS,
+  wholeNumber,
+  type PresetField,
+} from "@/lib/presets";
+import type { PomodoroPreset } from "@/services/types";
+import { usePreferencesStore } from "@/stores/preferences";
+
+const { t, locale } = useI18n({ useScope: "global" });
+const {
+  data: settings,
+  isPending: settingsPending,
+  updateSettings,
+} = useSettings();
+const preferences = usePreferencesStore();
+const serviceStatus = useServiceStatus();
+
+/** Ids that tie the labels and explanations to their controls. */
+const ids = {
+  strictLabel: useId(),
+  strictDescription: useId(),
+  languageLabel: useId(),
+  themeLabel: useId(),
+};
+
+// --- Timer -------------------------------------------------------------------
+
+/** The fields in the mockup's order, two per row, and their labels. */
+const FIELDS: readonly { name: PresetField; label: string }[] = [
+  { name: "focus_min", label: "settings.timer.focus" },
+  { name: "cycles", label: "settings.timer.cycles" },
+  { name: "short_break_min", label: "settings.timer.shortBreak" },
+  { name: "long_break_min", label: "settings.timer.longBreak" },
+];
+
+/** What the fields hold: numbers, or whatever was typed. */
+type PresetForm = Record<PresetField, unknown>;
+
+/**
+ * The validation function of a field: `true` for a whole number in its
+ * range, or why not. The message is looked up when the value is checked,
+ * so it follows the app's language.
+ */
+function inRange(field: PresetField): (value: unknown) => true | string {
+  return (value) =>
+    isWithinLimits(field, value) ||
+    t("settings.timer.outOfRange", { ...PRESET_LIMITS[field] });
+}
+
+/**
+ * Each field's validation function. They are given to each field
+ * (`FormField`'s `rules`) rather than to `useForm` as a
+ * `validationSchema`: VeeValidate batches a form-wide schema's runs 5 ms
+ * apart, while a field's own rules run at once, so a refused value shows
+ * its message as soon as it is checked.
+ */
+const RULES: Readonly<Record<PresetField, (value: unknown) => true | string>> =
+  {
+    focus_min: inRange("focus_min"),
+    short_break_min: inRange("short_break_min"),
+    long_break_min: inRange("long_break_min"),
+    cycles: inRange("cycles"),
+  };
+
+const { handleSubmit, resetForm, meta } = useForm<PresetForm>();
+
+/** The default preset the service has, once it answered. */
+const savedPreset = computed(() => settings.value?.default_preset);
+
+// The fields show the service's default, and a new one when it changes
+// (another window, or a save), unless they hold changes not saved yet.
+watch(
+  savedPreset,
+  (preset) => {
+    if (preset !== undefined && !meta.value.dirty) {
+      resetForm({ values: { ...preset } });
+    }
+  },
+  { immediate: true },
+);
+
+/** Whether `update_settings` is on its way. */
+const saving = ref(false);
+/** Whether the last save succeeded (shown until the fields change). */
+const saved = ref(false);
+/** Why the last save failed, translated. */
+const saveError = ref<string | null>(null);
+
+/** The message key, under `settings.timer.saveErrors`, for a failure. */
+function saveErrorKey(error: unknown): string {
+  switch (errorCode(error)) {
+    case "service_unavailable":
+      return "serviceUnavailable";
+    case "validation":
+      return "refused";
+    default:
+      return "other";
+  }
+}
+
+/** The preset the fields hold, or null if one isn't a whole number. */
+function presetFrom(values: PresetForm): PomodoroPreset | null {
+  const focus = wholeNumber(values.focus_min);
+  const short = wholeNumber(values.short_break_min);
+  const long = wholeNumber(values.long_break_min);
+  const cycles = wholeNumber(values.cycles);
+  if (focus === null || short === null || long === null || cycles === null) {
+    return null;
+  }
+  return {
+    focus_min: focus,
+    short_break_min: short,
+    long_break_min: long,
+    cycles,
+  };
+}
+
+const onSubmit = handleSubmit(async (values) => {
+  const current = settings.value;
+  const preset = presetFrom(values);
+  if (saving.value || current === undefined || preset === null) return;
+  saving.value = true;
+  saved.value = false;
+  saveError.value = null;
+  try {
+    // The whole settings object, so that nothing else in it changes.
+    await updateSettings({ ...current, default_preset: preset });
+    resetForm({ values: { ...preset } });
+    saved.value = true;
+  } catch (error) {
+    saveError.value = t(`settings.timer.saveErrors.${saveErrorKey(error)}`);
+  } finally {
+    saving.value = false;
+  }
+});
+
+// --- Behavior ----------------------------------------------------------------
+
+/** Turns strict mode by default on or off; the Timer page follows it. */
+function onStrictByDefault(value: boolean): void {
+  preferences.setStrictByDefault(value);
+}
+
+/** Keeps a language choice and switches the app's text to it at once. */
+function onLanguageChosen(value: unknown): void {
+  if (!isLanguagePreference(value)) return;
+  preferences.setLanguage(value);
+  locale.value = localeFor(value, preferredLanguages(navigator));
+}
+
+/** Keeps a theme choice; the app shell applies it at once. */
+function onThemeChosen(value: unknown): void {
+  if (isThemePreference(value)) preferences.setTheme(value);
+}
 </script>
 
 <template>
-  <h1 class="font-heading text-2xl font-semibold">
-    {{ t("screens.settings") }}
-  </h1>
+  <div class="flex flex-col gap-8">
+    <h1 class="font-heading text-2xl font-semibold">
+      {{ t("screens.settings") }}
+    </h1>
+
+    <div class="grid items-start gap-6 lg:grid-cols-2">
+      <div class="flex flex-col gap-6">
+        <Card class="px-2 py-6">
+          <CardHeader>
+            <h2 class="font-heading text-lg font-semibold">
+              {{ t("settings.timer.title") }}
+            </h2>
+          </CardHeader>
+          <CardContent>
+            <p
+              v-if="savedPreset === undefined && settingsPending"
+              class="text-muted-foreground"
+            >
+              {{ t("settings.timer.loading") }}
+            </p>
+            <p
+              v-else-if="savedPreset === undefined"
+              class="text-muted-foreground"
+            >
+              {{ t("settings.timer.unavailable") }}
+            </p>
+            <form
+              v-else
+              class="flex flex-col gap-5"
+              novalidate
+              @submit="onSubmit"
+            >
+              <div class="grid items-start gap-4 sm:grid-cols-2">
+                <FormField
+                  v-for="field in FIELDS"
+                  v-slot="{ componentField }"
+                  :key="field.name"
+                  :name="field.name"
+                  :rules="RULES[field.name]"
+                >
+                  <FormItem>
+                    <FormLabel class="text-muted-foreground font-normal">
+                      {{ t(field.label) }}
+                    </FormLabel>
+                    <FormControl>
+                      <Input
+                        v-bind="componentField"
+                        type="number"
+                        inputmode="numeric"
+                        step="1"
+                        :min="PRESET_LIMITS[field.name].min"
+                        :max="PRESET_LIMITS[field.name].max"
+                        class="h-10 text-base"
+                      />
+                    </FormControl>
+                    <FormMessage />
+                  </FormItem>
+                </FormField>
+              </div>
+
+              <div class="flex flex-wrap items-center gap-3">
+                <Button
+                  type="submit"
+                  class="aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+                  :aria-disabled="saving ? 'true' : undefined"
+                >
+                  {{ t("settings.timer.save") }}
+                </Button>
+                <p
+                  v-if="saveError !== null"
+                  role="alert"
+                  class="text-destructive text-sm"
+                >
+                  {{ saveError }}
+                </p>
+                <p
+                  v-else-if="saved && !meta.dirty"
+                  role="status"
+                  class="text-muted-foreground text-sm"
+                >
+                  {{ t("settings.timer.saved") }}
+                </p>
+              </div>
+            </form>
+          </CardContent>
+        </Card>
+
+        <Card class="px-2 py-6">
+          <CardHeader>
+            <h2 class="font-heading text-lg font-semibold">
+              {{ t("settings.behavior.title") }}
+            </h2>
+          </CardHeader>
+          <CardContent class="flex flex-col gap-6">
+            <div class="flex items-start justify-between gap-4">
+              <div class="flex min-w-0 flex-col gap-1">
+                <p :id="ids.strictLabel" class="font-medium">
+                  {{ t("settings.behavior.strictByDefault") }}
+                </p>
+                <p :id="ids.strictDescription" class="text-muted-foreground">
+                  {{ t("settings.behavior.strictByDefaultDescription") }}
+                </p>
+              </div>
+              <Switch
+                :model-value="preferences.strictByDefault"
+                :aria-labelledby="ids.strictLabel"
+                :aria-describedby="ids.strictDescription"
+                class="mt-0.5"
+                @update:model-value="onStrictByDefault"
+              />
+            </div>
+
+            <div class="flex flex-col gap-2">
+              <Label :id="ids.languageLabel" as="span">
+                {{ t("settings.behavior.language") }}
+              </Label>
+              <Select
+                :model-value="preferences.language"
+                @update:model-value="onLanguageChosen"
+              >
+                <SelectTrigger
+                  :aria-labelledby="ids.languageLabel"
+                  class="w-full data-[size=default]:h-10"
+                >
+                  <!-- SelectValue is required: see "Select triggers" above. -->
+                  <SelectValue>
+                    {{ t(`settings.languages.${preferences.language}`) }}
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem
+                    v-for="choice in LANGUAGE_PREFERENCES"
+                    :key="choice"
+                    :value="choice"
+                  >
+                    {{ t(`settings.languages.${choice}`) }}
+                  </SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+
+            <div class="flex flex-col gap-2">
+              <Label :id="ids.themeLabel" as="span">
+                {{ t("settings.behavior.theme") }}
+              </Label>
+              <Select
+                :model-value="preferences.theme"
+                @update:model-value="onThemeChosen"
+              >
+                <SelectTrigger
+                  :aria-labelledby="ids.themeLabel"
+                  class="w-full data-[size=default]:h-10"
+                >
+                  <!-- SelectValue is required: see "Select triggers" above. -->
+                  <SelectValue>
+                    {{ t(`settings.themes.${preferences.theme}`) }}
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem
+                    v-for="choice in THEME_PREFERENCES"
+                    :key="choice"
+                    :value="choice"
+                  >
+                    {{ t(`settings.themes.${choice}`) }}
+                  </SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+
+      <Card class="px-2 py-6">
+        <CardHeader>
+          <h2 class="font-heading text-lg font-semibold">
+            {{ t("settings.service.title") }}
+          </h2>
+        </CardHeader>
+        <CardContent class="flex flex-col gap-1">
+          <p class="text-muted-foreground">
+            {{ t("settings.service.status") }}
+          </p>
+          <p class="flex items-center gap-2 text-base">
+            <span
+              class="size-2 shrink-0 rounded-full"
+              :class="SERVICE_STATUS_DOT[serviceStatus]"
+              aria-hidden="true"
+            />
+            <span>{{ t(`settings.service.${serviceStatus}`) }}</span>
+          </p>
+        </CardContent>
+      </Card>
+    </div>
+  </div>
 </template>

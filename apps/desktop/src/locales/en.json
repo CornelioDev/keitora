@@ -79,7 +79,7 @@
     }
   },
   "session": {
-    "phaseAndCycle": "{phase}\u00a0· {cycle}",
+    "phaseAndCycle": "{phase} · {cycle}",
     "cycleOf": "cycle {current} of {total}",
     "cycle": "cycle {current}",
     "paused": "Paused",
@@ -232,6 +232,56 @@
         "invalid": "This program's path has characters Keitora can't use.",
         "pickFailed": "The file couldn't be chosen. Try again."
       }
+    }
+  },
+  "sidebar": {
+    "service": {
+      "checking": "Checking the service…",
+      "running": "Service running",
+      "notConnected": "Service not connected"
+    }
+  },
+  "settings": {
+    "timer": {
+      "title": "Timer",
+      "focus": "Focus (min)",
+      "shortBreak": "Short break (min)",
+      "longBreak": "Long break (min)",
+      "cycles": "Cycles per session",
+      "save": "Save",
+      "saved": "Saved.",
+      "loading": "Loading the settings…",
+      "unavailable": "The settings couldn't be loaded. Make sure the Keitora service is running.",
+      "outOfRange": "Enter a whole number from {min} to {max}.",
+      "saveErrors": {
+        "serviceUnavailable": "The Keitora service isn't running, so the settings weren't saved.",
+        "refused": "The service didn't accept these values, so nothing was saved.",
+        "other": "The settings couldn't be saved. Try again."
+      }
+    },
+    "behavior": {
+      "title": "Behavior",
+      "strictByDefault": "Strict mode by default",
+      "strictByDefaultDescription": "The Timer page starts with strict mode on. You still confirm each strict session before it starts.",
+      "language": "Language",
+      "theme": "Theme"
+    },
+    "languages": {
+      "system": "System",
+      "en": "English",
+      "es": "Español"
+    },
+    "themes": {
+      "system": "System",
+      "light": "Light",
+      "dark": "Dark"
+    },
+    "service": {
+      "title": "Blocking service",
+      "status": "Status",
+      "checking": "Checking…",
+      "running": "Running",
+      "notConnected": "Not connected"
     }
   }
 }

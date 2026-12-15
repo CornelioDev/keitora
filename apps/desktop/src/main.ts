@@ -6,17 +6,20 @@ import { createApp } from "vue";
 import App from "./App.vue";
 import {
   createAppI18n,
-  detectLocale,
   preferredLanguages,
   syncDocumentLanguage,
 } from "./i18n";
+import { localeFor, readPreferences, webStorage } from "./lib/preferences";
 import { createAppQueryClient } from "./queryClient";
 import { createAppRouter } from "./router";
 import "./styles/main.css";
 
-// The app starts in the user's language when it has translations for it
-// (src/i18n.ts), and in English otherwise.
-const i18n = createAppI18n(detectLocale(preferredLanguages(navigator)));
+// The app starts in the language chosen in Settings, kept in the webview's
+// storage (src/lib/preferences.ts). With System, the default, it is the
+// user's language when the app has translations for it (src/i18n.ts), and
+// English otherwise.
+const { language } = readPreferences(webStorage());
+const i18n = createAppI18n(localeFor(language, preferredLanguages(navigator)));
 
 // Pinia holds UI state; vue-query caches the service data (src/composables);
 // the router moves between the screens of the shell (src/router).

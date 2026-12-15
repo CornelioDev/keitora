@@ -87,3 +87,48 @@ export function sessionMinutes(preset: PomodoroPreset): number {
 export function estimatedEnd(now: Date, preset: PomodoroPreset): Date {
   return new Date(now.getTime() + sessionMinutes(preset) * 60_000);
 }
+
+/** One of the four numbers of a preset. */
+export type PresetField = keyof PomodoroPreset;
+
+/** The smallest and largest value a preset field accepts. */
+export interface PresetLimit {
+  min: number;
+  max: number;
+}
+
+/**
+ * The range of each field, as keitora-core's `PomodoroPreset::new` checks
+ * it (`MIN_DURATION_MIN`, `MAX_FOCUS_MIN`, `MAX_SHORT_BREAK_MIN`,
+ * `MAX_LONG_BREAK_MIN`, `MIN_CYCLES`, `MAX_CYCLES` in engine.rs). The
+ * Settings page checks them for quick feedback; the service stays the
+ * authority.
+ */
+export const PRESET_LIMITS: Readonly<Record<PresetField, PresetLimit>> = {
+  focus_min: { min: 1, max: 120 },
+  short_break_min: { min: 1, max: 30 },
+  long_break_min: { min: 1, max: 60 },
+  cycles: { min: 1, max: 8 },
+};
+
+/**
+ * The whole number a form field holds, or null when it holds anything
+ * else: a number, or a string of decimal digits (an `<input>`'s value),
+ * with no sign, fraction or exponent.
+ */
+export function wholeNumber(value: unknown): number | null {
+  if (typeof value === "number") {
+    return Number.isSafeInteger(value) ? value : null;
+  }
+  if (typeof value === "string" && /^\s*\d{1,15}\s*$/.test(value)) {
+    return Number(value);
+  }
+  return null;
+}
+
+/** Whether `value` is a whole number within `field`'s range. */
+export function isWithinLimits(field: PresetField, value: unknown): boolean {
+  const number = wholeNumber(value);
+  const { min, max } = PRESET_LIMITS[field];
+  return number !== null && number >= min && number <= max;
+}

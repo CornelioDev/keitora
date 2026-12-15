@@ -23,5 +23,5 @@
 
 - One dependency fewer, with no adapter and no build-time patch, and T-0.10's no-eval test holds without exceptions.
 - The rules don't describe the data's shape; the bindings generated from the protocol ([ADR-0021](0021-desktop-ipc-client-server-identity-and-generated-bindings.md)) give the types.
-- Later forms (Settings, T-3.9) follow the same pattern.
+- Later forms follow the same pattern. A form may also pass each function to its field (`FormField :rules`) instead of a `validationSchema`: the Settings page (T-3.9) does, because VeeValidate checks a form-wide schema a few milliseconds late and its field messages must show as soon as Save is pressed.
 - Revisit if a schema library with no string evaluation and a maintained VeeValidate adapter appears, or if forms grow nested enough to need schemas.

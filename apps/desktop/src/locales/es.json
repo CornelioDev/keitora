@@ -79,7 +79,7 @@
     }
   },
   "session": {
-    "phaseAndCycle": "{phase}\u00a0· {cycle}",
+    "phaseAndCycle": "{phase} · {cycle}",
     "cycleOf": "ciclo {current} de {total}",
     "cycle": "ciclo {current}",
     "paused": "En pausa",
@@ -232,6 +232,56 @@
         "invalid": "La ruta de este programa tiene caracteres que Keitora no puede usar.",
         "pickFailed": "No se pudo elegir el archivo. Inténtalo de nuevo."
       }
+    }
+  },
+  "sidebar": {
+    "service": {
+      "checking": "Comprobando el servicio…",
+      "running": "Servicio en ejecución",
+      "notConnected": "Servicio no conectado"
+    }
+  },
+  "settings": {
+    "timer": {
+      "title": "Temporizador",
+      "focus": "Enfoque (min)",
+      "shortBreak": "Descanso corto (min)",
+      "longBreak": "Descanso largo (min)",
+      "cycles": "Ciclos por sesión",
+      "save": "Guardar",
+      "saved": "Guardado.",
+      "loading": "Cargando los ajustes…",
+      "unavailable": "No se pudieron cargar los ajustes. Comprueba que el servicio de Keitora esté en ejecución.",
+      "outOfRange": "Escribe un número entero del {min} al {max}.",
+      "saveErrors": {
+        "serviceUnavailable": "El servicio de Keitora no está en ejecución, así que no se guardaron los ajustes.",
+        "refused": "El servicio no aceptó estos valores, así que no se guardó nada.",
+        "other": "No se pudieron guardar los ajustes. Inténtalo de nuevo."
+      }
+    },
+    "behavior": {
+      "title": "Comportamiento",
+      "strictByDefault": "Modo estricto por defecto",
+      "strictByDefaultDescription": "El temporizador empieza con el modo estricto activado. Aun así confirmas cada sesión estricta antes de que empiece.",
+      "language": "Idioma",
+      "theme": "Tema"
+    },
+    "languages": {
+      "system": "Sistema",
+      "en": "English",
+      "es": "Español"
+    },
+    "themes": {
+      "system": "Sistema",
+      "light": "Claro",
+      "dark": "Oscuro"
+    },
+    "service": {
+      "title": "Servicio de bloqueo",
+      "status": "Estado",
+      "checking": "Comprobando…",
+      "running": "En ejecución",
+      "notConnected": "No conectado"
     }
   }
 }
