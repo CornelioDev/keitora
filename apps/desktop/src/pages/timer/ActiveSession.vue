@@ -49,7 +49,12 @@ import { useCountdown } from "@/composables/useCountdown";
 import { useSessionControls } from "@/composables/useSessionControls";
 import { useTimeFormat } from "@/composables/useTimeFormat";
 import { sessionMinutes } from "@/lib/presets";
-import { nextPhase, phaseMinutes, type RunningPhase } from "@/lib/session";
+import {
+  isStrictSession,
+  nextPhase,
+  phaseMinutes,
+  type RunningPhase,
+} from "@/lib/session";
 import type { SessionState } from "@/services/types";
 
 import SessionBlocks from "./SessionBlocks.vue";
@@ -154,7 +159,7 @@ const nextText = computed<string | null>(() => {
 // The lock decides the controls. A running session always has one; if the
 // service ever sent none, the page errs on the strict side.
 const lockKind = computed(() => props.state.lock?.kind ?? "until_timer_ends");
-const strict = computed(() => lockKind.value === "until_timer_ends");
+const strict = computed(() => isStrictSession(props.state));
 const stopNotYet = computed(() => lockKind.value === "random_text");
 
 const pauseLocked = computed(() => strict.value);
