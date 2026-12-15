@@ -234,6 +234,24 @@
       }
     }
   },
+  "history": {
+    "ranges": "Days shown",
+    "week": "7 days",
+    "month": "30 days",
+    "pomodoros": "Pomodoros",
+    "focusTime": "Focus time",
+    "blockedAttempts": "Blocked attempts",
+    "loading": "Loading…",
+    "unavailable": "Unavailable",
+    "perDay": "Pomodoros per day",
+    "today": "Today",
+    "dayEntry": "{day}: {n} pomodoro | {day}: {n} pomodoros",
+    "noPomodoros": "No pomodoros in these days.",
+    "sessionsUnavailable": "The history couldn't be loaded. Make sure the Keitora service is running.",
+    "mostAttempted": "Most attempted",
+    "noAttempts": "No blocked attempts in these days.",
+    "attemptsUnavailable": "The blocked attempts couldn't be loaded."
+  },
   "sidebar": {
     "service": {
       "checking": "Checking the service…",
