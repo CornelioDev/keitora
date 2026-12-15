@@ -9,8 +9,8 @@
 
   Every edit is one whole list handed to `save` (lib/blocklist.ts builds it
   from the one shown, changed only as intended); the page sends it and
-  reads the list again. Adding applications is the Add application dialog
-  (T-3.8), not here.
+  reads the list again. Applications are added with the Add application
+  dialog (AddApplicationDialog.vue, T-3.8), opened from the Apps tab.
 
   While `locked`, every edit control is unavailable and points at the
   page's explanation (`lockedHint`); the tabs still work, to view the list.
@@ -22,6 +22,7 @@ import {
   EllipsisIcon,
   GlobeIcon,
   PencilIcon,
+  PlusIcon,
   Trash2Icon,
 } from "@lucide/vue";
 import { computed, ref, useId } from "vue";
@@ -41,6 +42,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   appsOf,
   sitesOf,
+  withApps,
   withBreaks,
   withException,
   withSite,
@@ -51,6 +53,7 @@ import {
 import { siteKind } from "@/lib/sitePattern";
 import type { Blocklist, Target } from "@/services/types";
 
+import AddApplicationDialog from "./AddApplicationDialog.vue";
 import AddPatternForm from "./AddPatternForm.vue";
 
 const props = defineProps<{
@@ -111,6 +114,16 @@ function addSite(pattern: string): Promise<boolean> {
 
 function addException(pattern: string): Promise<boolean> {
   return props.save(withException(props.list, pattern));
+}
+
+const addAppOpen = ref(false);
+
+function openAddApp(): void {
+  if (!props.locked) addAppOpen.value = true;
+}
+
+function addApps(targets: AppTarget[]): Promise<boolean> {
+  return props.save(withApps(props.list, targets));
 }
 </script>
 
@@ -203,6 +216,16 @@ function addException(pattern: string): Promise<boolean> {
       </TabsContent>
 
       <TabsContent value="apps" class="flex flex-col gap-3 pt-2">
+        <Button
+          variant="outline"
+          class="h-11 border-dashed aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+          :aria-disabled="locked ? 'true' : undefined"
+          :aria-describedby="locked ? lockedHint : undefined"
+          @click="openAddApp"
+        >
+          <PlusIcon aria-hidden="true" />
+          {{ t("blocklists.addApp.open") }}
+        </Button>
         <ul v-if="apps.length > 0" class="max-h-[45vh] overflow-y-auto">
           <TargetRow
             v-for="(app, index) in apps"
@@ -283,5 +306,13 @@ function addException(pattern: string): Promise<boolean> {
         @update:model-value="onBreaks"
       />
     </div>
+
+    <AddApplicationDialog
+      v-model:open="addAppOpen"
+      :list="list"
+      :submit="addApps"
+      :error="error"
+      :locked="locked"
+    />
   </Card>
 </template>

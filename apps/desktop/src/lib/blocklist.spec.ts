@@ -16,6 +16,7 @@ import {
   renamed,
   sitesOf,
   utf8Length,
+  withApps,
   withBreaks,
   withException,
   withSite,
@@ -55,6 +56,26 @@ describe("reading a list", () => {
 });
 
 describe("editing a list", () => {
+  it("adds application targets at the end, in order, as copies", () => {
+    const steam = {
+      kind: "app" as const,
+      name: "Steam",
+      ids: { windows_exe: "steam.exe", windows_path: "C:\\Steam\\steam.exe" },
+    };
+    const jot = {
+      kind: "app" as const,
+      name: "Jot",
+      ids: { windows_exe: "jot.exe" },
+    };
+    const edited = withApps(WORK, [steam, jot]);
+    expect(edited.targets).toEqual([...WORK.targets, steam, jot]);
+    expect(edited.targets[3]).not.toBe(steam);
+    expect(edited.targets[3]?.kind === "app" && edited.targets[3].ids).not.toBe(
+      steam.ids,
+    );
+    expect(withApps(WORK, [])).toEqual(WORK);
+  });
+
   it("creates an empty list from a summary", () => {
     expect(emptyList({ id: "a", name: "Reading", color: "#E5484D" })).toEqual({
       id: "a",

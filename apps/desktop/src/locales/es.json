@@ -79,7 +79,7 @@
     }
   },
   "session": {
-    "phaseAndCycle": "{phase}\u00a0· {cycle}",
+    "phaseAndCycle": "{phase} · {cycle}",
     "cycleOf": "ciclo {current} de {total}",
     "cycle": "ciclo {current}",
     "paused": "En pausa",
@@ -201,6 +201,37 @@
       "tooLong": "El servicio encontró un nombre o un sitio demasiado largo, así que no cambió nada.",
       "refused": "El servicio no aceptó este cambio, así que no cambió nada.",
       "other": "No funcionó, así que no cambió nada."
+    },
+    "addApp": {
+      "open": "Agregar aplicación",
+      "title": "Agregar aplicación",
+      "description": "Elige las aplicaciones que “{name}” bloquea durante el enfoque.",
+      "close": "Cerrar",
+      "search": "Buscar aplicaciones",
+      "searchPlaceholder": "Buscar aplicaciones…",
+      "listLabel": "Aplicaciones",
+      "loading": "Cargando tus aplicaciones…",
+      "unavailable": "No se pudieron listar tus aplicaciones. Comprueba que el servicio de Keitora esté en ejecución.",
+      "retry": "Reintentar",
+      "none": "No se encontraron aplicaciones. Aun así puedes elegir un programa con Examinar .exe…",
+      "noResults": "Ninguna aplicación coincide con tu búsqueda.",
+      "groups": {
+        "browsed": "Archivos elegidos",
+        "running": "En ejecución",
+        "installed": "Instaladas"
+      },
+      "already": "Ya en la lista",
+      "browse": "Examinar .exe…",
+      "cancel": "Cancelar",
+      "add": "Agregar | Agregar {n} | Agregar {n}",
+      "saveFailed": "No se pudieron agregar las aplicaciones, así que nada cambió.",
+      "pathErrors": {
+        "notADrivePath": "Elige un programa en una unidad de este equipo, no en una ubicación de red.",
+        "notAnExe": "Elige un programa: un archivo cuyo nombre termine en .exe.",
+        "tooLong": "La ruta de este programa es demasiado larga para que Keitora lo bloquee.",
+        "invalid": "La ruta de este programa tiene caracteres que Keitora no puede usar.",
+        "pickFailed": "No se pudo elegir el archivo. Inténtalo de nuevo."
+      }
     }
   }
 }

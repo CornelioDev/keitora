@@ -66,6 +66,16 @@ export function withSite(list: Blocklist, pattern: string): Blocklist {
   return copy;
 }
 
+/** The list with application targets added at the end, in order. */
+export function withApps(
+  list: Blocklist,
+  apps: readonly AppTarget[],
+): Blocklist {
+  const copy = copyOf(list);
+  for (const app of apps) copy.targets.push({ ...app, ids: { ...app.ids } });
+  return copy;
+}
+
 /** The list without `target` (the same object, from `list.targets`). */
 export function withoutTarget(list: Blocklist, target: Target): Blocklist {
   const index = list.targets.indexOf(target);
