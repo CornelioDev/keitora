@@ -19,6 +19,7 @@ import { listen } from "@tauri-apps/api/event";
 import type {
   BlockEvent,
   Blocklist,
+  BlocklistInput,
   BlocklistSummary,
   Page,
   PageRequest,
@@ -81,7 +82,7 @@ export function getBlocklist(id: string): Promise<Blocklist> {
 }
 
 /** Creates a blocklist or replaces the one with the same id. */
-export function upsertBlocklist(blocklist: Blocklist): Promise<void> {
+export function upsertBlocklist(blocklist: BlocklistInput): Promise<void> {
   return invoke<void>("upsert_blocklist", { blocklist });
 }
 
