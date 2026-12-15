@@ -90,7 +90,9 @@ export interface StartSessionRequest {
  * - `service_unavailable`: the service isn't running, or didn't answer;
  * - `service_untrusted`: something other than the service serves its pipe,
  *   so nothing was sent;
- * - `invalid_response`: the service's answer wasn't a valid one.
+ * - `invalid_response`: the service's answer wasn't a valid one;
+ * - `unusable_path`: the file chosen with `pick_executable` has a path
+ *   that isn't valid Unicode, so it can't be sent to the service.
  */
 export interface ServiceError {
   code:
@@ -104,6 +106,7 @@ export interface ServiceError {
     | "internal"
     | "service_unavailable"
     | "service_untrusted"
-    | "invalid_response";
+    | "invalid_response"
+    | "unusable_path";
   [detail: string]: unknown;
 }

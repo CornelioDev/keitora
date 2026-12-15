@@ -12,6 +12,9 @@
 //!   the app starts (`events`). Every request is checked with `keitora-ipc`'s
 //!   decoder before it is sent, and everything read from the pipe is decoded
 //!   by it before it reaches the interface.
+//! - It also registers one local command, which sends nothing to the
+//!   service: `pick_executable`, the native open-file dialog behind
+//!   "Browse for .exe…" (`picker`).
 //! - [`ClientConfig`] says which pipe to use and who must serve it; the
 //!   client checks who owns the pipe before it writes anything to it
 //!   (`client`).
@@ -29,6 +32,7 @@ mod commands;
 mod config;
 mod error;
 mod events;
+mod picker;
 mod wire;
 
 use std::io;
@@ -73,9 +77,9 @@ pub fn run() -> tauri::Result<()> {
     configure(tauri::Builder::default(), config).run(tauri::generate_context!())
 }
 
-/// Registers the IPC commands on `builder`, and the subscription to the
-/// service's events, which starts in the app's setup (`Builder::setup`, so
-/// it replaces any setup `builder` had).
+/// Registers the IPC commands and `pick_executable` on `builder`, and the
+/// subscription to the service's events, which starts in the app's setup
+/// (`Builder::setup`, so it replaces any setup `builder` had).
 ///
 /// The commands talk to the pipe `config` names, and only once its server is
 /// the one `config` names.
@@ -122,6 +126,7 @@ fn bindings_builder<R: Runtime>() -> tauri_specta::Builder<R> {
             commands::list_installed_apps,
             commands::get_history,
             commands::get_block_events,
+            picker::pick_executable::<R>,
         ])
         .events(tauri_specta::collect_events![wire::ServiceEvent])
 }

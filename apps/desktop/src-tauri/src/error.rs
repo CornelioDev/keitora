@@ -28,6 +28,11 @@ pub(crate) enum CommandError {
     /// request: `{ "code": "invalid_response" }`.
     #[error("the Keitora service's answer is not valid")]
     InvalidResponse,
+    /// The file the user chose in the open-file dialog has a path that
+    /// isn't valid Unicode, so it can't be sent to the service:
+    /// `{ "code": "unusable_path" }` (`pick_executable`, T-3.8).
+    #[error("the chosen file's path is not valid Unicode")]
+    UnusablePath,
 }
 
 impl CommandError {
@@ -38,6 +43,7 @@ impl CommandError {
             Self::ServiceUnavailable => "service_unavailable",
             Self::ServiceUntrusted => "service_untrusted",
             Self::InvalidResponse => "invalid_response",
+            Self::UnusablePath => "unusable_path",
         }
     }
 }
@@ -72,9 +78,10 @@ impl Serialize for CommandError {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         match self {
             Self::Protocol(error) => error.serialize(serializer),
-            Self::ServiceUnavailable | Self::ServiceUntrusted | Self::InvalidResponse => {
-                CodeOnly { code: self.code() }.serialize(serializer)
-            }
+            Self::ServiceUnavailable
+            | Self::ServiceUntrusted
+            | Self::InvalidResponse
+            | Self::UnusablePath => CodeOnly { code: self.code() }.serialize(serializer),
         }
     }
 }
@@ -112,6 +119,7 @@ mod tests {
             (CommandError::ServiceUnavailable, "service_unavailable"),
             (CommandError::ServiceUntrusted, "service_untrusted"),
             (CommandError::InvalidResponse, "invalid_response"),
+            (CommandError::UnusablePath, "unusable_path"),
         ] {
             assert_eq!(
                 serde_json::to_value(&error).expect("serializes"),
