@@ -12,9 +12,12 @@
 //
 //  - AC-11a the generated `commands` are exactly the protocol's requests but
 //    `Subscribe` (ADR-0016's twelve, plus `list_installed_apps`,
-//    `get_history` and `get_block_events`), and nothing else: no command
-//    takes a time, a clock, a pipe name or a raw frame
-//      the_generated_commands_are_exactly_the_protocol_requests
+//    `get_history` and `get_block_events`), plus one local command,
+//    `pickExecutable` → `pick_executable` (T-3.8: the native open-file
+//    dialog, which sends nothing to the service), and nothing else: no
+//    command takes a time, a clock, a pipe name or a raw frame. Amended in
+//    T-3.8, which added the local command.
+//      the_generated_commands_are_the_protocol_requests_and_pick_executable
 //  - AC-11b each generated command invokes the snake_case Tauri command with
 //    the camelCase arguments of ADR-0016, in the request's field order
 //      each_generated_command_invokes_its_tauri_command_with_camelcase_arguments
@@ -254,8 +257,8 @@ const REJECTED_SAMPLES = [
   PASCAL_EVENT satisfies ServiceEventPayload,
 ];
 
-/** Command name in the bindings → Tauri command it must invoke. */
-const COMMANDS: Record<string, string> = {
+/** Request of the protocol in the bindings → Tauri command it must invoke. */
+const PROTOCOL_COMMANDS: Record<string, string> = {
   getState: "get_state",
   startSession: "start_session",
   stopSession: "stop_session",
@@ -273,16 +276,30 @@ const COMMANDS: Record<string, string> = {
   getBlockEvents: "get_block_events",
 };
 
+/**
+ * The app's own commands, which never reach the service: the one T-3.8
+ * added, "Browse for .exe…", which opens the native open-file dialog.
+ */
+const LOCAL_COMMANDS: Record<string, string> = {
+  pickExecutable: "pick_executable",
+};
+
+/** Command name in the bindings → Tauri command it must invoke. */
+const COMMANDS: Record<string, string> = {
+  ...PROTOCOL_COMMANDS,
+  ...LOCAL_COMMANDS,
+};
+
 beforeEach(() => {
   tauri.invoke.mockClear();
   tauri.listen.mockClear();
 });
 
 describe("generated bindings (T-3.1)", () => {
-  it("the_generated_commands_are_exactly_the_protocol_requests", () => {
+  it("the_generated_commands_are_the_protocol_requests_and_pick_executable", () => {
     expect(
       Object.keys(commands).sort(),
-      "one command per request of the protocol but Subscribe, and no other",
+      "one command per request of the protocol but Subscribe, plus pickExecutable, and no other",
     ).toEqual(Object.keys(COMMANDS).sort());
   });
 
@@ -327,6 +344,7 @@ describe("generated bindings (T-3.1)", () => {
         { range: "week", page: PAGE },
       ],
       ["getBlockEvents", () => commands.getBlockEvents(PAGE), { page: PAGE }],
+      ["pickExecutable", () => commands.pickExecutable(), {}],
     ];
 
     for (const [name, call, args] of calls) {

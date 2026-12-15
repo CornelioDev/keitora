@@ -26,6 +26,12 @@ keitora-ipc.workspace = true
 # The one Win32 call the client needs, reading who owns the pipe it opened,
 # and opening the pipe itself (ADR-0012).
 keitora-sys.workspace = true
+# The native open-file dialog behind "Browse for .exe…" (`pick_executable`,
+# T-3.8). Used directly rather than through tauri-plugin-dialog, which would
+# add the plugin, tauri-plugin-fs and their permission sets for a frontend
+# that must get no dialog or file system API. Its default features are only
+# for Linux (the XDG portal and Wayland).
+rfd = { version = "0.18", default-features = false }
 serde.workspace = true
 serde_json.workspace = true
 # `specta` derives the TypeScript shape of the types the interface sees.

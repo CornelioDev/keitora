@@ -12,6 +12,9 @@
 // (`{ code, ... }`, see `ServiceError`), passed on untouched, or with a code
 // of the client's own, such as `service_unavailable`. Nothing here
 // uses the network, and no request carries a time: the service owns the clock.
+//
+// One command is the app's own and never reaches the service:
+// `pick_executable`, the native open-file dialog (T-3.8).
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -21,6 +24,7 @@ import type {
   Blocklist,
   BlocklistInput,
   BlocklistSummary,
+  InstalledApp,
   Page,
   PageRequest,
   ServiceEvent,
@@ -89,6 +93,26 @@ export function upsertBlocklist(blocklist: BlocklistInput): Promise<void> {
 /** Deletes a blocklist. */
 export function deleteBlocklist(id: string): Promise<void> {
   return invoke<void>("delete_blocklist", { id });
+}
+
+/**
+ * One page of the applications the Add application dialog offers: the
+ * user's Start Menu shortcuts and running programs, running ones first.
+ */
+export function listInstalledApps(
+  page: PageRequest,
+): Promise<Page<InstalledApp>> {
+  return invoke<Page<InstalledApp>>("list_installed_apps", { page });
+}
+
+/**
+ * Opens Windows' open-file dialog for an `.exe` file and resolves with the
+ * full path the user chose, or `null` if they cancelled. It sends nothing
+ * to the service, and takes nothing that could steer the dialog. The path
+ * is whatever the user chose: check it before using it.
+ */
+export function pickExecutable(): Promise<string | null> {
+  return invoke<string | null>("pick_executable");
 }
 
 /** One page of the sites and applications that were blocked, newest first. */

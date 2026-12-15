@@ -201,6 +201,37 @@
       "tooLong": "The service found a name or a site too long, so nothing changed.",
       "refused": "The service didn't accept this change, so nothing changed.",
       "other": "That didn't work, so nothing changed."
+    },
+    "addApp": {
+      "open": "Add application",
+      "title": "Add application",
+      "description": "Choose the apps “{name}” blocks during focus.",
+      "close": "Close",
+      "search": "Search apps",
+      "searchPlaceholder": "Search apps…",
+      "listLabel": "Apps",
+      "loading": "Loading your apps…",
+      "unavailable": "Your apps couldn't be listed. Make sure the Keitora service is running.",
+      "retry": "Try again",
+      "none": "No apps were found. You can still choose a program with Browse for .exe…",
+      "noResults": "No apps match your search.",
+      "groups": {
+        "browsed": "Chosen files",
+        "running": "Running",
+        "installed": "Installed"
+      },
+      "already": "Already in the list",
+      "browse": "Browse for .exe…",
+      "cancel": "Cancel",
+      "add": "Add | Add {n} | Add {n}",
+      "saveFailed": "The apps couldn't be added, so nothing changed.",
+      "pathErrors": {
+        "notADrivePath": "Choose a program on a drive of this computer, not in a network location.",
+        "notAnExe": "Choose a program: a file whose name ends in .exe.",
+        "tooLong": "This program's path is too long for Keitora to block it.",
+        "invalid": "This program's path has characters Keitora can't use.",
+        "pickFailed": "The file couldn't be chosen. Try again."
+      }
     }
   }
 }

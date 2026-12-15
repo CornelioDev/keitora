@@ -50,6 +50,20 @@ export const commands = {
 	getHistory: (range: HistoryRange, page: PageRequest, options?: InvokeOptions) => __TAURI_INVOKE<Page_Serialize<HistoryEntry>>("get_history", { range, page }, options),
 	/** One page of the sites and applications that were blocked, newest first. */
 	getBlockEvents: (page: PageRequest, options?: InvokeOptions) => __TAURI_INVOKE<Page_Serialize<BlockEvent>>("get_block_events", { page }, options),
+	/**
+	 * Opens the open-file dialog for an `.exe` file and resolves with its full
+	 * path, or `null` if the user cancelled or the dialog couldn't be shown.
+	 * 
+	 * The dialog is modal to `window`, the window that asked. Windows may still
+	 * return another kind of file, such as one whose name the user typed; the
+	 * interface checks what it gets.
+	 * 
+	 * # Errors
+	 * 
+	 * Rejects with `unusable_path` if the chosen path isn't valid Unicode, so
+	 * it couldn't be sent to the service.
+	 */
+	pickExecutable: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("pick_executable", undefined, options),
 };
 
 /** Events */
