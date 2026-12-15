@@ -252,7 +252,7 @@ function onThemeChosen(value: unknown): void {
               novalidate
               @submit="onSubmit"
             >
-              <div class="grid gap-4 sm:grid-cols-2">
+              <div class="grid items-start gap-4 sm:grid-cols-2">
                 <FormField
                   v-for="field in FIELDS"
                   v-slot="{ componentField }"
