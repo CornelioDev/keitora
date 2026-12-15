@@ -3,7 +3,7 @@
 <!--
   The field and Add button above a list of site patterns: the sites a list
   blocks, or its exceptions (mockup docs/assets/mockups/04-blocklists-
-  sites.png). VeeValidate with a Zod schema (docs/ui-stack.md, "Forms")
+  sites.png). VeeValidate, with a validation function (docs/ui-stack.md, "Forms"),
   checks the pattern as T-1.4's matcher would (lib/sitePattern.ts) and
   refuses one the list already has, with the message under the field; only
   a valid pattern reaches `submit`. The service checks it again, and the
@@ -15,9 +15,7 @@
 -->
 <script setup lang="ts">
 import { useForm } from "vee-validate";
-import { computed } from "vue";
 import { useI18n } from "vue-i18n";
-import { z } from "zod";
 
 import { Button } from "@/components/ui/button";
 import {
@@ -29,7 +27,6 @@ import {
 } from "@/components/ui/form";
 import { Input } from "@/components/ui/input";
 import { patternProblem, samePattern } from "@/lib/sitePattern";
-import { toTypedSchema } from "@/lib/zodTypedSchema";
 
 const props = defineProps<{
   /** The field's label, for screen readers (the placeholder shows). */
@@ -53,30 +50,22 @@ const props = defineProps<{
 
 const { t } = useI18n();
 
-// Messages are looked up when the pattern is checked, so they follow the
-// app's language.
-const schema = computed(() =>
-  toTypedSchema(
-    z.object({
-      pattern: z.string().superRefine((value, ctx) => {
-        const problem =
-          patternProblem(value) ??
-          (props.taken.some((taken) => samePattern(taken, value))
-            ? "duplicate"
-            : null);
-        if (problem !== null) {
-          ctx.addIssue({
-            code: "custom",
-            message: t(`blocklists.patternErrors.${problem}`),
-          });
-        }
-      }),
-    }),
-  ),
-);
+/**
+ * `true` for a pattern the form may send, or why not. The message is
+ * looked up when the pattern is checked, so it follows the app's language.
+ */
+function checkPattern(value: unknown): true | string {
+  const text = typeof value === "string" ? value : "";
+  const problem =
+    patternProblem(text) ??
+    (props.taken.some((taken) => samePattern(taken, text))
+      ? "duplicate"
+      : null);
+  return problem === null ? true : t(`blocklists.patternErrors.${problem}`);
+}
 
-const { handleSubmit, resetForm, isSubmitting } = useForm({
-  validationSchema: schema,
+const { handleSubmit, resetForm, isSubmitting } = useForm<{ pattern: string }>({
+  validationSchema: { pattern: checkPattern },
   initialValues: { pattern: "" },
 });
 

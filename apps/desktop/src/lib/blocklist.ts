@@ -123,6 +123,25 @@ export function newListColor(existing: readonly string[]): string {
   return free ?? LIST_COLORS[existing.length % LIST_COLORS.length];
 }
 
+/** Why a list name can't be used, for the form's message. */
+export type NameProblem = "empty" | "tooLong" | "invalid";
+
+/** Category Cc: the control characters the service refuses in a name. */
+const CONTROL = /\p{Cc}/u;
+
+/**
+ * What is wrong with a list name the user typed, or `null` if the service
+ * should accept it once trimmed: blank, longer than {@link MAX_NAME_BYTES},
+ * or with a control character.
+ */
+export function nameProblem(input: string): NameProblem | null {
+  const name = input.trim();
+  if (name === "") return "empty";
+  if (utf8Length(name) > MAX_NAME_BYTES) return "tooLong";
+  if (CONTROL.test(name)) return "invalid";
+  return null;
+}
+
 /** The number of bytes `text` takes in UTF-8, as the service counts. */
 export function utf8Length(text: string): number {
   return new TextEncoder().encode(text).length;

@@ -3,7 +3,7 @@
 <!--
   Asks for a blocklist's name: for a new list, or to rename one. The name
   is checked as the service checks it (not blank, at most 256 bytes, no
-  control character), with VeeValidate and a Zod schema, and only a valid,
+  control character, `nameProblem` in lib/blocklist.ts), with VeeValidate and a validation function, and only a valid,
   trimmed name is emitted with `submit`. The page sends the request and
   closes the dialog once it succeeded; while it is on its way the button
   can't be pressed again, and if it failed, `error` says why.
@@ -14,7 +14,6 @@
 import { useForm } from "vee-validate";
 import { watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { z } from "zod";
 
 import { Button } from "@/components/ui/button";
 import {
@@ -34,8 +33,7 @@ import {
   FormMessage,
 } from "@/components/ui/form";
 import { Input } from "@/components/ui/input";
-import { MAX_NAME_BYTES, utf8Length } from "@/lib/blocklist";
-import { toTypedSchema } from "@/lib/zodTypedSchema";
+import { nameProblem } from "@/lib/blocklist";
 
 const props = defineProps<{
   /** The dialog's title. */
@@ -62,31 +60,17 @@ const open = defineModel<boolean>("open", { required: true });
 
 const { t } = useI18n();
 
-/** Category Cc: the control characters the service refuses in a name. */
-const CONTROL = /\p{Cc}/u;
+/**
+ * `true` for a name the dialog may send, or why not. The message is looked
+ * up when the name is checked, so it follows the app's language.
+ */
+function checkName(value: unknown): true | string {
+  const problem = nameProblem(typeof value === "string" ? value : "");
+  return problem === null ? true : t(`blocklists.nameErrors.${problem}`);
+}
 
-// Messages are looked up when the name is checked, so they follow the
-// app's language.
-const { handleSubmit, resetForm } = useForm({
-  validationSchema: toTypedSchema(
-    z.object({
-      name: z
-        .string()
-        .trim()
-        .superRefine((value, ctx) => {
-          let problem: string | null = null;
-          if (value === "") problem = "empty";
-          else if (utf8Length(value) > MAX_NAME_BYTES) problem = "tooLong";
-          else if (CONTROL.test(value)) problem = "invalid";
-          if (problem !== null) {
-            ctx.addIssue({
-              code: "custom",
-              message: t(`blocklists.nameErrors.${problem}`),
-            });
-          }
-        }),
-    }),
-  ),
+const { handleSubmit, resetForm } = useForm<{ name: string }>({
+  validationSchema: { name: checkName },
   initialValues: { name: props.initialName },
 });
 
@@ -99,7 +83,7 @@ watch(
 );
 
 const onSubmit = handleSubmit(({ name }) => {
-  if (!props.pending) emit("submit", name);
+  if (!props.pending) emit("submit", name.trim());
 });
 </script>
 

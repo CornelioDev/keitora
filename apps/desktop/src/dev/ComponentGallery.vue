@@ -175,8 +175,8 @@ const tooltipTemplate = componentToString(chartConfig, ChartTooltipContent);
 
 // --- Form ----------------------------------------------------------------------
 
-// VeeValidate with a plain validation function per field. Zod schemas
-// (docs/ui-stack.md, "Forms") come with the app's first real form.
+// VeeValidate with a plain validation function per field, as the app's
+// forms do (docs/ui-stack.md, "Forms").
 interface BlocklistForm {
   name: string;
 }

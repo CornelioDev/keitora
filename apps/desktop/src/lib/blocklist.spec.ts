@@ -10,6 +10,7 @@ import {
   appsOf,
   editErrorKey,
   emptyList,
+  nameProblem,
   newListColor,
   newListId,
   renamed,
@@ -125,6 +126,19 @@ describe("newListId", () => {
 
   it("gives up rather than loop when every id it draws is taken", () => {
     expect(() => newListId(["x"], () => "x")).toThrow();
+  });
+});
+
+describe("nameProblem", () => {
+  it("accepts a name the service accepts, once trimmed", () => {
+    expect(nameProblem("  Deep work ")).toBeNull();
+    expect(nameProblem("é".repeat(128))).toBeNull();
+  });
+
+  it("names what is wrong", () => {
+    expect(nameProblem("   ")).toBe("empty");
+    expect(nameProblem("é".repeat(129))).toBe("tooLong");
+    expect(nameProblem("Deep\nwork")).toBe("invalid");
   });
 });
 
