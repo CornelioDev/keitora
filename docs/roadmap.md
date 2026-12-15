@@ -135,7 +135,7 @@ MVP phases: **F0 → F6**. Later: **F7 → F9**.
 - [x] **T-3.6** Strict-session confirmation (`AlertDialog`) with summary and end time.
 - [x] **T-3.7** **Blocklists** page: list of lists; detail with Sites / Apps / Exceptions tabs; add-site form (VeeValidate, same rules as T-1.4; Zod left out, ADR-0022); editing locked while in use by a strict session.
 - [x] **T-3.8** **Add application** dialog: `Command` search over T-2.8 results, plus "Browse for .exe".
-- [ ] **T-3.9** **Settings** page: durations, cycles, launch at login, sounds, strict by default, browser/extension status, language, theme.
+- [~] **T-3.9** **Settings** page: durations, cycles, launch at login, sounds, strict by default, browser/extension status, language, theme.
 - [ ] **T-3.10** **History** page: sessions per day (shadcn-vue `Chart`), most-attempted targets.
 - [ ] **T-3.11** Tray icon: remaining time in tooltip; menu Open / Stop (disabled when strict) / Quit UI; closing the window hides to tray.
 - [ ] **T-3.12** Native notifications (`tauri-plugin-notification`) on phase change and when an app is blocked.
