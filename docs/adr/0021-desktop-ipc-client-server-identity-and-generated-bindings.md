@@ -57,6 +57,6 @@ The `main` window's capability adds only `core:event:allow-listen` and `core:eve
 - The release rule is reasoned from `SYSTEM` token defaults and measured pipes, not yet measured on the service installed by the MSI (#196, T-6.6). The service's `pipe_sddl` names no owner or group today; naming `O:SYG:SY` would make the rule independent of token defaults.
 - Developers must run `--console` and `pnpm tauri dev` at the same elevation, or every command answers `service_untrusted`.
 - Events sent while the subscription is down are lost; screens should refetch state after a reconnect (T-3.4, T-3.5).
-- A later `.setup(...)` on the Tauri builder after `configure` replaces the subscription's setup; T-3.11 and T-3.13 must compose with it.
+- A later `.setup(...)` on the Tauri builder after `configure` replaces the subscription's setup; T-3.11 and T-3.13 must compose with it. (Settled in T-3.11: the startup is now a plugin, [ADR-0025](0025-tray-owned-by-rust-with-texts-from-the-interface.md).)
 - A new protocol request or event needs a `wire` mirror type and a regenerated `bindings.ts`.
 - `keitora-sys` gains `security::object_owner` and `Token::default_owner_sid`.
