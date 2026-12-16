@@ -265,6 +265,14 @@
       "notConnected": "Service not connected"
     }
   },
+  "tray": {
+    "open": "Open Keitora",
+    "stop": "Stop session",
+    "quit": "Quit Keitora",
+    "tooltip": "Keitora: {phase} · {time}",
+    "tooltipPaused": "Keitora: {phase} · {time} (paused)",
+    "tooltipIdle": "Keitora: no session"
+  },
   "settings": {
     "timer": {
       "title": "Timer",

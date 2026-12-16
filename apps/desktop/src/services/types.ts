@@ -33,6 +33,7 @@ export type {
   Settings,
   Target,
   TargetKind,
+  TrayTexts,
 } from "./bindings";
 
 import type {
