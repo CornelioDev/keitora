@@ -17,7 +17,10 @@
 //!
 //! Menu labels have at most [`LABEL_MAX`] units. No text may be blank or
 //! hold a control character, which a menu or a tooltip would show as a box
-//! or a line break.
+//! or a line break, or an invisible formatting one (a bidirectional control,
+//! a zero-width character, the byte order mark, or a line or paragraph
+//! separator), which could reorder or hide what the tray shows; both are
+//! refused as `control_character`.
 
 use keitora_ipc::{ProtocolError, ValidationKind};
 use serde::Deserialize;
@@ -58,8 +61,8 @@ const _: () = assert!(
 /// `tooltip` and `tooltip_paused` are templates in which the tray puts the
 /// phase's name for `{phase}` and the time left for `{time}`; the tooltip is
 /// also the menu's first line. `set_tray_texts` refuses texts that are blank,
-/// too long or hold a control character, and templates without each
-/// placeholder exactly once.
+/// too long or hold a control or invisible formatting character, and
+/// templates without each placeholder exactly once.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Type)]
 #[serde(deny_unknown_fields)]
 pub struct TrayTexts {
@@ -118,19 +121,44 @@ impl TrayTexts {
     }
 }
 
-/// Checks that `text` isn't blank, has no control character and has at most
-/// `max` UTF-16 units.
+/// Checks that `text` isn't blank, has no control or invisible formatting
+/// character and has at most `max` UTF-16 units.
+///
+/// A text of more than `max * 3` bytes is refused as too long before it is
+/// scanned: no character takes more UTF-8 bytes than three per UTF-16 unit,
+/// so such a text has more than `max` units anyway.
 fn check_text(name: &str, text: &str, max: usize) -> Result<(), ProtocolError> {
+    if text.len() > max.saturating_mul(3) {
+        return Err(refused(name, ValidationKind::TooLong));
+    }
     if text.trim().is_empty() {
         return Err(refused(name, ValidationKind::Empty));
     }
-    if text.chars().any(char::is_control) {
+    if text
+        .chars()
+        .any(|c| c.is_control() || is_invisible_format(c))
+    {
         return Err(refused(name, ValidationKind::ControlCharacter));
     }
     if text.encode_utf16().count() > max {
         return Err(refused(name, ValidationKind::TooLong));
     }
     Ok(())
+}
+
+/// Whether `c` changes how the text around it shows without showing
+/// itself: the bidirectional embeddings, overrides and isolates
+/// (U+202A–U+202E, U+2066–U+2069), the zero-width characters and direction
+/// marks (U+200B–U+200F), the byte order mark (U+FEFF), and the line and
+/// paragraph separators (U+2028, U+2029).
+fn is_invisible_format(c: char) -> bool {
+    matches!(
+        c,
+        '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{FEFF}'
+    )
 }
 
 /// The `validation` error for the text `name`.
@@ -184,6 +212,42 @@ mod tests {
             kind_of(&texts(json!({ "quit": "   " }))),
             Some(("texts.quit".to_owned(), ValidationKind::Empty))
         );
+    }
+
+    #[test]
+    fn invisible_formatting_characters_are_refused() {
+        for c in [
+            '\u{200B}', '\u{200D}', '\u{200F}', '\u{2028}', '\u{2029}', '\u{202A}', '\u{202E}',
+            '\u{2066}', '\u{2069}', '\u{FEFF}',
+        ] {
+            assert_eq!(
+                kind_of(&texts(json!({ "stop": format!("Stop{c} session") }))),
+                Some(("texts.stop".to_owned(), ValidationKind::ControlCharacter)),
+                "U+{:04X}",
+                u32::from(c)
+            );
+        }
+        // Their neighbours are ordinary punctuation and spaces.
+        for c in ['\u{2010}', '\u{2027}', '\u{202F}', '\u{2065}', '\u{206A}'] {
+            assert!(!is_invisible_format(c), "U+{:04X}", u32::from(c));
+        }
+    }
+
+    #[test]
+    fn too_many_bytes_are_too_long_before_any_scan() {
+        let blank = " ".repeat(LABEL_MAX * 3 + 1);
+        assert_eq!(
+            kind_of(&texts(json!({ "open": blank }))),
+            Some(("texts.open".to_owned(), ValidationKind::TooLong))
+        );
+        let controls = "\u{7}".repeat(LABEL_MAX * 3 + 1);
+        assert_eq!(
+            kind_of(&texts(json!({ "open": controls }))),
+            Some(("texts.open".to_owned(), ValidationKind::TooLong))
+        );
+        // Three bytes per unit, at the limit, still passes the byte check.
+        let at_limit = "€".repeat(LABEL_MAX);
+        assert_eq!(kind_of(&texts(json!({ "open": at_limit }))), None);
     }
 
     #[test]

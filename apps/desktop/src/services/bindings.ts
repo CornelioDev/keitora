@@ -517,8 +517,8 @@ ids: AppIdentifiers_Serialize };
  *  `tooltip` and `tooltip_paused` are templates in which the tray puts the
  *  phase's name for `{phase}` and the time left for `{time}`; the tooltip is
  *  also the menu's first line. `set_tray_texts` refuses texts that are blank,
- *  too long or hold a control character, and templates without each
- *  placeholder exactly once.
+ *  too long or hold a control or invisible formatting character, and
+ *  templates without each placeholder exactly once.
  */
 export type TrayTexts = {
 	/**  The menu item that shows the window: "Open Keitora". */
