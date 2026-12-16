@@ -16,6 +16,7 @@ Input: a task ID (e.g. `T-1.3`) and its test depth, **critical** or **standard**
 2. Write **acceptance tests** that encode every acceptance criterion, sized to the depth:
    - **Critical:** include the edge cases and failure paths the criteria imply.
    - **Standard:** one or two tests per criterion, the main path and the failure that matters to the user. No matrices of combinations. Reuse the existing harnesses and fixtures, and keep the total to a few hundred lines.
+   - **At both depths, never copy a harness.** If a helper or fake you need lives in another acceptance test file, move it into a module under `tests/acceptance_<topic>/` and include it from both files with `#[path = "acceptance_<topic>/<file>.rs"] mod <name>;`, as `acceptance_t2_9/harness.rs` is (`AGENTS.md`, *Writing Rust tests*). On the desktop, the T-3.1 fake pipe and mock-runtime helpers, copied into `acceptance_t3_4a.rs` and `acceptance_t3_11.rs`, move this way the next time a test needs them. Frontend specs already share `tests/acceptance/support/`.
 
    Put them only in acceptance test locations:
    - Rust: `crates/<crate>/tests/acceptance_t<phase>_<n>.rs` (e.g. `acceptance_t1_3.rs`), testing the public API.

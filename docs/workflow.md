@@ -48,9 +48,13 @@ Tests and reviews are sized to what a mistake would cost. The maintainer decided
 
 A task with both kinds of change is critical for its critical part and standard for the rest. When in doubt, choose critical. The phase gate's security review still covers everything built in the phase at full depth.
 
-Two rules apply at both depths:
+For standard tasks, the orchestrator runs `qa-engineer` and `security-reviewer` on a Sonnet model, which uses less of the session's quota; critical tasks, the developer and phase gates keep the default model. The maintainer decided this on 2026-12-16, when usage limits, not wall-clock time, were what held the pace back.
 
-- **Short briefs.** The orchestrator's brief to QA gives the task, its depth, its criteria and the specific risks already known (carry-overs from earlier reviews, open issues). It doesn't ask for open-ended lists of edge cases.
+These rules apply at both depths:
+
+- **Short briefs.** The orchestrator's brief to QA gives the task, its depth, its criteria and the specific risks already known (carry-overs from earlier reviews, open issues). It doesn't ask for open-ended lists of edge cases. The brief to the developer names the files to change and the public API the tests expect, as QA reported them, so the developer doesn't have to rediscover them.
+- **Shared harnesses.** A harness or fixture that a second acceptance test file needs is moved into a module of its own under `tests/acceptance_<topic>/` and included from each file, never copied (see [AGENTS.md](../AGENTS.md#writing-rust-tests)). Files that already hold a copy aren't rewritten just for this; the next task that needs the harness moves it.
+- **No rework for what doesn't block.** Findings that don't make QA or security FAIL (Low, Info, nits) aren't sent back to the developer as an extra round. Each goes to an issue, or to the later task it belongs to, and the report lists it.
 - **No prototypes.** QA confirms that its tests fail for the right reason from the test output alone: a compile error naming the missing item, or an assertion on the missing behavior. It doesn't build a stub, prototype or throwaway implementation, in a worktree, a scratch copy or the tests folder, to check them. If a test turns out to be wrong, the developer reports it at step 3.
 
 ### Running a group of tasks
