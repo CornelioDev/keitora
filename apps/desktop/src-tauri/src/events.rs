@@ -15,16 +15,24 @@
 //! the app follows the service when it starts or restarts later. It never
 //! sends anything to a server it doesn't trust (`crate::client::connect`).
 //! Events sent while it wasn't subscribed are lost.
+//!
+//! The tray (`crate::tray`) follows the session through this task too: each
+//! time the service accepts the subscription, the tray asks it for the state
+//! (`GetState`), as events may have been missed; it takes the state of every
+//! `state_changed`; and it forgets the state when the subscription ends.
 
 use std::time::Duration;
 
-use keitora_ipc::{Envelope, FrameReader, Message, MessageId, Request, Response, decode, encode};
+use keitora_ipc::{
+    Envelope, Event, FrameReader, Message, MessageId, Request, Response, decode, encode,
+};
 use tauri::{AppHandle, Emitter as _, Runtime};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 use crate::SERVICE_EVENT;
 use crate::client::connect;
 use crate::config::ClientConfig;
+use crate::tray;
 
 /// The delay before the first new attempt after a subscription ends or
 /// fails.
@@ -51,7 +59,10 @@ pub(crate) fn start<R: Runtime>(app: &AppHandle<R>, config: ClientConfig) {
 async fn follow<R: Runtime>(app: AppHandle<R>, config: ClientConfig) {
     let mut delay = FIRST_RETRY;
     loop {
-        if subscribe(&app, &config).await {
+        let subscribed = subscribe(&app, &config).await;
+        // What happens until the next subscription is missed.
+        tray::forget_state(&app);
+        if subscribed {
             // It worked until the connection ended: the service may only be
             // restarting.
             delay = FIRST_RETRY;
@@ -99,12 +110,16 @@ async fn subscribe<R: Runtime>(app: &AppHandle<R>, config: &ClientConfig) -> boo
         {
             match envelope.message() {
                 Message::Event(event) => {
+                    if let Event::StateChanged { state } = event {
+                        tray::state_changed(app, state.clone());
+                    }
                     // Emitting fails only if the app is gone, and then
                     // nobody is left to tell.
                     let _ = app.emit(SERVICE_EVENT, event);
                 }
                 Message::Response(Response::Subscribed) if envelope.id() == &id => {
                     subscribed = true;
+                    tray::read_state(app);
                 }
                 // The service refused the subscription: try again later.
                 Message::Response(Response::Error { .. }) if envelope.id() == &id => {

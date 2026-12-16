@@ -13,8 +13,9 @@
 // of the client's own, such as `service_unavailable`. Nothing here
 // uses the network, and no request carries a time: the service owns the clock.
 //
-// One command is the app's own and never reaches the service:
-// `pick_executable`, the native open-file dialog (T-3.8).
+// Two commands are the app's own and never reach the service:
+// `pick_executable`, the native open-file dialog (T-3.8), and
+// `set_tray_texts`, the tray's texts in the app's language (T-3.11).
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -33,6 +34,7 @@ import type {
   SessionState,
   Settings,
   StartSessionRequest,
+  TrayTexts,
 } from "./types";
 
 /** The Tauri event under which the Rust side forwards service events. */
@@ -115,6 +117,17 @@ export function listInstalledApps(
  */
 export function pickExecutable(): Promise<string | null> {
   return invoke<string | null>("pick_executable");
+}
+
+/**
+ * Gives the tray icon its texts, in the app's language: the tray is built
+ * in Rust, which has no translations. It sends nothing to the service, and
+ * rejects with a `validation` error, leaving the tray as it was, if a text
+ * is blank, too long or holds a control character, or if a tooltip
+ * template lacks `{phase}` or `{time}`.
+ */
+export function setTrayTexts(texts: TrayTexts): Promise<void> {
+  return invoke<void>("set_tray_texts", { texts });
 }
 
 /**

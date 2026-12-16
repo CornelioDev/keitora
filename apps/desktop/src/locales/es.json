@@ -265,6 +265,14 @@
       "notConnected": "Servicio no conectado"
     }
   },
+  "tray": {
+    "open": "Abrir Keitora",
+    "stop": "Detener sesión",
+    "quit": "Salir de Keitora",
+    "tooltip": "Keitora: {phase} · quedan {time}",
+    "tooltipPaused": "Keitora: {phase} en pausa · {time}",
+    "tooltipIdle": "Keitora: sin sesión"
+  },
   "settings": {
     "timer": {
       "title": "Temporizador",

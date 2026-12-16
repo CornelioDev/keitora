@@ -150,3 +150,5 @@ The visual reference for these screens is the images below, exported from the MV
 **9. Tray menu**
 
 ![Tray menu: remaining time, phase and progress at the top, strict session end time, open window action, disabled Stop and Skip actions, blocklists and close window.](assets/mockups/09-tray-menu.png)
+
+The MVP's tray (T-3.11) is Windows' native menu, built in Rust, not this panel: a disabled line with the phase and the time left (also the tooltip), Open Keitora, Stop session (disabled unless the session has no lock) and Quit Keitora. Its texts still come from `vue-i18n`, sent by `useTray`.
