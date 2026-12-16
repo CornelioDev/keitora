@@ -24,6 +24,8 @@ import type {
   Blocklist,
   BlocklistInput,
   BlocklistSummary,
+  HistoryEntry,
+  HistoryRange,
   InstalledApp,
   Page,
   PageRequest,
@@ -113,6 +115,18 @@ export function listInstalledApps(
  */
 export function pickExecutable(): Promise<string | null> {
   return invoke<string | null>("pick_executable");
+}
+
+/**
+ * One page of the sessions that ended in `range`, newest first. The service
+ * decides where the range starts (`today` at local midnight); a caller that
+ * needs whole days filters the entries itself.
+ */
+export function getHistory(
+  range: HistoryRange,
+  page: PageRequest,
+): Promise<Page<HistoryEntry>> {
+  return invoke<Page<HistoryEntry>>("get_history", { range, page });
 }
 
 /** One page of the sites and applications that were blocked, newest first. */

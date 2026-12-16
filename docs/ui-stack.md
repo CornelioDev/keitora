@@ -14,7 +14,7 @@
 | UI state | Pinia | Official Vue store |
 | Service data | `@tanstack/vue-query` | Caching and invalidation of IPC data; refetch on service events |
 | Forms | VeeValidate with validation functions (shadcn-vue `Form`) | Messages under each field, translated when checked; the rules live in `src/lib` with unit tests. Zod is left out: its core ships code that evaluates strings, which T-0.10 and the CSP forbid, and `@vee-validate/zod` needs zod 3, which has advisory GHSA-mrhx-c7xc-m3w5 |
-| Charts | shadcn-vue `Chart` (Unovis) | History screen |
+| Charts | shadcn-vue `Chart` (Unovis) | History screen. Unovis draws only the shapes; every label, count and tooltip is the app's own Vue text, never HTML strings (`componentToString`, `VisXYLabels`) or Unovis axes, which also need SVG layout that jsdom lacks |
 | Toasts | shadcn-vue `Sonner` (`vue-sonner`) | In-app feedback |
 | Utilities | VueUse | Timers, media queries, focus management |
 | i18n | `vue-i18n` | `en` and `es` from day one |
