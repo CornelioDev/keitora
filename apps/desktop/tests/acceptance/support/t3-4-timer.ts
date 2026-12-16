@@ -147,7 +147,8 @@ export interface ServiceSetup {
  * Makes the fake service answer the page's commands. `start_session`
  * succeeds; a test that needs it to fail or wait registers its own handler.
  * The history and the block events are empty (the idle Timer page shows
- * today's totals since T-3.10).
+ * today's totals since T-3.10). Launch at login (T-3.13, a local command
+ * that never reaches the service) reads off, and changing it succeeds.
  */
 export function serveService(setup: ServiceSetup = {}): void {
   const state = setup.state ?? IDLE_STATE;
@@ -159,6 +160,8 @@ export function serveService(setup: ServiceSetup = {}): void {
   tauri.on("startsession", () => null);
   tauri.on("gethistory", () => ({ items: [], next_offset: null }));
   tauri.on("getblockevents", () => ({ items: [], next_offset: null }));
+  tauri.on("getlaunchatlogin", () => false);
+  tauri.on("setlaunchatlogin", () => null);
 }
 
 /** Lets the page load what it asked the service for. */

@@ -16,10 +16,13 @@
 //    send nothing to the service: `pickExecutable` → `pick_executable`
 //    (T-3.8: the native open-file dialog), `setTrayTexts` →
 //    `set_tray_texts` (T-3.11: the tray's texts in the interface's
-//    language) and `setNotificationTexts` → `set_notification_texts`
-//    (T-3.12: the notifications' texts and the sound switch), and nothing
-//    else: no command takes a time, a clock, a pipe name or a raw frame.
-//    Amended in T-3.8, T-3.11 and T-3.12, which added the local commands.
+//    language), `setNotificationTexts` → `set_notification_texts`
+//    (T-3.12: the notifications' texts and the sound switch), and
+//    `getLaunchAtLogin` → `get_launch_at_login` and `setLaunchAtLogin` →
+//    `set_launch_at_login` (T-3.13: whether Windows starts the app at
+//    login), and nothing else: no command takes a time, a clock, a pipe name
+//    or a raw frame. Amended in T-3.8, T-3.11, T-3.12 and T-3.13, which
+//    added the local commands.
 //      the_generated_commands_are_the_protocol_requests_and_the_local_commands
 //  - AC-11b each generated command invokes the snake_case Tauri command with
 //    the camelCase arguments of ADR-0016, in the request's field order
@@ -167,6 +170,9 @@ const NOTIFICATION_TEXTS = {
 
 const SOUND = false satisfies Arg<"setNotificationTexts", 1>;
 
+/** Launch at login (T-3.13), as the Settings switch sends it. */
+const LAUNCH_AT_LOGIN = true satisfies Arg<"setLaunchAtLogin", 0>;
+
 const FOCUS_STATE = {
   phase: "focus",
   cycle: 1,
@@ -313,12 +319,16 @@ const PROTOCOL_COMMANDS: Record<string, string> = {
  * for .exe…", which opens the native open-file dialog, T-3.11's
  * `set_tray_texts`, which gives the tray its texts, and T-3.12's
  * `set_notification_texts`, which gives the notifications their texts and
- * the sound switch.
+ * the sound switch, and T-3.13's `get_launch_at_login` and
+ * `set_launch_at_login`, which read and change whether Windows starts the
+ * app at login.
  */
 const LOCAL_COMMANDS: Record<string, string> = {
   pickExecutable: "pick_executable",
   setTrayTexts: "set_tray_texts",
   setNotificationTexts: "set_notification_texts",
+  getLaunchAtLogin: "get_launch_at_login",
+  setLaunchAtLogin: "set_launch_at_login",
 };
 
 /** Command name in the bindings → Tauri command it must invoke. */
@@ -336,7 +346,7 @@ describe("generated bindings (T-3.1)", () => {
   it("the_generated_commands_are_the_protocol_requests_and_the_local_commands", () => {
     expect(
       Object.keys(commands).sort(),
-      "one command per request of the protocol but Subscribe, plus pickExecutable, setTrayTexts and setNotificationTexts, and no other",
+      "one command per request of the protocol but Subscribe, plus pickExecutable, setTrayTexts, setNotificationTexts, getLaunchAtLogin and setLaunchAtLogin, and no other",
     ).toEqual(Object.keys(COMMANDS).sort());
   });
 
@@ -391,6 +401,12 @@ describe("generated bindings (T-3.1)", () => {
         "setNotificationTexts",
         () => commands.setNotificationTexts(NOTIFICATION_TEXTS, SOUND),
         { texts: NOTIFICATION_TEXTS, sound: SOUND },
+      ],
+      ["getLaunchAtLogin", () => commands.getLaunchAtLogin(), {}],
+      [
+        "setLaunchAtLogin",
+        () => commands.setLaunchAtLogin(LAUNCH_AT_LOGIN),
+        { enabled: LAUNCH_AT_LOGIN },
       ],
     ];
 
