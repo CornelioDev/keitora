@@ -14,11 +14,12 @@
 //    `Subscribe` (ADR-0016's twelve, plus `list_installed_apps`,
 //    `get_history` and `get_block_events`), plus the local commands, which
 //    send nothing to the service: `pickExecutable` → `pick_executable`
-//    (T-3.8: the native open-file dialog) and `setTrayTexts` →
+//    (T-3.8: the native open-file dialog), `setTrayTexts` →
 //    `set_tray_texts` (T-3.11: the tray's texts in the interface's
-//    language), and nothing else: no command takes a time, a clock, a pipe
-//    name or a raw frame. Amended in T-3.8 and T-3.11, which added the local
-//    commands.
+//    language) and `setNotificationTexts` → `set_notification_texts`
+//    (T-3.12: the notifications' texts and the sound switch), and nothing
+//    else: no command takes a time, a clock, a pipe name or a raw frame.
+//    Amended in T-3.8, T-3.11 and T-3.12, which added the local commands.
 //      the_generated_commands_are_the_protocol_requests_and_the_local_commands
 //  - AC-11b each generated command invokes the snake_case Tauri command with
 //    the camelCase arguments of ADR-0016, in the request's field order
@@ -149,6 +150,22 @@ const TRAY_TEXTS = {
   tooltip_paused: "Keitora: {phase} · {time} (paused)",
   tooltip_idle: "Keitora: no session",
 } satisfies Arg<"setTrayTexts", 0>;
+
+/** The notifications' texts (T-3.12), as the English interface sends them. */
+const NOTIFICATION_TEXTS = {
+  focus_title: "Time to focus",
+  focus_body: "Your break is over.",
+  short_break_title: "Short break",
+  short_break_body: "Step away for a few minutes.",
+  long_break_title: "Long break",
+  long_break_body: "Take a longer rest.",
+  session_complete_title: "Session complete",
+  session_complete_body: "Well done: every phase ran to its end.",
+  app_blocked_title: "App blocked",
+  app_blocked_body: "{app} was closed: it's blocked during this session.",
+} satisfies Arg<"setNotificationTexts", 0>;
+
+const SOUND = false satisfies Arg<"setNotificationTexts", 1>;
 
 const FOCUS_STATE = {
   phase: "focus",
@@ -293,12 +310,15 @@ const PROTOCOL_COMMANDS: Record<string, string> = {
 
 /**
  * The app's own commands, which never reach the service: T-3.8's "Browse
- * for .exe…", which opens the native open-file dialog, and T-3.11's
- * `set_tray_texts`, which gives the tray its texts.
+ * for .exe…", which opens the native open-file dialog, T-3.11's
+ * `set_tray_texts`, which gives the tray its texts, and T-3.12's
+ * `set_notification_texts`, which gives the notifications their texts and
+ * the sound switch.
  */
 const LOCAL_COMMANDS: Record<string, string> = {
   pickExecutable: "pick_executable",
   setTrayTexts: "set_tray_texts",
+  setNotificationTexts: "set_notification_texts",
 };
 
 /** Command name in the bindings → Tauri command it must invoke. */
@@ -316,7 +336,7 @@ describe("generated bindings (T-3.1)", () => {
   it("the_generated_commands_are_the_protocol_requests_and_the_local_commands", () => {
     expect(
       Object.keys(commands).sort(),
-      "one command per request of the protocol but Subscribe, plus pickExecutable and setTrayTexts, and no other",
+      "one command per request of the protocol but Subscribe, plus pickExecutable, setTrayTexts and setNotificationTexts, and no other",
     ).toEqual(Object.keys(COMMANDS).sort());
   });
 
@@ -366,6 +386,11 @@ describe("generated bindings (T-3.1)", () => {
         "setTrayTexts",
         () => commands.setTrayTexts(TRAY_TEXTS),
         { texts: TRAY_TEXTS },
+      ],
+      [
+        "setNotificationTexts",
+        () => commands.setNotificationTexts(NOTIFICATION_TEXTS, SOUND),
+        { texts: NOTIFICATION_TEXTS, sound: SOUND },
       ],
     ];
 
