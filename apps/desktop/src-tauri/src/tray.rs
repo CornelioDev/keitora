@@ -292,15 +292,24 @@ pub(crate) fn forget_state<R: Runtime>(app: &AppHandle<R>) {
 
 /// Asks the service for the state, as the subscription has just connected
 /// and events sent before it were missed.
-pub(crate) async fn read_state<R: Runtime>(app: AppHandle<R>) {
-    let (Some(model), Some(client)) = (app.try_state::<TrayModel>(), app.try_state::<Client>())
-    else {
+///
+/// It notes how many changes the state has had before it returns, and the
+/// request runs on its own task: an event, or the end of the subscription,
+/// that comes after this call makes the answer stale, so it is dropped.
+pub(crate) fn read_state<R: Runtime>(app: &AppHandle<R>) {
+    let Some(asked_at) = app.try_state::<TrayModel>().map(|model| model.changes()) else {
         return;
     };
-    let asked_at = model.changes();
-    if let Ok(Response::State { state }) = client.request(Request::GetState).await {
-        model.state_read(state, asked_at);
-    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let (Some(model), Some(client)) = (app.try_state::<TrayModel>(), app.try_state::<Client>())
+        else {
+            return;
+        };
+        if let Ok(Response::State { state }) = client.request(Request::GetState).await {
+            model.state_read(state, asked_at);
+        }
+    });
 }
 
 /// Puts the icon in the notification area, with the app's window icon, and
@@ -550,5 +559,17 @@ mod tests {
         let asked_at = model.changes();
         model.state_read(focus(LockKind::None), asked_at);
         assert!(model.stop_allowed(), "nothing changed in between");
+    }
+
+    #[test]
+    fn a_state_read_before_the_subscription_ended_is_dropped() {
+        let model = TrayModel::default();
+        let asked_at = model.changes();
+        model.forget_state();
+        model.state_read(focus(LockKind::None), asked_at);
+        assert!(
+            !model.stop_allowed(),
+            "the answer came from a subscription that has ended"
+        );
     }
 }

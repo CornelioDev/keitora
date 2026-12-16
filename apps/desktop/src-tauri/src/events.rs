@@ -119,7 +119,7 @@ async fn subscribe<R: Runtime>(app: &AppHandle<R>, config: &ClientConfig) -> boo
                 }
                 Message::Response(Response::Subscribed) if envelope.id() == &id => {
                     subscribed = true;
-                    tauri::async_runtime::spawn(tray::read_state(app.clone()));
+                    tray::read_state(app);
                 }
                 // The service refused the subscription: try again later.
                 Message::Response(Response::Error { .. }) if envelope.id() == &id => {
