@@ -137,7 +137,7 @@ MVP phases: **F0 → F6**. Later: **F7 → F9**.
 - [x] **T-3.8** **Add application** dialog: `Command` search over T-2.8 results, plus "Browse for .exe".
 - [x] **T-3.9** **Settings** page: durations, cycles, strict by default, language, theme, blocking service status (also in the sidebar). Launch at login, sounds and browser/extension status moved to T-3.13, T-3.12 and T-4.6.
 - [x] **T-3.10** **History** page: sessions per day (shadcn-vue `Chart`), most-attempted targets; today's totals on the idle Timer page.
-- [ ] **T-3.11** Tray icon: remaining time in tooltip; menu Open / Stop (disabled when strict) / Quit UI; closing the window hides to tray.
+- [~] **T-3.11** Tray icon: remaining time in tooltip; menu Open / Stop (disabled when strict) / Quit UI; closing the window hides to tray.
 - [ ] **T-3.12** Native notifications (`tauri-plugin-notification`) on phase change and when an app is blocked; a "Sound on phase change" switch in Settings (from T-3.9).
 - [ ] **T-3.13** Launch at login (`tauri-plugin-autostart`), with its switch in Settings (from T-3.9), and single instance (`tauri-plugin-single-instance`).
 - [ ] **T-3.14** Accessibility pass: keyboard-only walkthrough of every screen, focus order, screen-reader labels, contrast check in both themes; automated checks with `axe-core` in component tests.
