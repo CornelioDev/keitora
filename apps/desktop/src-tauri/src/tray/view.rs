@@ -25,8 +25,8 @@ pub struct TrayView {
 /// The time left counts down from the state's `remaining_ms` by `elapsed`,
 /// unless the session is paused, and never goes below zero. It is shown as
 /// the app's clock shows it: `mm:ss`, rounded up to the second, with minutes
-/// past 59 not wrapped into hours. "Stop session" is enabled only as
-/// [`stop_allowed`] says.
+/// past 59 not wrapped into hours. "Stop session" is enabled only for an
+/// active session whose lock kind is `none`.
 #[must_use]
 pub fn tray_view(state: &SessionState, texts: &TrayTexts, elapsed: Duration) -> TrayView {
     let tooltip = match phase_name(state.phase, texts) {
