@@ -12,12 +12,14 @@
 //
 //  - AC-11a the generated `commands` are exactly the protocol's requests but
 //    `Subscribe` (ADR-0016's twelve, plus `list_installed_apps`,
-//    `get_history` and `get_block_events`), plus one local command,
-//    `pickExecutable` → `pick_executable` (T-3.8: the native open-file
-//    dialog, which sends nothing to the service), and nothing else: no
-//    command takes a time, a clock, a pipe name or a raw frame. Amended in
-//    T-3.8, which added the local command.
-//      the_generated_commands_are_the_protocol_requests_and_pick_executable
+//    `get_history` and `get_block_events`), plus the local commands, which
+//    send nothing to the service: `pickExecutable` → `pick_executable`
+//    (T-3.8: the native open-file dialog) and `setTrayTexts` →
+//    `set_tray_texts` (T-3.11: the tray's texts in the interface's
+//    language), and nothing else: no command takes a time, a clock, a pipe
+//    name or a raw frame. Amended in T-3.8 and T-3.11, which added the local
+//    commands.
+//      the_generated_commands_are_the_protocol_requests_and_the_local_commands
 //  - AC-11b each generated command invokes the snake_case Tauri command with
 //    the camelCase arguments of ADR-0016, in the request's field order
 //      each_generated_command_invokes_its_tauri_command_with_camelcase_arguments
@@ -134,6 +136,19 @@ const BLOCKLIST = {
 } satisfies BlocklistArg;
 
 const SETTINGS = { default_preset: PRESET } satisfies Arg<"updateSettings", 0>;
+
+/** The tray's texts (T-3.11), as the English interface sends them. */
+const TRAY_TEXTS = {
+  open: "Open Keitora",
+  stop: "Stop session",
+  quit: "Quit Keitora",
+  focus: "Focus",
+  short_break: "Short break",
+  long_break: "Long break",
+  tooltip: "Keitora: {phase} · {time}",
+  tooltip_paused: "Keitora: {phase} · {time} (paused)",
+  tooltip_idle: "Keitora: no session",
+} satisfies Arg<"setTrayTexts", 0>;
 
 const FOCUS_STATE = {
   phase: "focus",
@@ -277,11 +292,13 @@ const PROTOCOL_COMMANDS: Record<string, string> = {
 };
 
 /**
- * The app's own commands, which never reach the service: the one T-3.8
- * added, "Browse for .exe…", which opens the native open-file dialog.
+ * The app's own commands, which never reach the service: T-3.8's "Browse
+ * for .exe…", which opens the native open-file dialog, and T-3.11's
+ * `set_tray_texts`, which gives the tray its texts.
  */
 const LOCAL_COMMANDS: Record<string, string> = {
   pickExecutable: "pick_executable",
+  setTrayTexts: "set_tray_texts",
 };
 
 /** Command name in the bindings → Tauri command it must invoke. */
@@ -296,10 +313,10 @@ beforeEach(() => {
 });
 
 describe("generated bindings (T-3.1)", () => {
-  it("the_generated_commands_are_the_protocol_requests_and_pick_executable", () => {
+  it("the_generated_commands_are_the_protocol_requests_and_the_local_commands", () => {
     expect(
       Object.keys(commands).sort(),
-      "one command per request of the protocol but Subscribe, plus pickExecutable, and no other",
+      "one command per request of the protocol but Subscribe, plus pickExecutable and setTrayTexts, and no other",
     ).toEqual(Object.keys(COMMANDS).sort());
   });
 
@@ -345,6 +362,11 @@ describe("generated bindings (T-3.1)", () => {
       ],
       ["getBlockEvents", () => commands.getBlockEvents(PAGE), { page: PAGE }],
       ["pickExecutable", () => commands.pickExecutable(), {}],
+      [
+        "setTrayTexts",
+        () => commands.setTrayTexts(TRAY_TEXTS),
+        { texts: TRAY_TEXTS },
+      ],
     ];
 
     for (const [name, call, args] of calls) {
