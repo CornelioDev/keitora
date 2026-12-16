@@ -13,9 +13,10 @@
   the message says so and the typed values stay. A new default from the
   service replaces the fields only while they hold no unsaved change.
 
-  Behavior: strict mode by default, the language and the theme stay in the
-  app (src/stores/preferences.ts) and apply at once; nothing is sent to the
-  service. Strict by default only turns the Timer page's strict switch on:
+  Behavior: the sound on phase change, strict mode by default, the language
+  and the theme stay in the app (src/stores/preferences.ts) and apply at
+  once; nothing is sent to the service. The sound reaches Rust's
+  notifications through useNotifications. Strict by default only turns the Timer page's strict switch on:
   a strict start is still confirmed there.
 
   Blocking service: whether the service answers (useServiceStatus).
@@ -82,6 +83,8 @@ const serviceStatus = useServiceStatus();
 
 /** Ids that tie the labels and explanations to their controls. */
 const ids = {
+  soundLabel: useId(),
+  soundDescription: useId(),
   strictLabel: useId(),
   strictDescription: useId(),
   languageLabel: useId(),
@@ -201,6 +204,11 @@ const onSubmit = handleSubmit(async (values) => {
 
 // --- Behavior ----------------------------------------------------------------
 
+/** Turns the notifications' sound on or off (useNotifications sends it). */
+function onSoundOnPhaseChange(value: boolean): void {
+  preferences.setSoundOnPhaseChange(value);
+}
+
 /** Turns strict mode by default on or off; the Timer page follows it. */
 function onStrictByDefault(value: boolean): void {
   preferences.setStrictByDefault(value);
@@ -314,6 +322,24 @@ function onThemeChosen(value: unknown): void {
             </h2>
           </CardHeader>
           <CardContent class="flex flex-col gap-6">
+            <div class="flex items-start justify-between gap-4">
+              <div class="flex min-w-0 flex-col gap-1">
+                <p :id="ids.soundLabel" class="font-medium">
+                  {{ t("settings.behavior.soundOnPhaseChange") }}
+                </p>
+                <p :id="ids.soundDescription" class="text-muted-foreground">
+                  {{ t("settings.behavior.soundOnPhaseChangeDescription") }}
+                </p>
+              </div>
+              <Switch
+                :model-value="preferences.soundOnPhaseChange"
+                :aria-labelledby="ids.soundLabel"
+                :aria-describedby="ids.soundDescription"
+                class="mt-0.5"
+                @update:model-value="onSoundOnPhaseChange"
+              />
+            </div>
+
             <div class="flex items-start justify-between gap-4">
               <div class="flex min-w-0 flex-col gap-1">
                 <p :id="ids.strictLabel" class="font-medium">
