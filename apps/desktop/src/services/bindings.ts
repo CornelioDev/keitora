@@ -64,6 +64,15 @@ export const commands = {
 	 * it couldn't be sent to the service.
 	 */
 	pickExecutable: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("pick_executable", undefined, options),
+	/**
+	 * Takes the tray's texts in the interface's language. Sends nothing to
+	 * the service.
+	 * 
+	 * Every text is checked first (see `TrayTexts`), and texts that fail are
+	 * refused with the protocol's `validation` error, leaving the tray as it
+	 * was.
+	 */
+	setTrayTexts: (texts: TrayTexts, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_tray_texts", { texts }, options),
 };
 
 /** Events */
@@ -500,6 +509,37 @@ pattern: string } |
 name: string; 
 /**  How the application is recognized on each platform. */
 ids: AppIdentifiers_Serialize };
+
+/**
+ *  The tray's texts, in the interface's language, as `set_tray_texts` takes
+ *  them: every field a string, under its `snake_case` name.
+ * 
+ *  `tooltip` and `tooltip_paused` are templates in which the tray puts the
+ *  phase's name for `{phase}` and the time left for `{time}`; the tooltip is
+ *  also the menu's first line. `set_tray_texts` refuses texts that are blank,
+ *  too long or hold a control character, and templates without each
+ *  placeholder exactly once.
+ */
+export type TrayTexts = {
+	/**  The menu item that shows the window: "Open Keitora". */
+	open: string,
+	/**  The menu item that stops a session without a lock: "Stop session". */
+	stop: string,
+	/**  The menu item that ends the app, not the session: "Quit Keitora". */
+	quit: string,
+	/**  The name of the focus phase. */
+	focus: string,
+	/**  The name of a short break. */
+	short_break: string,
+	/**  The name of the long break. */
+	long_break: string,
+	/**  The tooltip of a running session, with `{phase}` and `{time}`. */
+	tooltip: string,
+	/**  The tooltip of a paused session, with `{phase}` and `{time}`. */
+	tooltip_paused: string,
+	/**  The tooltip when no session is running. */
+	tooltip_idle: string,
+};
 
 /* Tauri Specta runtime */
 type EventEmit<T> = [T] extends [null] ? () => Promise<void> : (payload: T) => Promise<void>;

@@ -12,9 +12,14 @@
 //!   the app starts (`events`). Every request is checked with `keitora-ipc`'s
 //!   decoder before it is sent, and everything read from the pipe is decoded
 //!   by it before it reaches the interface.
-//! - It also registers one local command, which sends nothing to the
+//! - It also registers two local commands, which send nothing to the
 //!   service: `pick_executable`, the native open-file dialog behind
-//!   "Browse for .exe…" (`picker`).
+//!   "Browse for .exe…" (`picker`), and `set_tray_texts`, the tray's texts
+//!   in the interface's language.
+//! - The tray icon (`tray`) shows the phase and the time left, and has a
+//!   menu to open the window, stop a session that has no lock ([`tray_view`]
+//!   says when) and quit the app ([`handle_tray_action`]). Closing the
+//!   window hides it; only "Quit Keitora" ends the app, never the session.
 //! - [`ClientConfig`] says which pipe to use and who must serve it; the
 //!   client checks who owns the pipe before it writes anything to it
 //!   (`client`).
@@ -33,15 +38,18 @@ mod config;
 mod error;
 mod events;
 mod picker;
+mod tray;
 mod wire;
 
 use std::io;
 use std::path::Path;
 
 use specta_typescript::Typescript;
+use tauri::plugin::TauriPlugin;
 use tauri::{Builder, Runtime};
 
 pub use config::{ClientConfig, ServerIdentity};
+pub use tray::{TrayAction, TrayTexts, TrayView, handle_tray_action, tray_view};
 
 /// The Tauri event under which the service's events reach the interface,
 /// each with the protocol's flat payload, such as
@@ -59,7 +67,8 @@ const DEV_SERVER_IN_RELEASE: &str = "this release build would load its interface
      development server instead of the files built into it; build it with \
      `pnpm tauri build`, not `cargo build --release`";
 
-/// Starts the app and blocks until its last window is closed.
+/// Starts the app and blocks until it ends, from "Quit Keitora" in the tray:
+/// closing the window only hides it.
 ///
 /// The window, its content and its permissions are configured in
 /// `tauri.conf.json` and `capabilities/`. A release build talks only to the
@@ -77,9 +86,13 @@ pub fn run() -> tauri::Result<()> {
     configure(tauri::Builder::default(), config).run(tauri::generate_context!())
 }
 
-/// Registers the IPC commands and `pick_executable` on `builder`, and the
-/// subscription to the service's events, which starts in the app's setup
-/// (`Builder::setup`, so it replaces any setup `builder` had).
+/// Registers the IPC commands and the local commands on `builder`, and a
+/// plugin that, when the app starts, subscribes to the service's events and
+/// puts the icon in the tray, and that hides the main window when it is
+/// closed.
+///
+/// The plugin leaves `builder`'s own setup alone, so the caller may add one
+/// before or after this.
 ///
 /// The commands talk to the pipe `config` names, and only once its server is
 /// the one `config` names.
@@ -88,11 +101,22 @@ pub fn configure<R: Runtime>(builder: Builder<R>, config: ClientConfig) -> Build
     let events_config = config.clone();
     builder
         .manage(client::Client::new(config))
+        .manage(tray::TrayModel::default())
         .invoke_handler(bindings.invoke_handler())
-        .setup(move |app| {
-            events::start(app.handle(), events_config);
+        .plugin(app_plugin(events_config))
+}
+
+/// The app's own plugin: what starts with the app, and what it does on the
+/// event loop's events.
+fn app_plugin<R: Runtime>(config: ClientConfig) -> TauriPlugin<R> {
+    tauri::plugin::Builder::<R>::new("keitora")
+        .setup(move |app, _api| {
+            events::start(app, config);
+            tray::build(app)?;
             Ok(())
         })
+        .on_event(tray::on_run_event)
+        .build()
 }
 
 /// Writes the `tauri-specta` bindings, exactly as committed in
@@ -127,6 +151,7 @@ fn bindings_builder<R: Runtime>() -> tauri_specta::Builder<R> {
             commands::get_history,
             commands::get_block_events,
             picker::pick_executable::<R>,
+            tray::set_tray_texts,
         ])
         .events(tauri_specta::collect_events![wire::ServiceEvent])
 }
