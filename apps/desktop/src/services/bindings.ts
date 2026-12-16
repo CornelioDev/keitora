@@ -73,6 +73,15 @@ export const commands = {
 	 * was.
 	 */
 	setTrayTexts: (texts: TrayTexts, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_tray_texts", { texts }, options),
+	/**
+	 * Takes the notifications' texts in the interface's language, and whether
+	 * phase and completion notices play a sound. Sends nothing to the service.
+	 * 
+	 * Every text is checked first (see `NotificationTexts`), and texts that
+	 * fail are refused with the protocol's `validation` error, leaving the
+	 * texts and the sound in use as they were.
+	 */
+	setNotificationTexts: (texts: NotificationTexts, sound: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_notification_texts", { texts, sound }, options),
 };
 
 /** Events */
@@ -275,6 +284,40 @@ export type LockKind =
 { kind: "random_text"; 
 /**  How many characters. */
 len: number };
+
+/**
+ *  The notifications' texts, in the interface's language, as
+ *  `set_notification_texts` takes them: every field a string, under its
+ *  `snake_case` name, and no other field.
+ * 
+ *  `app_blocked_body` is a template in which the program's name takes the
+ *  place of `{app}`. `set_notification_texts` refuses texts that are blank,
+ *  too long or hold a control or invisible formatting character, as
+ *  `set_tray_texts` does, and an `app_blocked_body` without `{app}` exactly
+ *  once.
+ */
+export type NotificationTexts = {
+	/**  The title when a break ends: "Time to focus". */
+	focus_title: string,
+	/**  The body when a break ends. */
+	focus_body: string,
+	/**  The title when a short break starts. */
+	short_break_title: string,
+	/**  The body when a short break starts. */
+	short_break_body: string,
+	/**  The title when the long break starts. */
+	long_break_title: string,
+	/**  The body when the long break starts. */
+	long_break_body: string,
+	/**  The title when a session completes. */
+	session_complete_title: string,
+	/**  The body when a session completes. */
+	session_complete_body: string,
+	/**  The title when a blocked program is closed. */
+	app_blocked_title: string,
+	/**  The body when a blocked program is closed, with `{app}` once. */
+	app_blocked_body: string,
+};
 
 /**  How a session ended. */
 export type Outcome = 

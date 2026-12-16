@@ -45,6 +45,10 @@ specta-typescript = "0.0.16"
 # the app its icon and menu in the notification area (`tray`, T-3.11).
 tauri = { version = "2.13", features = ["specta", "tray-icon"] }
 tauri-specta = { version = "=2.0.0-rc.30", features = ["derive", "typescript"] }
+# Windows toasts on a phase change, a completed session and a blocked app
+# (`notify`, T-3.12). Only its Rust API is used: the interface gets no
+# `notification:*` permission (capabilities/default.json).
+tauri-plugin-notification = "2"
 thiserror.workspace = true
 # The client's I/O on Tauri's runtime: `net` and `io-util` for the pipe, `time`
 # for its timeouts and retries, `sync` for the limit on requests in flight.

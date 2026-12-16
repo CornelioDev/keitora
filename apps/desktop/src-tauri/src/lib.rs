@@ -12,14 +12,18 @@
 //!   the app starts (`events`). Every request is checked with `keitora-ipc`'s
 //!   decoder before it is sent, and everything read from the pipe is decoded
 //!   by it before it reaches the interface.
-//! - It also registers two local commands, which send nothing to the
+//! - It also registers three local commands, which send nothing to the
 //!   service: `pick_executable`, the native open-file dialog behind
-//!   "Browse for .exe…" (`picker`), and `set_tray_texts`, the tray's texts
-//!   in the interface's language.
+//!   "Browse for .exe…" (`picker`), `set_tray_texts`, the tray's texts in
+//!   the interface's language, and `set_notification_texts`, the
+//!   notifications' texts and the "Sound on phase change" switch.
 //! - The tray icon (`tray`) shows the phase and the time left, and has a
 //!   menu to open the window, stop a session that has no lock ([`tray_view`]
 //!   says when) and quit the app ([`handle_tray_action`]). Closing the
 //!   window hides it; only "Quit Keitora" ends the app, never the session.
+//! - Windows notifications (`notify`, through `tauri-plugin-notification`)
+//!   tell of a new phase, a completed session and a closed program;
+//!   [`Notifier`] decides when.
 //! - [`ClientConfig`] says which pipe to use and who must serve it; the
 //!   client checks who owns the pipe before it writes anything to it
 //!   (`client`).
@@ -37,6 +41,7 @@ mod commands;
 mod config;
 mod error;
 mod events;
+mod notify;
 mod picker;
 mod tray;
 mod wire;
@@ -49,6 +54,7 @@ use tauri::plugin::TauriPlugin;
 use tauri::{Builder, Runtime};
 
 pub use config::{ClientConfig, ServerIdentity};
+pub use notify::{Notice, NotificationTexts, Notifier, notice_for};
 pub use tray::{TrayAction, TrayTexts, TrayView, handle_tray_action, tray_view};
 
 /// The Tauri event under which the service's events reach the interface,
@@ -86,7 +92,8 @@ pub fn run() -> tauri::Result<()> {
     configure(tauri::Builder::default(), config).run(tauri::generate_context!())
 }
 
-/// Registers the IPC commands and the local commands on `builder`, and a
+/// Registers the IPC commands and the local commands on `builder`,
+/// `tauri-plugin-notification`, through which the notices are shown, and a
 /// plugin that, when the app starts, subscribes to the service's events and
 /// puts the icon in the tray, and that hides the main window when it is
 /// closed.
@@ -102,7 +109,9 @@ pub fn configure<R: Runtime>(builder: Builder<R>, config: ClientConfig) -> Build
     builder
         .manage(client::Client::new(config))
         .manage(tray::TrayModel::default())
+        .manage(notify::AppNotifier::default())
         .invoke_handler(bindings.invoke_handler())
+        .plugin(tauri_plugin_notification::init())
         .plugin(app_plugin(events_config))
 }
 
@@ -152,6 +161,7 @@ fn bindings_builder<R: Runtime>() -> tauri_specta::Builder<R> {
             commands::get_block_events,
             picker::pick_executable::<R>,
             tray::set_tray_texts,
+            notify::set_notification_texts,
         ])
         .events(tauri_specta::collect_events![wire::ServiceEvent])
 }

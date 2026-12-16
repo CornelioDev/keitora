@@ -20,6 +20,8 @@
 //! time the service accepts the subscription, the tray asks it for the state
 //! (`GetState`), as events may have been missed; it takes the state of every
 //! `state_changed`; and it forgets the state when the subscription ends.
+//! The notifications (`crate::notify`) do the same with the phase, and every
+//! event is offered to them: those that get a notice show it as a toast.
 
 use std::time::Duration;
 
@@ -32,7 +34,7 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use crate::SERVICE_EVENT;
 use crate::client::connect;
 use crate::config::ClientConfig;
-use crate::tray;
+use crate::{notify, tray};
 
 /// The delay before the first new attempt after a subscription ends or
 /// fails.
@@ -62,6 +64,7 @@ async fn follow<R: Runtime>(app: AppHandle<R>, config: ClientConfig) {
         let subscribed = subscribe(&app, &config).await;
         // What happens until the next subscription is missed.
         tray::forget_state(&app);
+        notify::forget_state(&app);
         if subscribed {
             // It worked until the connection ended: the service may only be
             // restarting.
@@ -113,6 +116,9 @@ async fn subscribe<R: Runtime>(app: &AppHandle<R>, config: &ClientConfig) -> boo
                     if let Event::StateChanged { state } = event {
                         tray::state_changed(app, state.clone());
                     }
+                    if let Some(notice) = notify::notice_for(app, event) {
+                        notify::show(app, notice);
+                    }
                     // Emitting fails only if the app is gone, and then
                     // nobody is left to tell.
                     let _ = app.emit(SERVICE_EVENT, event);
@@ -120,6 +126,7 @@ async fn subscribe<R: Runtime>(app: &AppHandle<R>, config: &ClientConfig) -> boo
                 Message::Response(Response::Subscribed) if envelope.id() == &id => {
                     subscribed = true;
                     tray::read_state(app);
+                    notify::read_state(app);
                 }
                 // The service refused the subscription: try again later.
                 Message::Response(Response::Error { .. }) if envelope.id() == &id => {
