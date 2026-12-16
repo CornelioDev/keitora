@@ -17,8 +17,8 @@ import {
  * there on every change. Nothing here is sent to the service.
  *
  * The store only keeps the choices; the app shell applies the theme, the
- * Settings page switches the language, and the `ui` store follows strict
- * by default.
+ * Settings page switches the language, the `ui` store follows strict by
+ * default, and useNotifications gives Rust the sound choice.
  */
 export const usePreferencesStore = defineStore("preferences", () => {
   const stored = readPreferences(webStorage());
@@ -29,6 +29,8 @@ export const usePreferencesStore = defineStore("preferences", () => {
   const theme = ref<ThemePreference>(stored.theme);
   /** Whether the Timer page's strict switch starts on. */
   const strictByDefault = ref(stored.strictByDefault);
+  /** Whether a phase change plays a sound (useNotifications). */
+  const soundOnPhaseChange = ref(stored.soundOnPhaseChange);
 
   function setLanguage(value: LanguagePreference): void {
     language.value = value;
@@ -45,12 +47,19 @@ export const usePreferencesStore = defineStore("preferences", () => {
     savePreference(webStorage(), "strictByDefault", value);
   }
 
+  function setSoundOnPhaseChange(value: boolean): void {
+    soundOnPhaseChange.value = value;
+    savePreference(webStorage(), "soundOnPhaseChange", value);
+  }
+
   return {
     language,
     theme,
     strictByDefault,
+    soundOnPhaseChange,
     setLanguage,
     setTheme,
     setStrictByDefault,
+    setSoundOnPhaseChange,
   };
 });

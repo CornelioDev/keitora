@@ -21,6 +21,9 @@
 //! a zero-width character, the byte order mark, or a line or paragraph
 //! separator), which could reorder or hide what the tray shows; both are
 //! refused as `control_character`.
+//!
+//! The notifications' texts (`crate::notify`) pass the same checks:
+//! [`check_text`] and [`refused`] serve both.
 
 use keitora_ipc::{ProtocolError, ValidationKind};
 use serde::Deserialize;
@@ -127,7 +130,7 @@ impl TrayTexts {
 /// A text of more than `max * 3` bytes is refused as too long before it is
 /// scanned: no character takes more UTF-8 bytes than three per UTF-16 unit,
 /// so such a text has more than `max` units anyway.
-fn check_text(name: &str, text: &str, max: usize) -> Result<(), ProtocolError> {
+pub(crate) fn check_text(name: &str, text: &str, max: usize) -> Result<(), ProtocolError> {
     if text.len() > max.saturating_mul(3) {
         return Err(refused(name, ValidationKind::TooLong));
     }
@@ -151,7 +154,7 @@ fn check_text(name: &str, text: &str, max: usize) -> Result<(), ProtocolError> {
 /// (U+202A–U+202E, U+2066–U+2069), the zero-width characters and direction
 /// marks (U+200B–U+200F), the byte order mark (U+FEFF), and the line and
 /// paragraph separators (U+2028, U+2029).
-fn is_invisible_format(c: char) -> bool {
+pub(crate) fn is_invisible_format(c: char) -> bool {
     matches!(
         c,
         '\u{200B}'..='\u{200F}'
@@ -162,7 +165,7 @@ fn is_invisible_format(c: char) -> bool {
 }
 
 /// The `validation` error for the text `name`.
-fn refused(name: &str, kind: ValidationKind) -> ProtocolError {
+pub(crate) fn refused(name: &str, kind: ValidationKind) -> ProtocolError {
     ProtocolError::Validation {
         field: format!("texts.{name}"),
         kind,

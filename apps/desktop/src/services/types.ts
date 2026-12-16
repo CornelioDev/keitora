@@ -23,6 +23,7 @@ export type {
   HistoryRange,
   InstalledApp_Serialize as InstalledApp,
   LockKind,
+  NotificationTexts,
   Outcome,
   Page_Serialize as Page,
   PageRequest,

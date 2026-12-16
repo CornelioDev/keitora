@@ -13,9 +13,10 @@
 // of the client's own, such as `service_unavailable`. Nothing here
 // uses the network, and no request carries a time: the service owns the clock.
 //
-// Two commands are the app's own and never reach the service:
-// `pick_executable`, the native open-file dialog (T-3.8), and
-// `set_tray_texts`, the tray's texts in the app's language (T-3.11).
+// Three commands are the app's own and never reach the service:
+// `pick_executable`, the native open-file dialog (T-3.8), `set_tray_texts`,
+// the tray's texts in the app's language (T-3.11), and
+// `set_notification_texts`, the notifications' texts and sound (T-3.12).
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -28,6 +29,7 @@ import type {
   HistoryEntry,
   HistoryRange,
   InstalledApp,
+  NotificationTexts,
   Page,
   PageRequest,
   ServiceEvent,
@@ -128,6 +130,21 @@ export function pickExecutable(): Promise<string | null> {
  */
 export function setTrayTexts(texts: TrayTexts): Promise<void> {
   return invoke<void>("set_tray_texts", { texts });
+}
+
+/**
+ * Gives the notifications their texts, in the app's language, and whether
+ * a phase change or a completed session plays Windows' notification sound:
+ * the notifications are shown by Rust, which has no translations. It sends
+ * nothing to the service, and rejects with a `validation` error, leaving
+ * the texts and the sound as they were, if a text is blank, too long or
+ * holds a control character, or if `app_blocked_body` lacks `{app}`.
+ */
+export function setNotificationTexts(
+  texts: NotificationTexts,
+  sound: boolean,
+): Promise<void> {
+  return invoke<void>("set_notification_texts", { texts, sound });
 }
 
 /**

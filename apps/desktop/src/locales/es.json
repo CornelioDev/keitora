@@ -273,6 +273,18 @@
     "tooltipPaused": "Keitora: {phase} en pausa · {time}",
     "tooltipIdle": "Keitora: sin sesión"
   },
+  "notifications": {
+    "focusTitle": "Hora de concentrarse",
+    "focusBody": "Tu descanso ha terminado.",
+    "shortBreakTitle": "Descanso corto",
+    "shortBreakBody": "Aléjate unos minutos.",
+    "longBreakTitle": "Descanso largo",
+    "longBreakBody": "Te has ganado un descanso más largo.",
+    "sessionCompleteTitle": "Sesión completada",
+    "sessionCompleteBody": "Bien hecho: todas las fases llegaron a su fin.",
+    "appBlockedTitle": "Aplicación bloqueada",
+    "appBlockedBody": "Se cerró {app}: está bloqueada durante esta sesión."
+  },
   "settings": {
     "timer": {
       "title": "Temporizador",
@@ -295,6 +307,8 @@
       "title": "Comportamiento",
       "strictByDefault": "Modo estricto por defecto",
       "strictByDefaultDescription": "El temporizador empieza con el modo estricto activado. Aun así confirmas cada sesión estricta antes de que empiece.",
+      "soundOnPhaseChange": "Sonido al cambiar de fase",
+      "soundOnPhaseChangeDescription": "La notificación de una nueva fase, o de una sesión completada, reproduce el sonido de notificación de Windows.",
       "language": "Idioma",
       "theme": "Tema"
     },

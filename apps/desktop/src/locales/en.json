@@ -273,6 +273,18 @@
     "tooltipPaused": "Keitora: {phase} · {time} (paused)",
     "tooltipIdle": "Keitora: no session"
   },
+  "notifications": {
+    "focusTitle": "Time to focus",
+    "focusBody": "Your break is over.",
+    "shortBreakTitle": "Short break",
+    "shortBreakBody": "Step away for a few minutes.",
+    "longBreakTitle": "Long break",
+    "longBreakBody": "You've earned a longer rest.",
+    "sessionCompleteTitle": "Session complete",
+    "sessionCompleteBody": "Well done: every phase ran to its end.",
+    "appBlockedTitle": "App blocked",
+    "appBlockedBody": "{app} was closed: it's blocked during this session."
+  },
   "settings": {
     "timer": {
       "title": "Timer",
@@ -295,6 +307,8 @@
       "title": "Behavior",
       "strictByDefault": "Strict mode by default",
       "strictByDefaultDescription": "The Timer page starts with strict mode on. You still confirm each strict session before it starts.",
+      "soundOnPhaseChange": "Sound on phase change",
+      "soundOnPhaseChangeDescription": "The notification of a new phase, or of a completed session, plays Windows' notification sound.",
       "language": "Language",
       "theme": "Theme"
     },

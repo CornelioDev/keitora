@@ -51,11 +51,13 @@ describe("readPreferences", () => {
     savePreference(storage, "language", "es");
     savePreference(storage, "theme", "dark");
     savePreference(storage, "strictByDefault", true);
+    savePreference(storage, "soundOnPhaseChange", false);
 
     expect(readPreferences(storage)).toEqual({
       language: "es",
       theme: "dark",
       strictByDefault: true,
+      soundOnPhaseChange: false,
     });
   });
 
@@ -64,6 +66,7 @@ describe("readPreferences", () => {
       [PREFERENCE_KEYS.language]: "fr",
       [PREFERENCE_KEYS.theme]: "Dark",
       [PREFERENCE_KEYS.strictByDefault]: "yes",
+      [PREFERENCE_KEYS.soundOnPhaseChange]: "no",
     });
 
     expect(readPreferences(storage)).toEqual(DEFAULT_PREFERENCES);

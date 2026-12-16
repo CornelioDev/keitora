@@ -41,6 +41,7 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, Tray
 use tauri::{AppHandle, Manager as _, RunEvent, Runtime, State, WindowEvent};
 
 pub use texts::TrayTexts;
+pub(crate) use texts::{check_text, is_invisible_format, refused};
 pub use view::{TrayView, tray_view};
 
 use crate::client::Client;

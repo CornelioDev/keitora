@@ -2,12 +2,12 @@
 
 /**
  * The choices of the Settings page that stay in the app, not in the
- * service: the language, the theme and whether the Timer page starts with
- * strict mode on. They live in the webview's `localStorage`, which only
+ * service: the language, the theme, whether the Timer page starts with
+ * strict mode on, and whether a phase change plays a sound. They live in the webview's `localStorage`, which only
  * this app reads, and are read once when the app starts.
  *
  * What is stored is treated as untrusted: a missing, unknown or malformed
- * value means the default (System, or off), and a storage that can't be
+ * value means the default (System, off for strict mode, on for the sound), and a storage that can't be
  * read or written is ignored rather than stopping the app.
  */
 
@@ -33,6 +33,11 @@ export interface Preferences {
   theme: ThemePreference;
   /** Whether the Timer page's strict switch starts on. */
   strictByDefault: boolean;
+  /**
+   * Whether a phase change, or a completed session, plays Windows'
+   * notification sound.
+   */
+  soundOnPhaseChange: boolean;
 }
 
 /** The choices of a first start, or of anything that can't be read. */
@@ -40,6 +45,7 @@ export const DEFAULT_PREFERENCES: Readonly<Preferences> = {
   language: "system",
   theme: "system",
   strictByDefault: false,
+  soundOnPhaseChange: true,
 };
 
 /** The `localStorage` key of each choice. */
@@ -47,6 +53,7 @@ export const PREFERENCE_KEYS: Readonly<Record<keyof Preferences, string>> = {
   language: "keitora.language",
   theme: "keitora.theme",
   strictByDefault: "keitora.strictByDefault",
+  soundOnPhaseChange: "keitora.soundOnPhaseChange",
 };
 
 /** Whether `value` is a language choice. */
@@ -95,12 +102,15 @@ export function readPreferences(
   const language = readItem(storage, PREFERENCE_KEYS.language);
   const theme = readItem(storage, PREFERENCE_KEYS.theme);
   const strict = readItem(storage, PREFERENCE_KEYS.strictByDefault);
+  const sound = readItem(storage, PREFERENCE_KEYS.soundOnPhaseChange);
   return {
     language: isLanguagePreference(language)
       ? language
       : DEFAULT_PREFERENCES.language,
     theme: isThemePreference(theme) ? theme : DEFAULT_PREFERENCES.theme,
     strictByDefault: strict === "true",
+    // On unless it was turned off.
+    soundOnPhaseChange: sound !== "false",
   };
 }
 
