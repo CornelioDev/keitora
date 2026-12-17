@@ -8,6 +8,9 @@ import { useSidebar } from './utils'
 
 const props = defineProps<{
   class?: HTMLAttributes['class']
+  // Keitora: the button's name comes from the caller, already translated,
+  // instead of a hard-coded "Toggle Sidebar" (T-3.14).
+  label?: string
 }>()
 
 const { toggleSidebar } = useSidebar()
@@ -23,6 +26,6 @@ const { toggleSidebar } = useSidebar()
     @click="toggleSidebar"
   >
     <PanelLeftIcon class="cn-rtl-flip" />
-    <span class="sr-only">Toggle Sidebar</span>
+    <span class="sr-only">{{ label }}</span>
   </Button>
 </template>

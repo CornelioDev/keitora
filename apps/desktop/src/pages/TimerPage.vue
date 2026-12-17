@@ -234,6 +234,14 @@ const confirmError = computed(() =>
   confirmTried.value ? startError.value : null,
 );
 
+/**
+ * The start error the page shows: none while the open confirmation shows
+ * it, so that it is announced once (one `role="alert"`).
+ */
+const pageStartError = computed(() =>
+  confirming.value && confirmError.value !== null ? null : startError.value,
+);
+
 function onStart(): void {
   if (!canStart.value) return;
   if (ui.strictRequested) {
@@ -437,7 +445,7 @@ async function onConfirmStrict(): Promise<void> {
               <p :id="ids.strictTitle" class="font-medium">
                 {{ t("timer.strictTitle") }}
               </p>
-              <p :id="ids.strictDescription" class="text-muted-foreground">
+              <p :id="ids.strictDescription" class="text-foreground/65">
                 {{ t("timer.strictDescription") }}
               </p>
             </div>
@@ -462,11 +470,11 @@ async function onConfirmStrict(): Promise<void> {
               {{ t("timer.start") }}
             </Button>
             <p
-              v-if="startError !== null"
+              v-if="pageStartError !== null"
               role="alert"
               class="text-destructive text-sm"
             >
-              {{ startError }}
+              {{ pageStartError }}
             </p>
             <p class="text-muted-foreground text-center text-sm">
               {{ estimatedEndText }}

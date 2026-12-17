@@ -15,7 +15,8 @@
   works the same.
 
   The confirm action stays unavailable until the acknowledgment is checked,
-  which it never is when the dialog opens, nor after the blocklist (or its
+  and until then points at it (`aria-describedby`) to say why. It is never
+  checked when the dialog opens, nor after the blocklist (or its
   name) or the preset it sums up changes while open. Confirming only emits `confirm`:
   the page sends the request, and closes the dialog once it succeeded.
   Cancel and Escape close it; a click outside does nothing (the default of
@@ -68,7 +69,7 @@ const open = defineModel<boolean>("open", { required: true });
 const { t } = useI18n();
 const { formatDuration, formatTimeOfDay, shownHour } = useTimeFormat();
 
-const ids = { acknowledge: useId() };
+const ids = { acknowledge: useId(), acknowledgeLabel: useId() };
 const acknowledged = ref(false);
 
 // Every opening asks for the acknowledgment again, and so does any change
@@ -181,7 +182,11 @@ function onConfirm(): void {
           v-model="acknowledged"
           class="data-checked:bg-strict data-checked:border-strict data-checked:text-strict-foreground dark:data-checked:bg-strict"
         />
-        <Label :for="ids.acknowledge" class="font-normal">
+        <Label
+          :id="ids.acknowledgeLabel"
+          :for="ids.acknowledge"
+          class="font-normal"
+        >
           {{ t("timer.strictConfirm.acknowledge") }}
         </Label>
       </div>
@@ -197,6 +202,7 @@ function onConfirm(): void {
         <Button
           class="bg-strict text-strict-foreground hover:bg-strict/90 aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
           :aria-disabled="canConfirm ? undefined : 'true'"
+          :aria-describedby="acknowledged ? undefined : ids.acknowledgeLabel"
           @click="onConfirm"
         >
           <LockIcon aria-hidden="true" />

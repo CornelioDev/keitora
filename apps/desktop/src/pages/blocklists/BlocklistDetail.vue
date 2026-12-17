@@ -172,13 +172,13 @@ function addApps(targets: AppTarget[]): Promise<boolean> {
 
     <Tabs v-model="tab">
       <TabsList class="self-start">
-        <TabsTrigger value="sites" class="px-3">
+        <TabsTrigger value="sites" class="text-foreground/65 px-3">
           {{ t("blocklists.tabs.sites", { n: sites.length }) }}
         </TabsTrigger>
-        <TabsTrigger value="apps" class="px-3">
+        <TabsTrigger value="apps" class="text-foreground/65 px-3">
           {{ t("blocklists.tabs.apps", { n: apps.length }) }}
         </TabsTrigger>
-        <TabsTrigger value="exceptions" class="px-3">
+        <TabsTrigger value="exceptions" class="text-foreground/65 px-3">
           {{ t("blocklists.tabs.exceptions", { n: list.exceptions.length }) }}
         </TabsTrigger>
       </TabsList>

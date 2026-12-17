@@ -90,4 +90,15 @@ describe("StrictConfirmDialog", () => {
 
     expect(checkbox().getAttribute("aria-checked")).toBe("true");
   });
+
+  it("stops pointing the confirm button at the acknowledgment once checked", async () => {
+    await openAcknowledged();
+
+    const confirm = [...document.querySelectorAll("button")].find((button) =>
+      /start strict/i.test(button.textContent ?? ""),
+    );
+    expect(confirm).toBeDefined();
+    expect(confirm?.getAttribute("aria-disabled")).toBeNull();
+    expect(confirm?.hasAttribute("aria-describedby")).toBe(false);
+  });
 });
