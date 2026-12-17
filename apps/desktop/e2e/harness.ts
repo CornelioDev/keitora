@@ -392,38 +392,52 @@ function devToolsPortFiles(folder: string): string[] {
     .map((name) => path.join(folder, name));
 }
 
-/** Windows' Application log errors of the last `minutes`, as text. */
-function recentApplicationErrors(minutes: number): string {
-  const env: NodeJS.ProcessEnv = { ...process.env };
-  delete env.PSModulePath;
+/** `tasklist /v` rows (CSV) of the processes that match `filter`. */
+function tasks(filter: string): string {
   try {
     return execFileSync(
-      path.join(SYSTEM32, "WindowsPowerShell", "v1.0", "powershell.exe"),
-      [
-        "-NoProfile",
-        "-NonInteractive",
-        "-Command",
-        `Get-WinEvent -FilterHashtable @{LogName='Application'; Level=1,2; StartTime=(Get-Date).AddMinutes(-${minutes})} -ErrorAction SilentlyContinue | Select-Object -First 10 | Format-List TimeCreated,ProviderName,Id,Message | Out-String -Width 200; exit 0`,
-      ],
-      { encoding: "utf8", env },
+      path.join(SYSTEM32, "tasklist.exe"),
+      ["/v", "/fo", "csv", "/nh", "/fi", filter],
+      { encoding: "utf8" },
     ).trim();
   } catch (error) {
-    return `(couldn't read the event log: ${String(error)})`;
+    return `(tasklist failed: ${String(error)})`;
   }
+}
+
+/** The files below `folder`, two levels deep, one per line. */
+function listing(folder: string): string {
+  if (!fs.existsSync(folder)) return `(${folder} doesn't exist)`;
+  return fs
+    .readdirSync(folder, { recursive: true, encoding: "utf8" })
+    .filter((name) => name.split(path.sep).length <= 2)
+    .join("\n");
+}
+
+/** The first `count` warnings and errors of a Chromium log, then its last lines. */
+function chromiumLogSummary(file: string, count: number): string {
+  if (!fs.existsSync(file)) return `(no ${file})`;
+  const lines = fs.readFileSync(file, "utf8").split(/\r?\n/);
+  const problems = lines.filter((line) => /:(WARNING|ERROR|FATAL):/.test(line));
+  return [...problems.slice(0, count), "...", ...lines.slice(-count)].join(
+    "\n",
+  );
 }
 
 /**
  * After a failed run, starts the app on its own for a few seconds, with the
- * environment msedgedriver gives it, and prints what it wrote, whether it
- * still ran, whether WebView2 opened its DevTools port (what msedgedriver
- * waits for), and recent errors in Windows' Application log. msedgedriver
- * starts the app without showing its output, so this is how to tell an app
- * that can't start from a test that failed.
+ * environment msedgedriver gives it plus WebView2's own logging, and prints
+ * what it wrote, whether it still ran, whether WebView2 opened its DevTools
+ * port (what msedgedriver waits for), the WebView2 processes and the
+ * session they run in, and WebView2's log. msedgedriver starts the app
+ * without showing its output, so this is how to tell an app that can't
+ * start from a test that failed.
  */
 async function diagnoseAppStart(folder: string): Promise<void> {
   const log = path.join(folder, "app-output.log");
+  const browserLog = path.join(folder, "webview2.log");
   const out = fs.openSync(log, "w");
-  const before = new Set(devToolsPortFiles(WEBVIEW_DATA));
+  const started = Date.now();
   let app: ChildProcess;
   try {
     app = start(DESKTOP_EXE, [], {
@@ -431,15 +445,18 @@ async function diagnoseAppStart(folder: string): Promise<void> {
       env: {
         ...process.env,
         TAURI_WEBVIEW_AUTOMATION: "true",
-        WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:
-          "--remote-debugging-port=0 --accept-lang=en-US",
+        WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=0 --accept-lang=en-US --enable-logging --v=0 --log-file="${browserLog}"`,
       },
     });
   } finally {
     fs.closeSync(out);
   }
   const ended = await exited(app, DIAGNOSIS_MS);
-  const ports = devToolsPortFiles(WEBVIEW_DATA).filter((p) => !before.has(p));
+  const ports = devToolsPortFiles(WEBVIEW_DATA).filter(
+    (file) => fs.statSync(file).mtimeMs >= started,
+  );
+  const appTask = tasks(`PID eq ${app.pid ?? 0}`);
+  const browsers = tasks("IMAGENAME eq msedgewebview2.exe");
   killTree(app);
   await exited(app, WAIT_MS);
   const lines = [
@@ -452,10 +469,19 @@ async function diagnoseAppStart(folder: string): Promise<void> {
     ports.length > 0
       ? `  WebView2 opened its DevTools port: ${ports.join(", ")}`
       : `  WebView2 wrote no new DevToolsActivePort below ${WEBVIEW_DATA}.`,
-    "  Its output:",
-    fs.readFileSync(log, "utf8") || "  (none)",
-    "  Errors in Windows' Application log, last 10 minutes:",
-    recentApplicationErrors(10) || "  (none)",
+    "--- Its output:",
+    fs.readFileSync(log, "utf8") || "(none)",
+    "--- The app's process (tasklist /v):",
+    appTask,
+    "--- WebView2's processes (tasklist /v):",
+    browsers,
+    "--- This harness's process and Explorer (session):",
+    tasks(`PID eq ${process.pid}`),
+    tasks("IMAGENAME eq explorer.exe"),
+    `--- The app's data folder, ${path.dirname(WEBVIEW_DATA)}:`,
+    listing(path.dirname(WEBVIEW_DATA)),
+    "--- WebView2's log: its warnings and errors, then its last lines:",
+    chromiumLogSummary(browserLog, 40),
   ];
   console.error(lines.join("\n"));
 }
