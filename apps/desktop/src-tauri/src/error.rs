@@ -33,6 +33,11 @@ pub(crate) enum CommandError {
     /// `{ "code": "unusable_path" }` (`pick_executable`, T-3.8).
     #[error("the chosen file's path is not valid Unicode")]
     UnusablePath,
+    /// Windows' launch-at-login setting couldn't be read or changed:
+    /// `{ "code": "launch_at_login_failed" }`, with no message from Windows
+    /// (`get_launch_at_login` and `set_launch_at_login`, T-3.13).
+    #[error("the launch-at-login setting could not be read or changed")]
+    LaunchAtLoginFailed,
 }
 
 impl CommandError {
@@ -44,6 +49,7 @@ impl CommandError {
             Self::ServiceUntrusted => "service_untrusted",
             Self::InvalidResponse => "invalid_response",
             Self::UnusablePath => "unusable_path",
+            Self::LaunchAtLoginFailed => "launch_at_login_failed",
         }
     }
 }
@@ -81,7 +87,8 @@ impl Serialize for CommandError {
             Self::ServiceUnavailable
             | Self::ServiceUntrusted
             | Self::InvalidResponse
-            | Self::UnusablePath => CodeOnly { code: self.code() }.serialize(serializer),
+            | Self::UnusablePath
+            | Self::LaunchAtLoginFailed => CodeOnly { code: self.code() }.serialize(serializer),
         }
     }
 }
@@ -120,6 +127,7 @@ mod tests {
             (CommandError::ServiceUntrusted, "service_untrusted"),
             (CommandError::InvalidResponse, "invalid_response"),
             (CommandError::UnusablePath, "unusable_path"),
+            (CommandError::LaunchAtLoginFailed, "launch_at_login_failed"),
         ] {
             assert_eq!(
                 serde_json::to_value(&error).expect("serializes"),

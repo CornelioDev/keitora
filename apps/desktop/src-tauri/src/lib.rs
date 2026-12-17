@@ -12,11 +12,13 @@
 //!   the app starts (`events`). Every request is checked with `keitora-ipc`'s
 //!   decoder before it is sent, and everything read from the pipe is decoded
 //!   by it before it reaches the interface.
-//! - It also registers three local commands, which send nothing to the
+//! - It also registers five local commands, which send nothing to the
 //!   service: `pick_executable`, the native open-file dialog behind
 //!   "Browse for .exe…" (`picker`), `set_tray_texts`, the tray's texts in
-//!   the interface's language, and `set_notification_texts`, the
-//!   notifications' texts and the "Sound on phase change" switch.
+//!   the interface's language, `set_notification_texts`, the
+//!   notifications' texts and the "Sound on phase change" switch, and
+//!   `get_launch_at_login` and `set_launch_at_login`, the "Launch at login"
+//!   switch.
 //! - The tray icon (`tray`) shows the phase and the time left, and has a
 //!   menu to open the window, stop a session that has no lock ([`tray_view`]
 //!   says when) and quit the app ([`handle_tray_action`]). Closing the
@@ -24,6 +26,12 @@
 //! - Windows notifications (`notify`, through `tauri-plugin-notification`)
 //!   tell of a new phase, a completed session and a closed program;
 //!   [`Notifier`] decides when.
+//! - Launch at login (`autostart`, through `tauri-plugin-autostart`) is
+//!   read from and written to Windows by a [`LaunchAtLogin`] backend; a
+//!   launch at login passes [`LAUNCH_AT_LOGIN_ARG`] and starts hidden in the
+//!   tray ([`launched_at_login`]).
+//! - A second launch brings the running app's window to the front instead
+//!   ([`single_instance`], [`on_second_instance`], [`bring_to_front`]).
 //! - [`ClientConfig`] says which pipe to use and who must serve it; the
 //!   client checks who owns the pipe before it writes anything to it
 //!   (`client`).
@@ -36,11 +44,13 @@
 
 #![forbid(unsafe_code)]
 
+mod autostart;
 mod client;
 mod commands;
 mod config;
 mod error;
 mod events;
+mod instance;
 mod notify;
 mod picker;
 mod tray;
@@ -53,7 +63,9 @@ use specta_typescript::Typescript;
 use tauri::plugin::TauriPlugin;
 use tauri::{Builder, Runtime};
 
+pub use autostart::{LAUNCH_AT_LOGIN_ARG, LaunchAtLogin, LaunchAtLoginError, launched_at_login};
 pub use config::{ClientConfig, ServerIdentity};
+pub use instance::{MainWindow, bring_to_front, on_second_instance, single_instance};
 pub use notify::{Notice, NotificationTexts, Notifier, notice_for};
 pub use tray::{TrayAction, TrayTexts, TrayView, handle_tray_action, tray_view};
 
@@ -76,9 +88,14 @@ const DEV_SERVER_IN_RELEASE: &str = "this release build would load its interface
 /// Starts the app and blocks until it ends, from "Quit Keitora" in the tray:
 /// closing the window only hides it.
 ///
+/// If the app already runs, this launch only brings its window to the front
+/// and ends ([`single_instance`]). A launch at login ([`launched_at_login`])
+/// leaves the window hidden in the tray; any other launch shows it.
+///
 /// The window, its content and its permissions are configured in
-/// `tauri.conf.json` and `capabilities/`. A release build talks only to the
-/// installed service ([`ClientConfig::installed_service`]); a debug build to
+/// `tauri.conf.json` and `capabilities/`; the window starts hidden there. A
+/// release build talks only to the installed service
+/// ([`ClientConfig::installed_service`]); a debug build to
 /// `keitora-service --console` run by the same user.
 ///
 /// # Errors
@@ -89,24 +106,67 @@ const DEV_SERVER_IN_RELEASE: &str = "this release build would load its interface
 pub fn run() -> tauri::Result<()> {
     check_frontend_source(cfg!(debug_assertions), tauri::is_dev())?;
     let config = ClientConfig::for_build(cfg!(debug_assertions));
-    configure(tauri::Builder::default(), config).run(tauri::generate_context!())
+    let at_login = launched_at_login(std::env::args_os());
+    configure(single_instance(tauri::Builder::default()), config)
+        .setup(move |app| {
+            if !at_login {
+                instance::show_main_window(app.handle());
+            }
+            Ok(())
+        })
+        .run(tauri::generate_context!())
 }
 
 /// Registers the IPC commands and the local commands on `builder`,
-/// `tauri-plugin-notification`, through which the notices are shown, and a
+/// `tauri-plugin-notification`, through which the notices are shown,
+/// `tauri-plugin-autostart`, which reads and writes launch at login, and a
 /// plugin that, when the app starts, subscribes to the service's events and
 /// puts the icon in the tray, and that hides the main window when it is
 /// closed.
 ///
-/// The plugin leaves `builder`'s own setup alone, so the caller may add one
+/// It is [`configure_with`] with `tauri-plugin-autostart` as the
+/// launch-at-login backend. It leaves out [`single_instance`], whose plugin
+/// ends the process if another app with the same identifier runs in it.
+///
+/// The plugins leave `builder`'s own setup alone, so the caller may add one
 /// before or after this.
 ///
 /// The commands talk to the pipe `config` names, and only once its server is
 /// the one `config` names.
 pub fn configure<R: Runtime>(builder: Builder<R>, config: ClientConfig) -> Builder<R> {
+    with_launch_at_login(
+        builder.plugin(autostart::plugin()),
+        config,
+        autostart::Backend::Autostart,
+    )
+}
+
+/// What [`configure`] does, with `launch_at_login` instead of
+/// `tauri-plugin-autostart` behind the commands `get_launch_at_login` and
+/// `set_launch_at_login`; the plugin isn't registered.
+pub fn configure_with<R: Runtime>(
+    builder: Builder<R>,
+    config: ClientConfig,
+    launch_at_login: impl LaunchAtLogin,
+) -> Builder<R> {
+    with_launch_at_login(
+        builder,
+        config,
+        autostart::Backend::Given(Box::new(launch_at_login)),
+    )
+}
+
+/// What [`configure`] and [`configure_with`] share: everything but the
+/// autostart plugin, with `backend` behind the launch-at-login commands.
+fn with_launch_at_login<R: Runtime>(
+    builder: Builder<R>,
+    config: ClientConfig,
+    backend: autostart::Backend,
+) -> Builder<R> {
     let bindings = bindings_builder::<R>();
     let events_config = config.clone();
     builder
+        .manage(backend)
         .manage(client::Client::new(config))
         .manage(tray::TrayModel::default())
         .manage(notify::AppNotifier::default())
@@ -162,6 +222,8 @@ fn bindings_builder<R: Runtime>() -> tauri_specta::Builder<R> {
             picker::pick_executable::<R>,
             tray::set_tray_texts,
             notify::set_notification_texts,
+            autostart::get_launch_at_login::<R>,
+            autostart::set_launch_at_login::<R>,
         ])
         .events(tauri_specta::collect_events![wire::ServiceEvent])
 }

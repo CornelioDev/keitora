@@ -95,6 +95,8 @@ export interface StartSessionRequest {
  * - `invalid_response`: the service's answer wasn't a valid one;
  * - `unusable_path`: the file chosen with `pick_executable` has a path
  *   that isn't valid Unicode, so it can't be sent to the service.
+ * - `launch_at_login_failed`: Windows' launch-at-login setting couldn't
+ *   be read or changed (`get_launch_at_login`, `set_launch_at_login`).
  */
 export interface ServiceError {
   code:
@@ -109,6 +111,7 @@ export interface ServiceError {
     | "service_unavailable"
     | "service_untrusted"
     | "invalid_response"
-    | "unusable_path";
+    | "unusable_path"
+    | "launch_at_login_failed";
   [detail: string]: unknown;
 }

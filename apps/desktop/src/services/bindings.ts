@@ -82,6 +82,25 @@ export const commands = {
 	 * texts and the sound in use as they were.
 	 */
 	setNotificationTexts: (texts: NotificationTexts, sound: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_notification_texts", { texts, sound }, options),
+	/**
+	 * Resolves with whether Windows starts the app at login, read from Windows
+	 * on every call. Sends nothing to the service.
+	 * 
+	 * # Errors
+	 * 
+	 * Rejects with `launch_at_login_failed` if the setting can't be read.
+	 */
+	getLaunchAtLogin: (options?: InvokeOptions) => __TAURI_INVOKE<boolean>("get_launch_at_login", undefined, options),
+	/**
+	 * Makes Windows start the app at login, or stop doing so. Sends nothing to
+	 * the service, so a strict session doesn't lock it.
+	 * 
+	 * # Errors
+	 * 
+	 * Rejects with `launch_at_login_failed` if the setting can't be changed;
+	 * what Windows had may then be unchanged.
+	 */
+	setLaunchAtLogin: (enabled: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_launch_at_login", { enabled }, options),
 };
 
 /** Events */

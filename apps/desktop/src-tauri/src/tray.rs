@@ -46,9 +46,7 @@ pub use view::{TrayView, tray_view};
 
 use crate::client::Client;
 use crate::error::CommandError;
-
-/// The label of the app's window (`tauri.conf.json`).
-const MAIN_WINDOW: &str = "main";
+use crate::instance::{MAIN_WINDOW, show_main_window};
 
 /// The id of the tray icon.
 const TRAY_ID: &str = "keitora";
@@ -224,17 +222,6 @@ pub fn handle_tray_action<R: Runtime>(app: &AppHandle<R>, action: TrayAction) {
         TrayAction::Open => show_main_window(app),
         TrayAction::Stop => stop_session(app),
         TrayAction::Quit => app.exit(0),
-    }
-}
-
-/// Shows, restores and focuses the main window.
-fn show_main_window<R: Runtime>(app: &AppHandle<R>) {
-    if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
-        // Each fails only if the window is gone, and then there is nothing
-        // to show.
-        let _ = window.unminimize();
-        let _ = window.show();
-        let _ = window.set_focus();
     }
 }
 
