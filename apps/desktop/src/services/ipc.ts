@@ -13,10 +13,12 @@
 // of the client's own, such as `service_unavailable`. Nothing here
 // uses the network, and no request carries a time: the service owns the clock.
 //
-// Three commands are the app's own and never reach the service:
+// Five commands are the app's own and never reach the service:
 // `pick_executable`, the native open-file dialog (T-3.8), `set_tray_texts`,
-// the tray's texts in the app's language (T-3.11), and
-// `set_notification_texts`, the notifications' texts and sound (T-3.12).
+// the tray's texts in the app's language (T-3.11),
+// `set_notification_texts`, the notifications' texts and sound (T-3.12),
+// and `get_launch_at_login` and `set_launch_at_login`, whether Windows
+// starts the app at login (T-3.13).
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -145,6 +147,24 @@ export function setNotificationTexts(
   sound: boolean,
 ): Promise<void> {
   return invoke<void>("set_notification_texts", { texts, sound });
+}
+
+/**
+ * Whether Windows starts the app when the user logs in, read from Windows
+ * on every call. It sends nothing to the service, and rejects with
+ * `launch_at_login_failed` if the setting can't be read.
+ */
+export function getLaunchAtLogin(): Promise<boolean> {
+  return invoke<boolean>("get_launch_at_login");
+}
+
+/**
+ * Makes Windows start the app when the user logs in, or stop doing so. It
+ * sends nothing to the service, so a strict session doesn't lock it, and
+ * rejects with `launch_at_login_failed` if the setting can't be changed.
+ */
+export function setLaunchAtLogin(enabled: boolean): Promise<void> {
+  return invoke<void>("set_launch_at_login", { enabled });
 }
 
 /**
