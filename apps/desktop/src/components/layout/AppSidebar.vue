@@ -105,7 +105,7 @@ const items = computed(() => [
     <SidebarFooter>
       <p
         role="status"
-        class="text-muted-foreground flex items-center gap-2 px-2 py-1 text-sm"
+        class="text-foreground/65 flex items-center gap-2 px-2 py-1 text-sm"
       >
         <span
           class="size-2 shrink-0 rounded-full"

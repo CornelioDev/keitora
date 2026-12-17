@@ -437,7 +437,7 @@ async function onConfirmStrict(): Promise<void> {
               <p :id="ids.strictTitle" class="font-medium">
                 {{ t("timer.strictTitle") }}
               </p>
-              <p :id="ids.strictDescription" class="text-muted-foreground">
+              <p :id="ids.strictDescription" class="text-foreground/65">
                 {{ t("timer.strictDescription") }}
               </p>
             </div>

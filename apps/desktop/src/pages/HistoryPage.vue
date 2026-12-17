@@ -46,7 +46,7 @@ const range = ref<Range>("week");
           variant="ghost"
           size="sm"
           :aria-pressed="range === option.value"
-          class="text-muted-foreground aria-pressed:bg-background aria-pressed:text-foreground hover:bg-background/60 px-3 aria-pressed:shadow-sm"
+          class="text-foreground/65 aria-pressed:bg-background aria-pressed:text-foreground hover:bg-background/60 px-3 aria-pressed:shadow-sm"
           @click="range = option.value"
         >
           {{ t(option.label) }}

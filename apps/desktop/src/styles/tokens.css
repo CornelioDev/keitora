@@ -18,15 +18,17 @@
  *   (--primary-foreground, --strict-foreground).
  * - The MVP mockup (dark theme only): --popover (the tray menu, #1A1A1E),
  *   --secondary and --accent (the active item of the sidebar and of menus,
- *   #26262B), --muted (badges, #222226), --input (input borders and the
- *   unchecked switch, #3F3F46), --sidebar (#111114), --sidebar-accent
- *   (#26262B) and --chart-4 (#8B9CF7).
+ *   #26262B), --muted (badges, #222226), --sidebar (#111114),
+ *   --sidebar-accent (#26262B) and --chart-4 (#8B9CF7).
  * - Derived: every light value not in docs/ui-stack.md, picked from the same
  *   zinc grays as the table so that each surface keeps its place between
  *   --background and --foreground; --break-foreground, dark text like the
  *   other fills; --destructive (red 600 and red 400, distinct from the focus
  *   red); --ring, gray enough to show the keyboard focus on every surface;
- *   and the variables written as var(), which reuse a token above.
+ *   --input (input borders and the unchecked switch), lighter than the
+ *   mockup's #3F3F46 in the dark theme so that, like --ring, it reaches
+ *   3:1 on --background, --card and --popover in both themes (WCAG 1.4.11,
+ *   T-3.14); and the variables written as var(), which reuse a token above.
  *
  * Text contrast: every *-foreground on its surface, and --muted-foreground
  * on --background and --card, reaches 4.5:1 (WCAG 2.2 AA) in both themes;
@@ -37,6 +39,10 @@
  * --break-text or --strict-text instead (text-primary-text, ...), which
  * reach 4.5:1 on --background and --card in both themes (T-3.5): darker
  * shades in the light theme, the fill colors themselves in the dark one.
+ * --muted-foreground reaches only 4.40:1 on the light --muted and --sidebar
+ * and on tinted surfaces (bg-strict/10), so secondary text there uses
+ * text-foreground/65 instead (5.3:1 or more), which looks the same as
+ * --muted-foreground in the dark theme (T-3.14).
  *
  * The shadcn-vue CLI writes its own `:root` and `.dark` variables into
  * main.css when it adds some components; move them here with Keitora's
@@ -77,7 +83,7 @@
   --destructive: #dc2626;
 
   --border: #e4e4e7;
-  --input: #d4d4d8;
+  --input: #8a8a93;
   --ring: #71717a;
 
   /* Charts: the phases first, as the history screen shows them. */
@@ -127,7 +133,7 @@
   --destructive: #f87171;
 
   --border: #27272a;
-  --input: #3f3f46;
+  --input: #6a6a72;
   --ring: #a1a1aa;
 
   --chart-4: #8b9cf7;
