@@ -13,8 +13,11 @@
   the message says so and the typed values stay. A new default from the
   service replaces the fields only while they hold no unsaved change.
 
-  Behavior: the sound on phase change, strict mode by default, the language
-  and the theme stay in the app (src/stores/preferences.ts) and apply at
+  Behavior: launch at login is Windows' own setting, read and changed
+  through Rust (useLaunchAtLogin) and kept nowhere in the app; a failed
+  change is announced and the switch shows what Windows has again. The
+  sound on phase change, strict mode by default, the language and the
+  theme stay in the app (src/stores/preferences.ts) and apply at
   once; nothing is sent to the service. The sound reaches Rust's
   notifications through useNotifications. Strict by default only turns the Timer page's strict switch on:
   a strict start is still confirmed there.
@@ -49,6 +52,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
+import { useLaunchAtLogin } from "@/composables/useLaunchAtLogin";
 import {
   SERVICE_STATUS_DOT,
   useServiceStatus,
@@ -80,9 +84,16 @@ const {
 } = useSettings();
 const preferences = usePreferencesStore();
 const serviceStatus = useServiceStatus();
+const {
+  enabled: launchAtLogin,
+  failure: launchAtLoginFailure,
+  setEnabled: setLaunchAtLogin,
+} = useLaunchAtLogin();
 
 /** Ids that tie the labels and explanations to their controls. */
 const ids = {
+  launchAtLoginLabel: useId(),
+  launchAtLoginDescription: useId(),
   soundLabel: useId(),
   soundDescription: useId(),
   strictLabel: useId(),
@@ -204,6 +215,11 @@ const onSubmit = handleSubmit(async (values) => {
 
 // --- Behavior ----------------------------------------------------------------
 
+/** Asks Windows to start the app at login, or to stop doing so. */
+function onLaunchAtLogin(value: boolean): void {
+  void setLaunchAtLogin(value);
+}
+
 /** Turns the notifications' sound on or off (useNotifications sends it). */
 function onSoundOnPhaseChange(value: boolean): void {
   preferences.setSoundOnPhaseChange(value);
@@ -322,6 +338,43 @@ function onThemeChosen(value: unknown): void {
             </h2>
           </CardHeader>
           <CardContent class="flex flex-col gap-6">
+            <div class="flex flex-col gap-2">
+              <div class="flex items-start justify-between gap-4">
+                <div class="flex min-w-0 flex-col gap-1">
+                  <p :id="ids.launchAtLoginLabel" class="font-medium">
+                    {{ t("settings.behavior.launchAtLogin") }}
+                  </p>
+                  <p
+                    :id="ids.launchAtLoginDescription"
+                    class="text-muted-foreground"
+                  >
+                    {{ t("settings.behavior.launchAtLoginDescription") }}
+                  </p>
+                </div>
+                <Switch
+                  :model-value="launchAtLogin ?? false"
+                  :disabled="launchAtLogin === null"
+                  :aria-labelledby="ids.launchAtLoginLabel"
+                  :aria-describedby="ids.launchAtLoginDescription"
+                  class="mt-0.5"
+                  @update:model-value="onLaunchAtLogin"
+                />
+              </div>
+              <p
+                v-if="launchAtLoginFailure !== null"
+                role="alert"
+                class="text-destructive text-sm"
+              >
+                {{
+                  t(
+                    launchAtLoginFailure === "read"
+                      ? "settings.behavior.launchAtLoginReadError"
+                      : "settings.behavior.launchAtLoginError",
+                  )
+                }}
+              </p>
+            </div>
+
             <div class="flex items-start justify-between gap-4">
               <div class="flex min-w-0 flex-col gap-1">
                 <p :id="ids.soundLabel" class="font-medium">

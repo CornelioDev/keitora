@@ -305,6 +305,10 @@
     },
     "behavior": {
       "title": "Comportamiento",
+      "launchAtLogin": "Iniciar con Windows",
+      "launchAtLoginDescription": "Keitora se inicia en la bandeja al iniciar sesión en Windows, para que tus sesiones y el bloqueo estén listos.",
+      "launchAtLoginError": "Windows no dejó que Keitora cambiara este ajuste. Inténtalo de nuevo.",
+      "launchAtLoginReadError": "Keitora no pudo leer este ajuste de Windows.",
       "strictByDefault": "Modo estricto por defecto",
       "strictByDefaultDescription": "El temporizador empieza con el modo estricto activado. Aun así confirmas cada sesión estricta antes de que empiece.",
       "soundOnPhaseChange": "Sonido al cambiar de fase",

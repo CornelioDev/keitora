@@ -305,6 +305,10 @@
     },
     "behavior": {
       "title": "Behavior",
+      "launchAtLogin": "Start with Windows",
+      "launchAtLoginDescription": "Keitora starts in the tray when you log in to Windows, so your sessions and blocking are ready.",
+      "launchAtLoginError": "Windows didn't let Keitora change this setting. Try again.",
+      "launchAtLoginReadError": "Keitora couldn't read this setting from Windows.",
       "strictByDefault": "Strict mode by default",
       "strictByDefaultDescription": "The Timer page starts with strict mode on. You still confirm each strict session before it starts.",
       "soundOnPhaseChange": "Sound on phase change",
