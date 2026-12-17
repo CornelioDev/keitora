@@ -435,7 +435,8 @@ function webView2Settings(): string {
     "foreach ($k in 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge','HKCU:\\SOFTWARE\\Policies\\Microsoft\\Edge','HKLM:\\SOFTWARE\\WOW6432Node\\Policies\\Microsoft\\Edge') " +
       "{ if (Test-Path $k) { Get-ChildItem $k -Recurse | ForEach-Object { $_.Name; $_.Property | ForEach-Object { '  ' + $_ } }; " +
       "'(' + $k + ')'; (Get-ItemProperty $k | Out-String).Trim() } }; " +
-      "Get-ChildItem Env: | Where-Object { $_.Name -match 'WEBVIEW2' } | ForEach-Object { $_.Name + '=' + $_.Value }",
+      "Get-ChildItem Env: | Where-Object { $_.Name -match 'WEBVIEW2' } | ForEach-Object { $_.Name + '=' + $_.Value }; " +
+      "'Elevated: ' + [string]([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)",
   );
 }
 
