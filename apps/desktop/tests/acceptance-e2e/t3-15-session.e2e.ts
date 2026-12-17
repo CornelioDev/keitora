@@ -23,7 +23,7 @@
  *   (specs: every `.e2e.ts` file in `tests/acceptance-e2e/`, framework: Mocha, one
  *   `chromium`-style `tauri:options` capability pointing at the built
  *   `keitora-desktop.exe`, Mocha timeout of at least 120 s per test).
- * - Before the run, the harness builds the app (the release build, which
+ * - Before the run, the harness builds the app (a debug build, which
  *   embeds `dist/`), starts `tauri-driver` with msedgedriver, and starts
  *   `keitora-service --console --data-dir <fresh temp folder>`, so the
  *   service has default settings, no blocklists and no session. After the
@@ -124,7 +124,7 @@ describe("T-3.15 desktop end-to-end", () => {
   before(async () => {
     // The app is up and has found the service.
     await $("h1=Timer").waitForDisplayed({ timeout: 60_000 });
-    await $("*=Service running").waitForDisplayed({ timeout: 60_000 });
+    await $("span*=Service running").waitForDisplayed({ timeout: 60_000 });
   });
 
   it("creates_a_sites_only_blocklist_from_the_blocklists_page", async () => {
@@ -196,7 +196,7 @@ describe("T-3.15 desktop end-to-end", () => {
     await confirm.click();
 
     // The strict session runs, and what would end it is out of reach.
-    await $("*=Strict mode on.").waitForDisplayed({ timeout: 30_000 });
+    await $("span*=Strict mode on.").waitForDisplayed({ timeout: 30_000 });
     const stop = await $("button=Stop");
     const pause = await $("button=Pause");
     for (const control of [stop, pause]) {
@@ -212,7 +212,7 @@ describe("T-3.15 desktop end-to-end", () => {
     await stop.click();
     await pause.click();
     await browser.pause(1_000);
-    expect(await $("*=Strict mode on.").isDisplayed()).toBe(true);
+    expect(await $("span*=Strict mode on.").isDisplayed()).toBe(true);
     expect(await $("button=Stop").isDisplayed()).toBe(true);
     expect(await $("button=Resume").isExisting()).toBe(false);
     expect(await $("[role='alert']").isExisting()).toBe(false);
