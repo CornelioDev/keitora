@@ -18,6 +18,9 @@ interface SheetContentProps extends DialogContentProps {
   class?: HTMLAttributes['class']
   side?: 'top' | 'right' | 'bottom' | 'left'
   showCloseButton?: boolean
+  // Keitora: the close button's name comes from the caller, already
+  // translated, instead of a hard-coded "Close" (T-3.14).
+  closeLabel?: string
 }
 
 defineOptions({
@@ -30,7 +33,7 @@ const props = withDefaults(defineProps<SheetContentProps>(), {
 })
 const emits = defineEmits<DialogContentEmits>()
 
-const delegatedProps = reactiveOmit(props, 'class', 'side', 'showCloseButton')
+const delegatedProps = reactiveOmit(props, 'class', 'side', 'showCloseButton', 'closeLabel')
 
 const forwarded = useForwardPropsEmits(delegatedProps, emits)
 </script>
@@ -53,7 +56,7 @@ const forwarded = useForwardPropsEmits(delegatedProps, emits)
       >
         <Button variant="ghost" class="absolute top-3 right-3" size="icon-sm">
           <XIcon />
-          <span class="sr-only">Close</span>
+          <span class="sr-only">{{ closeLabel }}</span>
         </Button>
       </DialogClose>
     </DialogContent>

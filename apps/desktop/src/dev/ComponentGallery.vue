@@ -351,7 +351,7 @@ const onSubmit = handleSubmit((values) => {
             <DialogTrigger as-child>
               <Button variant="outline">Open dialog</Button>
             </DialogTrigger>
-            <DialogContent>
+            <DialogContent close-label="Close">
               <DialogHeader>
                 <DialogTitle>Edit blocklist</DialogTitle>
                 <DialogDescription>
