@@ -7,10 +7,15 @@ declare global {
   namespace WebdriverIO {
     interface Capabilities {
       /**
-       * The app tauri-driver starts, and the arguments msedgedriver passes
-       * to its WebView2 browser.
+       * The app tauri-driver starts, the arguments of its command line, and
+       * the WebView2 options msedgedriver applies, such as the arguments it
+       * passes to the WebView2 browser.
        */
-      "tauri:options"?: { application: string; args?: string[] };
+      "tauri:options"?: {
+        application: string;
+        args?: string[];
+        webviewOptions?: { additionalBrowserArguments?: string[] };
+      };
     }
   }
 }

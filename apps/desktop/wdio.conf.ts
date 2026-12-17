@@ -44,8 +44,11 @@ export const config: WebdriverIO.Config = {
       "wdio:enforceWebDriverClassic": true,
       "tauri:options": {
         application: DESKTOP_EXE,
-        // Arguments of the WebView2 browser: the specs read the English UI.
-        args: ["--accept-lang=en-US"],
+        // Arguments of the WebView2 browser, so the specs read the English
+        // UI whatever the language of Windows. msedgedriver passes them in
+        // `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`; `args` would go to the
+        // app's own command line instead.
+        webviewOptions: { additionalBrowserArguments: ["--accept-lang=en-US"] },
       },
     },
   ],
