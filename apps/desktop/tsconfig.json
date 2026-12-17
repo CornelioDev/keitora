@@ -5,11 +5,14 @@
   // - tsconfig.test.json: unit tests next to the code and tests/, which run
   //   in Vitest under Node.js with a simulated DOM.
   // - tsconfig.node.json: the tool configs, which run in Node.js.
+  // - tsconfig.e2e.json: the end-to-end tests, which WebdriverIO runs in
+  //   Node.js against the real app.
   "files": [],
   "references": [
     { "path": "./tsconfig.app.json" },
     { "path": "./tsconfig.test.json" },
-    { "path": "./tsconfig.node.json" }
+    { "path": "./tsconfig.node.json" },
+    { "path": "./tsconfig.e2e.json" }
   ],
   // Not used by the build, which only follows the references: the shadcn-vue
   // CLI reads the `@/` import alias from this file. Keep it in sync with
