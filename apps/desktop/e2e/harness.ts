@@ -373,6 +373,93 @@ function killTree(child: ChildProcess): void {
   }
 }
 
+/** The app's WebView2 data, in Tauri's local data folder for its identifier. */
+const WEBVIEW_DATA = path.join(
+  process.env.LOCALAPPDATA ?? os.homedir(),
+  "io.github.corneliodev.keitora",
+  "EBWebView",
+);
+
+/** How long {@link diagnoseAppStart} lets the app run. */
+const DIAGNOSIS_MS = 15_000;
+
+/** The paths of the `DevToolsActivePort` files below `folder`, if any. */
+function devToolsPortFiles(folder: string): string[] {
+  if (!fs.existsSync(folder)) return [];
+  return fs
+    .readdirSync(folder, { recursive: true, encoding: "utf8" })
+    .filter((name) => path.basename(name) === "DevToolsActivePort")
+    .map((name) => path.join(folder, name));
+}
+
+/** Windows' Application log errors of the last `minutes`, as text. */
+function recentApplicationErrors(minutes: number): string {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  delete env.PSModulePath;
+  try {
+    return execFileSync(
+      path.join(SYSTEM32, "WindowsPowerShell", "v1.0", "powershell.exe"),
+      [
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        `Get-WinEvent -FilterHashtable @{LogName='Application'; Level=1,2; StartTime=(Get-Date).AddMinutes(-${minutes})} -ErrorAction SilentlyContinue | Select-Object -First 10 | Format-List TimeCreated,ProviderName,Id,Message | Out-String -Width 200; exit 0`,
+      ],
+      { encoding: "utf8", env },
+    ).trim();
+  } catch (error) {
+    return `(couldn't read the event log: ${String(error)})`;
+  }
+}
+
+/**
+ * After a failed run, starts the app on its own for a few seconds, with the
+ * environment msedgedriver gives it, and prints what it wrote, whether it
+ * still ran, whether WebView2 opened its DevTools port (what msedgedriver
+ * waits for), and recent errors in Windows' Application log. msedgedriver
+ * starts the app without showing its output, so this is how to tell an app
+ * that can't start from a test that failed.
+ */
+async function diagnoseAppStart(folder: string): Promise<void> {
+  const log = path.join(folder, "app-output.log");
+  const out = fs.openSync(log, "w");
+  const before = new Set(devToolsPortFiles(WEBVIEW_DATA));
+  let app: ChildProcess;
+  try {
+    app = start(DESKTOP_EXE, [], {
+      stdio: ["ignore", out, out],
+      env: {
+        ...process.env,
+        TAURI_WEBVIEW_AUTOMATION: "true",
+        WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:
+          "--remote-debugging-port=0 --accept-lang=en-US",
+      },
+    });
+  } finally {
+    fs.closeSync(out);
+  }
+  const ended = await exited(app, DIAGNOSIS_MS);
+  const ports = devToolsPortFiles(WEBVIEW_DATA).filter((p) => !before.has(p));
+  killTree(app);
+  await exited(app, WAIT_MS);
+  const lines = [
+    "[e2e] Diagnosis: the app started on its own, as msedgedriver starts it.",
+    ended
+      ? `  It exited within ${DIAGNOSIS_MS} ms (${app.exitCode ?? app.signalCode}${
+          startErrors.has(app) ? `, ${startErrors.get(app)?.message}` : ""
+        }).`
+      : `  It was still running after ${DIAGNOSIS_MS} ms.`,
+    ports.length > 0
+      ? `  WebView2 opened its DevTools port: ${ports.join(", ")}`
+      : `  WebView2 wrote no new DevToolsActivePort below ${WEBVIEW_DATA}.`,
+    "  Its output:",
+    fs.readFileSync(log, "utf8") || "  (none)",
+    "  Errors in Windows' Application log, last 10 minutes:",
+    recentApplicationErrors(10) || "  (none)",
+  ];
+  console.error(lines.join("\n"));
+}
+
 /** Everything the end-to-end tests run against; see the top of this file. */
 export class E2eEnvironment {
   /** The temporary folder: the service's data and its standard error. */
@@ -451,8 +538,9 @@ export class E2eEnvironment {
   /**
    * Stops `tauri-driver` with what it started (msedgedriver, and the app if
    * it still runs), then the service, cleanly if it can, and deletes the
-   * temporary folder. If `failed`, it first prints the service's standard
-   * error, which goes away with the folder.
+   * temporary folder. If `failed`, it also prints the service's standard
+   * error, which goes away with the folder, and diagnoses the app's start
+   * ({@link diagnoseAppStart}) while the service still runs.
    */
   async stop(failed: boolean): Promise<void> {
     if (failed) console.error(this.serviceStderr());
@@ -460,6 +548,9 @@ export class E2eEnvironment {
       killTree(this.driver);
       await exited(this.driver, WAIT_MS);
       this.driver = undefined;
+    }
+    if (failed && this.folder && this.service) {
+      await diagnoseAppStart(this.folder);
     }
     if (this.service) {
       this.service.stdin?.end();
