@@ -3,16 +3,18 @@
 <!--
   One app in the Add application dialog: an option of its `Command` list,
   with a letter avatar, the app's name and its executable (its full path as
-  a tooltip), and a checkbox drawn for the eye. The option itself is what
-  is ticked (`aria-selected`), so the checkbox is hidden from assistive
-  technology and never takes focus or clicks. An app the list already has
+  a tooltip), and a check box drawn for the eye. The option itself is what
+  is ticked (`aria-selected`), so the box is a plain element styled like
+  the shadcn-vue `Checkbox`, hidden from assistive technology: a real
+  checkbox, even out of the tab order, would be a control nested in the
+  option (axe `nested-interactive`). An app the list already has
   is disabled and says so. Names and paths are user-controlled, so they are
   only ever shown as text.
 -->
 <script setup lang="ts">
+import { CheckIcon } from "@lucide/vue";
 import { useI18n } from "vue-i18n";
 
-import { Checkbox } from "@/components/ui/checkbox";
 import { CommandItem } from "@/components/ui/command";
 import { avatarLetter } from "@/lib/apps";
 
@@ -66,12 +68,18 @@ function tintOf(name: string): string {
     <span v-if="already" class="text-muted-foreground shrink-0 text-xs">
       {{ t("blocklists.addApp.already") }}
     </span>
-    <Checkbox
-      :model-value="ticked"
-      :disabled="already"
-      tabindex="-1"
+    <span
       aria-hidden="true"
-      class="pointer-events-none"
-    />
+      data-slot="checkbox"
+      class="flex size-4 shrink-0 items-center justify-center rounded-[4px] border"
+      :class="[
+        ticked
+          ? 'bg-primary text-primary-foreground border-primary'
+          : 'border-input dark:bg-input/30',
+        { 'opacity-50': already },
+      ]"
+    >
+      <CheckIcon v-if="ticked" class="size-3.5" />
+    </span>
   </CommandItem>
 </template>
