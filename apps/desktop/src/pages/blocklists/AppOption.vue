@@ -60,7 +60,7 @@ function tintOf(name: string): string {
     <span class="flex min-w-0 flex-1 flex-col">
       <span class="truncate font-medium">{{ name }}</span>
       <span
-        class="text-muted-foreground truncate font-mono text-xs"
+        class="text-foreground/65 truncate font-mono text-xs"
         :title="path"
         >{{ exe }}</span
       >
