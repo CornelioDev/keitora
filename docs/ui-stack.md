@@ -74,6 +74,8 @@ IPC types are generated with [`specta`](https://github.com/specta-rs/specta) / `
 
 Text on `--primary` and `--strict` fills uses dark text (`#18181B`) to meet 4.5:1 contrast. Text in a phase's color uses the `*-text` tokens (`text-primary-text`, `text-break-text`, `text-strict-text`), which reach 4.5:1 on `--background` and `--card` in both themes; the fills themselves are too light as text on the light background, so `text-primary`, `text-break` and `text-strict` are only for icons.
 
+Secondary text on `--muted`, `--accent`, the sidebar or a tinted surface (such as `bg-strict/10`) uses `text-foreground/65`, because `--muted-foreground` stays below 4.5:1 on those surfaces in the light theme. `--input` is darker than the mockup so that control borders reach 3:1 (WCAG 1.4.11) in both themes. Component tests run `axe-core` over every screen and dialog, with the layout-dependent rules such as `color-contrast` off because jsdom can't compute them; contrast is checked from the tokens instead (T-3.14).
+
 The radius scale (`rounded-sm` … `rounded-4xl`, defined in `apps/desktop/src/styles/main.css`) is fixed offsets from `--radius`, so every corner follows the one base value. The generated shadcn-vue components choose the step; these are the sizes they get:
 
 | Step | Value | Size | Used by |
