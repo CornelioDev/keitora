@@ -133,6 +133,66 @@ jobs:
       - name: Measure test coverage
         run: just coverage
 
+  # The desktop app, built and driven for real through WebDriver against a
+  # `keitora-service --console` (CONTRIBUTING.md, "End-to-end tests of the
+  # desktop app"). Not part of `just check`: it needs tauri-driver, downloads the
+  # msedgedriver of the runner's WebView2 from Microsoft and checks its signature
+  # (apps/desktop/e2e/harness.ts), and needs `\\.\pipe\keitora` free, which a fresh
+  # runner has.
+  e2e:
+    name: Desktop end-to-end
+    runs-on: windows-latest
+    # A build with no cache compiles Tauri and tauri-driver.
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the Rust toolchain
+        run: rustup toolchain install
+
+      # Some windows-latest images have no unzip in Git Bash, and install-action
+      # needs it for the zip archive of just ("unzip: command not found"). On
+      # those, a stand-in that uses Windows' tar.exe goes on the PATH first
+      # (.github/unzip/unzip).
+      - name: Provide unzip for install-action
+        shell: bash
+        run: |
+          if ! type -P unzip >/dev/null; then
+            cygpath -w "${GITHUB_WORKSPACE}/.github/unzip" >> "${GITHUB_PATH}"
+          fi
+
+      - name: Install just
+        uses: taiki-e/install-action@b4a0145386adfac90a0e85917a881f5755a52721 # v2.90.15
+        with:
+          tool: just@1.59.0
+          fallback: none
+
+      # install-action doesn't know tauri-driver, so it is built from crates.io,
+      # with the versions of its dependencies in its own Cargo.lock (`--locked`).
+      # Change the version here, in CONTRIBUTING.md and in apps/desktop/e2e/harness.ts
+      # together.
+      - name: Install tauri-driver
+        run: cargo install tauri-driver --version 2.2.0 --locked
+
+      - name: Install Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          package-manager-cache: false
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: apps/desktop/package.json
+
+      - name: Run the end-to-end tests
+        run: just e2e
+
   # Its own job, and not part of `just check`: a new advisory can fail it with no
   # change in the repository, and the result depends on the npm registry. It only
   # audits: the npm license check (`just npm-licenses`) is off as a gate during the
