@@ -436,7 +436,7 @@ impl FakeWindow {
 
     fn update(&self, change: impl FnOnce(&mut Shown)) {
         let mut shown = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        change(&mut *shown);
+        change(&mut shown);
     }
 }
 
