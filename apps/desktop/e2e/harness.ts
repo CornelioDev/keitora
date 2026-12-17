@@ -405,6 +405,40 @@ function tasks(filter: string): string {
   }
 }
 
+/** What a Windows PowerShell command prints, or why it couldn't run. */
+function powershell(command: string): string {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  delete env.PSModulePath;
+  try {
+    return execFileSync(
+      path.join(SYSTEM32, "WindowsPowerShell", "v1.0", "powershell.exe"),
+      ["-NoProfile", "-NonInteractive", "-Command", `${command}; exit 0`],
+      { encoding: "utf8", env },
+    ).trim();
+  } catch (error) {
+    return `(PowerShell failed: ${String(error)})`;
+  }
+}
+
+/** The command lines of WebView2's browser processes (not its children). */
+function webView2BrowserCommandLines(): string {
+  return powershell(
+    "Get-CimInstance Win32_Process -Filter \"Name='msedgewebview2.exe'\" | " +
+      "Where-Object { $_.CommandLine -notmatch '--type=' } | " +
+      "ForEach-Object { [string]$_.ProcessId + ' ' + $_.CommandLine }",
+  );
+}
+
+/** Edge and WebView2 policies, and WebView2 settings in the environment. */
+function webView2Settings(): string {
+  return powershell(
+    "foreach ($k in 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Edge','HKCU:\\SOFTWARE\\Policies\\Microsoft\\Edge','HKLM:\\SOFTWARE\\WOW6432Node\\Policies\\Microsoft\\Edge') " +
+      "{ if (Test-Path $k) { Get-ChildItem $k -Recurse | ForEach-Object { $_.Name; $_.Property | ForEach-Object { '  ' + $_ } }; " +
+      "'(' + $k + ')'; (Get-ItemProperty $k | Out-String).Trim() } }; " +
+      "Get-ChildItem Env: | Where-Object { $_.Name -match 'WEBVIEW2' } | ForEach-Object { $_.Name + '=' + $_.Value }",
+  );
+}
+
 /** The files below `folder`, two levels deep, one per line. */
 function listing(folder: string): string {
   if (!fs.existsSync(folder)) return `(${folder} doesn't exist)`;
@@ -457,6 +491,7 @@ async function diagnoseAppStart(folder: string): Promise<void> {
   );
   const appTask = tasks(`PID eq ${app.pid ?? 0}`);
   const browsers = tasks("IMAGENAME eq msedgewebview2.exe");
+  const commandLines = webView2BrowserCommandLines();
   killTree(app);
   await exited(app, WAIT_MS);
   const lines = [
@@ -475,6 +510,10 @@ async function diagnoseAppStart(folder: string): Promise<void> {
     appTask,
     "--- WebView2's processes (tasklist /v):",
     browsers,
+    "--- WebView2's browser processes' command lines:",
+    commandLines,
+    "--- Edge and WebView2 policies, and WEBVIEW2 variables of this process:",
+    webView2Settings(),
     "--- This harness's process and Explorer (session):",
     tasks(`PID eq ${process.pid}`),
     tasks("IMAGENAME eq explorer.exe"),
