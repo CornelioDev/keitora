@@ -26,6 +26,17 @@ allowBuilds:
   # that only rewires its entry points for Vue 2; its defaults already target
   # Vue 3, which is what the app uses. Declared as not run.
   vue-demi: false
+  # edgedriver and geckodriver (through @wdio/utils, the end-to-end tests) have
+  # a postinstall that downloads the latest Microsoft Edge or Firefox driver.
+  # The end-to-end tests don't use them: wdio.conf.ts gets the msedgedriver
+  # that matches the installed WebView2. Declared as not run.
+  edgedriver: false
+  geckodriver: false
+  # esbuild (through tsx, which loads wdio.conf.ts) has a postinstall that
+  # checks its platform binary, and downloads it if the optional dependency
+  # that holds it is missing; pnpm installs that dependency
+  # (@esbuild/win32-x64). Declared as not run.
+  esbuild: false
 
 # Only direct dependencies may come from a Git repository or a tarball URL;
 # the dependencies they pull in must come from the registry.
@@ -43,6 +54,22 @@ overrides:
   # same in glob 14 and minimatch 11.
   js-beautify>glob: ^14.0.6
   editorconfig>minimatch: ^11.0.8
+  # The same for the end-to-end tests (WebdriverIO). mocha 12 (through
+  # @wdio/mocha-framework) asks for glob ^13 (GHSA-qxr8-q827-836c,
+  # GHSA-c6wh-w8c3-cv3g); it calls `hasMagic`, `glob` and `Glob`, the same in
+  # glob 14. mocha 12 and readdir-glob 3 (through webdriverio > archiver) ask
+  # for minimatch ^10 (GHSA-c859-jr93-m5j4); they call `minimatch` and
+  # `Minimatch`, the same in minimatch 11. css-select 5 and cheerio-select 2
+  # (through webdriverio > cheerio, the latest) ask for css-what ^6
+  # (GHSA-4x64-245j-54h4, GHSA-2xp8-p559-r942, GHSA-9j36-46c5-8qff);
+  # css-what 8 exports the same `parse`, `stringify`, `isTraversal` and types,
+  # as an ES module, which Node.js 22 can `require`. webdriverio loads cheerio
+  # only for `getHTML`, which the tests don't call.
+  mocha>glob: ^14.0.6
+  mocha>minimatch: ^11.0.8
+  readdir-glob>minimatch: ^11.0.8
+  css-select>css-what: ^8.1.0
+  cheerio-select>css-what: ^8.1.0
 
 # Advisories that `pnpm audit` ignores, by ID, only in this project. Accepted by
 # the maintainer for T-0.13; review both by 2026-12-02. No tool enforces that

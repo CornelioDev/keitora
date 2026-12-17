@@ -46,8 +46,14 @@ export default mergeConfig(
           test: {
             name: "tests",
             // Unit tests sit next to the code they test; acceptance tests
-            // live in tests/acceptance/ (docs/workflow.md).
-            include: ["src/**/*.spec.ts", "tests/**/*.spec.ts"],
+            // live in tests/acceptance/ (docs/workflow.md). e2e/ holds the
+            // harness of the end-to-end tests, which WebdriverIO runs
+            // (`pnpm test:e2e`), and its unit tests.
+            include: [
+              "src/**/*.spec.ts",
+              "tests/**/*.spec.ts",
+              "e2e/**/*.spec.ts",
+            ],
             exclude: [...configDefaults.exclude, ...VITE_BUILD_TESTS],
           },
         },

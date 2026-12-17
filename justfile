@@ -120,6 +120,16 @@ npm-audit:
 check-acceptance-tests $ACCEPTANCE_BASE:
     node scripts/check-acceptance-tests.mjs
 
+# Not part of `check`, which stays the fast gate: this builds the app and the service,
+# needs tauri-driver and downloads msedgedriver, and needs `\\.\pipe\keitora` free and
+# no Keitora app running (CONTRIBUTING.md, "End-to-end tests of the desktop app"). CI
+# runs it as a job of its own. apps/desktop/e2e/harness.ts says what a run does.
+
+# Run the desktop app's end-to-end tests against a real console service
+e2e:
+    pnpm --dir apps/desktop install --frozen-lockfile
+    pnpm --dir apps/desktop test:e2e
+
 # Not part of `check`, which stays the fast gate: this needs extra tools
 # (cargo-llvm-cov, llvm-tools), compiles the crates a second time and slows the
 # frontend tests down. CI runs it as a job of its own.
