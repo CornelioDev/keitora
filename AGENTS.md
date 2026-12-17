@@ -107,6 +107,8 @@ node --test scripts/check-acceptance-tests.spec.mjs scripts/check-npm-audit.spec
 cargo run -p keitora-service -- --console
 ```
 
+`just e2e` is not part of `just check` either: it builds the app and the service, needs [`tauri-driver`](CONTRIBUTING.md#development-setup), downloads msedgedriver, and needs `\\.\pipe\keitora` free and no Keitora app running: it runs the desktop app's end-to-end tests (`apps/desktop/tests/acceptance-e2e/`) with WebdriverIO against a real `keitora-service --console` ([CONTRIBUTING.md](CONTRIBUTING.md#end-to-end-tests-of-the-desktop-app)).
+
 `just coverage` is separate from `just check`, because it needs [`cargo-llvm-cov`](https://github.com/taiki-e/cargo-llvm-cov) (`cargo install cargo-llvm-cov --locked`). It fails if line coverage of `keitora-core` or `keitora-ipc`, each on its own, is below 90 %, and reports the desktop app's and the extension's coverage with no minimum (`pnpm test:coverage` in each package).
 
 `just check-acceptance-tests <base>` is separate too, because it needs a base: it fails if a commit in `<base>..HEAD` changes acceptance tests (`**/tests/acceptance*`) without a subject starting with `test(`, or changes other files along with them, and it can't pass on a shallow clone. CI runs it on pull requests, from the base's copy of the script. It catches accidental changes; a commit prefix proves nothing about who wrote a commit ([CONTRIBUTING.md](CONTRIBUTING.md#acceptance-tests-change-only-in-test-commits)).

@@ -23,8 +23,9 @@ Requirements (Windows 10 or 11):
 - [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) (WebView2, MSVC build tools).
 - [`just`](https://github.com/casey/just) 1.59.0, [`cargo-deny`](https://github.com/EmbarkStudios/cargo-deny) 0.20.2 and [`lefthook`](https://github.com/evilmartians/lefthook) 2.2.2.
 - [`cargo-llvm-cov`](https://github.com/taiki-e/cargo-llvm-cov) 0.9.1, only for `just coverage`: `cargo install cargo-llvm-cov --locked --version 0.9.1`. The `llvm-tools` component it needs comes with the pinned toolchain.
+- [`tauri-driver`](https://v2.tauri.app/develop/tests/webdriver/) 2.2.0, only for `just e2e`: `cargo install tauri-driver --locked --version 2.2.0`.
 
-CI installs these same versions of `just`, `cargo-deny` and `cargo-llvm-cov` ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)); change them there and here together. CI doesn't use `lefthook`, so this list is what pins its version.
+CI installs these same versions of `just`, `cargo-deny`, `cargo-llvm-cov` and `tauri-driver` ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)); change them there and here together. CI doesn't use `lefthook`, so this list is what pins its version.
 
 ```bash
 git clone https://github.com/CornelioDev/keitora.git
@@ -134,6 +135,21 @@ mod harness;
 ```
 
 and holds `harness::one_at_a_time()` while a service runs. The documentation at the top of the harness lists what it provides and the rules it keeps. It is an acceptance test itself, so it changes only in a `test(` commit of its own ([below](#acceptance-tests-change-only-in-test-commits)), not to suit a feature.
+
+### End-to-end tests of the desktop app
+
+`just e2e` (or `pnpm --dir apps/desktop test:e2e`) runs the specs in [`apps/desktop/tests/acceptance-e2e/`](apps/desktop/tests/acceptance-e2e/) with [WebdriverIO](https://webdriver.io), configured in [`apps/desktop/wdio.conf.ts`](apps/desktop/wdio.conf.ts). They click through the real app, in WebView2, against a real `keitora-service --console`. Before the specs, [`apps/desktop/e2e/harness.ts`](apps/desktop/e2e/harness.ts):
+
+1. Fails at once if `\\.\pipe\keitora` is served (an installed Keitora service, or a `keitora-service --console`), if a Keitora app runs (it is single-instance, so the tests' app would exit), or if port 4444 or 4445 is taken.
+2. Builds the app with `tauri build --debug --no-bundle`, which embeds `dist/` and keeps debug assertions, so the app trusts a service run by your user ([ADR-0021](docs/adr/0021-desktop-ipc-client-server-identity-and-generated-bindings.md)), and builds `keitora-service`. Both go to `target/debug/`, replacing the `keitora-desktop.exe` that `cargo build` makes there, which loads the interface from `tauri dev`'s server.
+3. Downloads, the first time, the msedgedriver of the installed WebView2's exact version from `https://msedgedriver.microsoft.com` into `target/e2e/msedgedriver/<version>/`, and fails unless Microsoft signed it.
+4. Starts `keitora-service --console --data-dir` with a new folder in `%TEMP%`, so the service starts with default settings, no blocklists and no session, then `tauri-driver`, which starts msedgedriver, which starts the app with WebView2 in English (`--accept-lang=en-US`).
+
+After the specs it stops what it started, the app with them, and deletes the folder. A run takes about a minute once the Rust code is built: the specs take about 10 seconds, the rest goes to building the interface and the app again. The tests leave a strict session running, but only in that throwaway service, and its blocklist has sites only, so no process is ever ended. They need:
+
+- `tauri-driver` 2.2.0 on `PATH` ([Development setup](#development-setup)), and the WebView2 runtime, which comes with Windows 11.
+- `\\.\pipe\keitora` free and no Keitora app running, as above. Don't run them while the service's tests run, or in two clones at once.
+- A desktop session you leave alone while they run: they drive the app's own window, which opens at its default size, through WebDriver, without moving the mouse or typing system-wide.
 
 ### Adding shadcn-vue components
 
@@ -251,6 +267,7 @@ gh pr merge <number> --squash --delete-branch --author-email <email>
 | `just coverage` | 90 % of the lines of `keitora-core` and `keitora-ipc`; a report for the frontend packages | `just coverage` |
 | `npm dependencies` | `pnpm audit` of every npm dependency, development ones included | `just npm-dependencies` |
 | `Acceptance tests` | [The rule below](#acceptance-tests-change-only-in-test-commits); pull requests only | `just check-acceptance-tests origin/main` |
+| `Desktop end-to-end` | [The desktop app's end-to-end tests](#end-to-end-tests-of-the-desktop-app) | `just e2e` |
 | `Analyze (rust)`, `Analyze (javascript-typescript)`, `Upload (…)` | [CodeQL](#security-checks) | Nothing to run |
 
 `npm dependencies` isn't part of `just check` because a new advisory can fail it with no change in the repository. `just npm-dependencies` runs `just npm-audit`, which exits with 0 when there are no advisories of severity low or above, 1 when there are (each is listed), and 2 when it can't tell, such as with the registry down, which is never a pass. It can't tell a registry that wrongly replies `{}` from one with no advisories, because that is the normal reply, and pnpm silently drops an advisory whose severity is missing or unknown.
@@ -259,7 +276,7 @@ gh pr merge <number> --squash --delete-branch --author-email <email>
 
 [`.github/workflows/release-please.yml`](.github/workflows/release-please.yml) also runs on every push to `main`, and is not a required check: it can fail without blocking a merge ([Releases](#releases)).
 
-The checks in the table, with the `DCO` app's, are required to merge, and a branch must be up to date with `main`. So a new advisory can block every merge until a pull request updates the package or ignores the advisory by ID. To ignore one, add its GHSA ID to `auditConfig.ignoreGhsas` in the `pnpm-workspace.yaml` of the project it affects, with a reason and a review date next to it, and to the list in [`scripts/check-npm-audit.spec.mjs`](scripts/check-npm-audit.spec.mjs). No tool enforces the review date, so it needs someone to look at it.
+The checks in the table, with the `DCO` app's, are required to merge (`Desktop end-to-end` once the maintainer adds it to the `main` ruleset), and a branch must be up to date with `main`. So a new advisory can block every merge until a pull request updates the package or ignores the advisory by ID. To ignore one, add its GHSA ID to `auditConfig.ignoreGhsas` in the `pnpm-workspace.yaml` of the project it affects, with a reason and a review date next to it, and to the list in [`scripts/check-npm-audit.spec.mjs`](scripts/check-npm-audit.spec.mjs). No tool enforces the review date, so it needs someone to look at it.
 
 ### What CI proves
 
