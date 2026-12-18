@@ -7,7 +7,56 @@
 //! It handles input coming from the browser, so it never contains `unsafe`
 //! code. A Win32 call it needs goes through a safe wrapper in `keitora-sys`,
 //! the only crate allowed `unsafe` (ADR-0012).
+//!
+//! # What it does
+//!
+//! - It connects to the service once, at start, and checks who serves the
+//!   pipe before writing anything to it, with the desktop app's rule
+//!   (ADR-0021): a release build trusts only the installed service, a debug
+//!   build a pipe of its own user ([`target`]).
+//! - It forwards only `get_state`, `get_blocklist` and `subscribe`, each
+//!   decoded and re-encoded by `keitora-ipc`, and answers every other
+//!   request with `not_permitted` ([`route`]).
+//! - It passes the service's frames to the browser unchanged, except those
+//!   over the browser's 1 MiB limit ([`route`]).
+//!
+//! It takes no options, and ignores the arguments the browser starts it
+//! with (the extension's origin and `--parent-window=…`). It writes no
+//! files; its few diagnostics go to stderr and never hold message contents.
+//!
+//! # Exit code
+//!
+//! 0 when the browser closes stdin between two messages; 1 when the service
+//! can't be reached or isn't trusted, the pipe is lost, or the browser's
+//! input is broken or declares a message longer than `keitora-ipc`'s
+//! `MAX_FRAME_LEN`.
 
 #![forbid(unsafe_code)]
 
-fn main() {}
+mod bridge;
+mod native;
+mod route;
+mod target;
+
+use std::process::ExitCode;
+
+use crate::target::Target;
+
+fn main() -> ExitCode {
+    let target = Target::from_environment();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_io()
+        .enable_time()
+        .build();
+    let outcome = match runtime {
+        Ok(runtime) => runtime.block_on(bridge::run(&target)),
+        Err(_) => Err(bridge::Failure::Start),
+    };
+    match outcome {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(failure) => {
+            eprintln!("keitora-nmh: {failure}");
+            ExitCode::FAILURE
+        }
+    }
+}

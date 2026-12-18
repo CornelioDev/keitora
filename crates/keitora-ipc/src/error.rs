@@ -67,6 +67,12 @@ pub enum ProtocolError {
     /// the service's log.
     #[error("internal error")]
     Internal,
+    /// The request is valid, but this peer doesn't let the client make it.
+    ///
+    /// The native messaging host answers the browser extension with it for
+    /// every request it doesn't forward to the service.
+    #[error("not permitted")]
+    NotPermitted,
 }
 
 impl ProtocolError {
@@ -82,6 +88,7 @@ impl ProtocolError {
             Self::Malformed => "malformed",
             Self::InvalidState => "invalid_state",
             Self::Internal => "internal",
+            Self::NotPermitted => "not_permitted",
         }
     }
 

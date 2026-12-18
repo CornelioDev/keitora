@@ -1948,6 +1948,12 @@ dependencies = [
 [[package]]
 name = "keitora-nmh"
 version = "0.0.0"
+dependencies = [
+ "keitora-ipc",
+ "keitora-sys",
+ "serde_json",
+ "tokio",
+]
 
 [[package]]
 name = "keitora-service"

@@ -10,7 +10,6 @@
 //! too (`crate::events`). At rest the client holds that one connection; at
 //! most [`MAX_IN_FLIGHT`] requests are open besides it.
 
-use std::io;
 use std::os::windows::io::AsHandle as _;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -19,12 +18,11 @@ use keitora_ipc::{
     Envelope, FrameReader, Message, MessageId, ProtocolError, Request, Response, decode, encode,
 };
 use keitora_sys::named_pipe::{self, CLIENT_ACCESS};
-use keitora_sys::security::{self, ObjectOwner, Token};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::windows::named_pipe::NamedPipeClient;
 use tokio::sync::Semaphore;
 
-use crate::config::{ClientConfig, ServerIdentity};
+use crate::config::ClientConfig;
 use crate::error::CommandError;
 
 /// How long a request may wait for its answer, from the moment it is made.
@@ -52,12 +50,6 @@ const BUSY_ATTEMPTS: u32 = 40;
 
 /// How many bytes one read takes from the pipe.
 const READ_CHUNK: usize = 64 * 1024;
-
-/// The SID of `SYSTEM`.
-const SYSTEM_SID: &str = "S-1-5-18";
-
-/// The SID of the built-in Administrators group.
-const ADMINISTRATORS_SID: &str = "S-1-5-32-544";
 
 /// Sends requests to the service, one connection each.
 #[derive(Debug)]
@@ -146,53 +138,13 @@ pub(crate) async fn connect(config: &ClientConfig) -> Result<NamedPipeClient, Co
             Err(_) => return Err(CommandError::ServiceUnavailable),
         }
     };
-    let owner =
-        security::object_owner(pipe.as_handle()).map_err(|_| CommandError::ServiceUntrusted)?;
-    let trusted = match config.server_identity() {
-        ServerIdentity::LocalSystem => is_local_system(&owner),
-        ServerIdentity::CurrentUser => own_identity()
-            .is_ok_and(|(user, default_owner)| is_current_user(&owner, &user, &default_owner)),
-    };
-    if trusted {
+    // The rule is `keitora-sys`'s, shared with the native messaging host
+    // (ADR-0021): a pipe whose owner can't be read is untrusted too.
+    if config.server_identity().serves(pipe.as_handle()) {
         Ok(pipe)
     } else {
         Err(CommandError::ServiceUntrusted)
     }
-}
-
-/// Whether a pipe owned as `pipe` was created by `SYSTEM`, as the installed
-/// service's pipe is.
-///
-/// Windows makes the owner of a new object its creator's default owner, or
-/// one the creator names, which must be its own user or one of its groups
-/// that may own objects, unless it holds `SeRestorePrivilege`
-/// (`keitora_sys::security::object_owner`). A `SYSTEM` process owns what it
-/// creates as `SYSTEM` or as the Administrators group, depending on how it
-/// was started, and stamps `SYSTEM` as the primary group. So:
-///
-/// - the owner must be `SYSTEM` or the Administrators group, which no
-///   process of a standard user, nor an administrator's unelevated one, can
-///   make it: this is what keeps the user's own programs out;
-/// - the primary group must be `SYSTEM`, which an elevated administrator's
-///   process doesn't stamp by default: it tells the service from, say, a
-///   development server run as an administrator. An administrator could
-///   name that group on purpose, and is out of scope
-///   (docs/threat-model.md).
-fn is_local_system(pipe: &ObjectOwner) -> bool {
-    (pipe.owner == SYSTEM_SID || pipe.owner == ADMINISTRATORS_SID) && pipe.group == SYSTEM_SID
-}
-
-/// Whether a pipe owned as `pipe` was created by a process of this app's
-/// user: its owner is that user, or the default owner of this app's own
-/// token, which for an elevated app is the Administrators group.
-fn is_current_user(pipe: &ObjectOwner, user: &str, default_owner: &str) -> bool {
-    pipe.owner == user || pipe.owner == default_owner
-}
-
-/// This process's user and default owner, as SIDs.
-fn own_identity() -> io::Result<(String, String)> {
-    let token = Token::of_current_process()?;
-    Ok((token.user_sid()?, token.default_owner_sid()?))
 }
 
 /// Reads the answer to the request `id` from `pipe`.
@@ -249,51 +201,6 @@ mod tests {
     use keitora_ipc::{Event, LockReason, Outcome};
 
     use super::*;
-
-    const USER: &str = "S-1-5-21-1-2-3-1001";
-    const USERS_GROUP: &str = "S-1-5-21-1-2-3-513";
-
-    fn owned(owner: &str, group: &str) -> ObjectOwner {
-        ObjectOwner {
-            owner: owner.to_owned(),
-            group: group.to_owned(),
-        }
-    }
-
-    #[test]
-    fn the_installed_service_s_pipe_is_trusted_as_local_system() {
-        assert!(is_local_system(&owned(SYSTEM_SID, SYSTEM_SID)));
-        assert!(is_local_system(&owned(ADMINISTRATORS_SID, SYSTEM_SID)));
-    }
-
-    #[test]
-    fn a_user_s_or_an_administrator_s_pipe_is_not_local_system() {
-        // A standard user's, even naming `SYSTEM` as its group.
-        assert!(!is_local_system(&owned(USER, USERS_GROUP)));
-        assert!(!is_local_system(&owned(USER, SYSTEM_SID)));
-        // An elevated administrator's, with its default group.
-        assert!(!is_local_system(&owned(ADMINISTRATORS_SID, USERS_GROUP)));
-        // Another service account's.
-        assert!(!is_local_system(&owned("S-1-5-19", "S-1-5-19")));
-        assert!(!is_local_system(&owned(SYSTEM_SID, "S-1-5-19")));
-    }
-
-    #[test]
-    fn the_current_user_s_pipe_is_trusted_as_current_user() {
-        assert!(is_current_user(&owned(USER, USERS_GROUP), USER, USER));
-        // An elevated app owns what it creates as the Administrators.
-        assert!(is_current_user(
-            &owned(ADMINISTRATORS_SID, USERS_GROUP),
-            USER,
-            ADMINISTRATORS_SID
-        ));
-        assert!(!is_current_user(
-            &owned("S-1-5-21-1-2-3-1002", USERS_GROUP),
-            USER,
-            USER
-        ));
-        assert!(!is_current_user(&owned(SYSTEM_SID, SYSTEM_SID), USER, USER));
-    }
 
     fn frame(id: &str, message: Message) -> Result<Vec<u8>, ProtocolError> {
         let mut line =

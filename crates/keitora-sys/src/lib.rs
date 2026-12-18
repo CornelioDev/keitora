@@ -36,6 +36,7 @@ pub mod named_pipe;
 pub mod process;
 pub mod registry;
 pub mod security;
+pub mod server_identity;
 pub mod system_information;
 pub mod time;
 
