@@ -146,7 +146,7 @@ MVP phases: **F0 → F6**. Later: **F7 → F9**.
 
 ## F4 — Website blocking
 
-- [ ] **T-4.1** `keitora-nmh.exe`: stdin/stdout ⇄ named pipe bridge; native messaging manifests for Chrome and Edge; `installer/dev/register-nmh.ps1` for development.
+- [~] **T-4.1** `keitora-nmh.exe`: stdin/stdout ⇄ named pipe bridge; native messaging manifests for Chrome and Edge; `installer/dev/register-nmh.ps1` for development.
   - Depends on: T-2.4
 - [ ] **T-4.2** Extension service worker: connects to the host, receives the active blocklist, applies dynamic `declarativeNetRequest` rules (redirect to block page).
   - Depends on: T-0.11, T-4.1
