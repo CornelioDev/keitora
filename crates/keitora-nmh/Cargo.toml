@@ -8,5 +8,23 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[dependencies]
+# Decodes what the browser sends and re-encodes what is forwarded.
+keitora-ipc.workspace = true
+# Opening the pipe and checking who serves it (ADR-0012, ADR-0021).
+keitora-sys.workspace = true
+# One current-thread runtime for the pipe: `net` and `io-util` for the pipe,
+# `sync` for the channels between it and the threads that read and write the
+# browser's stdin and stdout, `macros` for `select!`, `time` for waiting on a
+# busy pipe.
+tokio = { workspace = true, features = ["rt", "net", "io-util", "sync", "macros", "time"] }
+
+[dev-dependencies]
+# The acceptance tests decode what the host writes, and their fake service
+# serves a pipe of its own (tests/acceptance_nmh/fake_service.rs).
+keitora-ipc.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["rt", "net", "io-util", "sync", "macros", "time"] }
+
 [lints]
 workspace = true
