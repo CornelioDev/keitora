@@ -1,0 +1,7 @@
+{
+  "name": "io.github.corneliodev.keitora",
+  "description": "Keitora native messaging host: connects the Keitora browser extension to the Keitora service.",
+  "path": "keitora-nmh.exe",
+  "type": "stdio",
+  "allowed_origins": ["chrome-extension://__EXTENSION_ID__/"]
+}
