@@ -148,7 +148,7 @@ fn is_uninstaller_file(file_name: &str) -> bool {
 }
 
 /// The text after the last `\` of `path`.
-fn file_name(path: &str) -> &str {
+pub(super) fn file_name(path: &str) -> &str {
     path.rsplit('\\').next().unwrap_or(path)
 }
 

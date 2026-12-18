@@ -28,7 +28,7 @@ use std::path::Path;
 
 use keitora_sys::file_system::{Directory, drive_type};
 
-use super::shortcut::parse_shortcut;
+use super::shortcut::{Link, parse_link};
 use super::{ScanLimits, Shortcut};
 
 /// The extension of a shortcut file, compared ignoring letter case.
@@ -40,10 +40,23 @@ const SHORTCUT_EXTENSION: &str = ".lnk";
 /// `root` must be a drive path (`C:\…`, also after `\\?\`) on a local
 /// drive; anything else, a missing folder or a file gives nothing. Each
 /// shortcut is named after its file name without `.lnk`, and its target is
-/// the local path it records ([`parse_shortcut`]). The order is the order
-/// of the walk.
+/// the local path it records ([`parse_shortcut`](super::parse_shortcut)). The
+/// order is the order of the walk.
 #[must_use]
 pub fn read_shortcuts(root: &Path, limits: &ScanLimits) -> Vec<Shortcut> {
+    read_links(root, limits)
+        .into_iter()
+        .map(|(name, link)| Shortcut {
+            name,
+            target: link.target,
+        })
+        .collect()
+}
+
+/// The shortcuts in the folder tree `root`, as [`read_shortcuts`] reads
+/// them, each with its name and what it records ([`parse_link`]): its
+/// arguments too.
+pub(super) fn read_links(root: &Path, limits: &ScanLimits) -> Vec<(String, Link)> {
     let Some(nt_path) = local_nt_path(root) else {
         return Vec::new();
     };
@@ -63,7 +76,7 @@ pub fn read_shortcuts(root: &Path, limits: &ScanLimits) -> Vec<Shortcut> {
 /// The NT path (`\??\C:\…`) of `root`, a drive path on a local drive
 /// (`GetDriveTypeW`), without trailing separators; `None` for anything
 /// else.
-fn local_nt_path(root: &Path) -> Option<OsString> {
+pub(super) fn local_nt_path(root: &Path) -> Option<OsString> {
     let text = root.to_str()?;
     let text = text.strip_prefix(r"\\?\").unwrap_or(text);
     let mut chars = text.chars();
@@ -91,8 +104,8 @@ struct Walk<'a> {
     entries_left: usize,
     /// How many more bytes of shortcuts may be read.
     bytes_left: u64,
-    /// The shortcuts found so far.
-    found: Vec<Shortcut>,
+    /// The shortcuts found so far, with their names.
+    found: Vec<(String, Link)>,
 }
 
 impl Walk<'_> {
@@ -135,7 +148,7 @@ impl Walk<'_> {
     }
 
     /// Reads the shortcut `file_name` of `directory`, named `name`, and
-    /// keeps its target if it has one. A file larger than the limit, or than
+    /// keeps it if it has a target. A file larger than the limit, or than
     /// what is left of the budget, is not kept.
     fn read(&mut self, directory: &Directory, file_name: &OsStr, name: String) {
         let Ok(file) = directory.open_file(file_name) else {
@@ -149,8 +162,8 @@ impl Walk<'_> {
         if read.is_err() || len > cap {
             return;
         }
-        if let Some(target) = parse_shortcut(&bytes) {
-            self.found.push(Shortcut { name, target });
+        if let Some(link) = parse_link(&bytes) {
+            self.found.push((name, link));
         }
     }
 }

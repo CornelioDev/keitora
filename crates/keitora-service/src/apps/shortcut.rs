@@ -22,7 +22,9 @@
 //!    `LinkInfo` has one, otherwise its ANSI form, in the system's ANSI code
 //!    page: Windows writes no Unicode form when that code page holds every
 //!    character, as `é` in code page 1252;
-//! 4. `StringData`: up to five counted strings, skipped by their counts;
+//! 4. `StringData`: up to five counted strings, skipped by their counts,
+//!    except `COMMAND_LINE_ARGUMENTS`, which is kept as text: UTF-16 when
+//!    the header says the strings are Unicode, otherwise the ANSI code page;
 //! 5. extra data blocks, each skipped by its size whatever its signature,
 //!    up to the terminal block, which is required: a shortcut cut short is
 //!    malformed.
@@ -54,7 +56,10 @@ const FORCE_NO_LINK_INFO: u32 = 0x0000_0100;
 /// `LinkFlags` of the strings of `StringData`, in the order they appear:
 /// `NAME_STRING`, `RELATIVE_PATH`, `WORKING_DIR`, `COMMAND_LINE_ARGUMENTS`
 /// and `ICON_LOCATION`.
-const STRING_FLAGS: [u32; 5] = [0x04, 0x08, 0x10, 0x20, 0x40];
+const STRING_FLAGS: [u32; 5] = [0x04, 0x08, 0x10, HAS_ARGUMENTS, 0x40];
+
+/// `LinkFlags`: `StringData` has `COMMAND_LINE_ARGUMENTS`.
+const HAS_ARGUMENTS: u32 = 0x0000_0020;
 
 /// `LinkInfoFlags`: the `LinkInfo` has a `VolumeID` and a `LocalBasePath`.
 const VOLUME_ID_AND_LOCAL_BASE_PATH: u32 = 0x0000_0001;
@@ -86,6 +91,24 @@ const MIN_EXTRA_BLOCK_LEN: u32 = 8;
 /// It never panics, and its work grows linearly with the size of `bytes`.
 #[must_use]
 pub fn parse_shortcut(bytes: &[u8]) -> Option<String> {
+    parse_link(bytes).map(|link| link.target)
+}
+
+/// What a shortcut records about the program it starts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Link {
+    /// The program's local path, as [`parse_shortcut`] reads it.
+    pub(super) target: String,
+    /// The shortcut's `COMMAND_LINE_ARGUMENTS`; `None` if it has none, or
+    /// if they aren't valid text.
+    pub(super) arguments: Option<String>,
+}
+
+/// The target and the arguments a shortcut records, read as
+/// [`parse_shortcut`] reads the target: `None` exactly when it gives
+/// `None`. Arguments that aren't valid text don't make the shortcut
+/// malformed; they are `None`.
+pub(super) fn parse_link(bytes: &[u8]) -> Option<Link> {
     let mut reader = Reader::new(bytes);
     let header = reader.take(HEADER_LEN)?;
     if u32_at(header, 0)? != u32::try_from(HEADER_LEN).ok()? || header.get(4..20)? != LINK_CLSID {
@@ -103,6 +126,7 @@ pub fn parse_shortcut(bytes: &[u8]) -> Option<String> {
         let info = reader.take(usize::try_from(len).ok()?)?;
         Some(local_path(info)?)
     };
+    let mut arguments = None;
     for flag in STRING_FLAGS {
         if flags & flag != 0 {
             let count = usize::from(reader.u16()?);
@@ -111,7 +135,14 @@ pub fn parse_shortcut(bytes: &[u8]) -> Option<String> {
             } else {
                 count.checked_mul(2)?
             };
-            reader.take(len)?;
+            let text = reader.take(len)?;
+            if flag == HAS_ARGUMENTS {
+                arguments = if flags & IS_UNICODE == 0 {
+                    ansi_text(text)
+                } else {
+                    utf16_text(text)
+                };
+            }
         }
     }
     loop {
@@ -129,7 +160,10 @@ pub fn parse_shortcut(bytes: &[u8]) -> Option<String> {
     if flags & FORCE_NO_LINK_INFO != 0 {
         return None;
     }
-    target
+    Some(Link {
+        target: target?,
+        arguments,
+    })
 }
 
 /// The local path a `LinkInfo` structure, `info` (its whole length), holds;
@@ -202,6 +236,17 @@ fn utf16_nul_terminated(bytes: &[u8], at: usize) -> Option<String> {
         units.push(unit);
     }
     None
+}
+
+/// The UTF-16LE text of all of `bytes`, which has no terminator; `None` if
+/// it isn't valid UTF-16 or has an odd length.
+fn utf16_text(bytes: &[u8]) -> Option<String> {
+    let (pairs, odd) = bytes.as_chunks::<2>();
+    if !odd.is_empty() {
+        return None;
+    }
+    let units: Vec<u16> = pairs.iter().map(|&pair| u16::from_le_bytes(pair)).collect();
+    String::from_utf16(&units).ok()
 }
 
 /// `bytes` read in the system's ANSI code page; ASCII needs no conversion.
@@ -294,6 +339,70 @@ mod tests {
         out.extend_from_slice(suffix);
         out.push(0);
         out
+    }
+
+    /// A shortcut to `C:\Zq\Update.exe` whose `StringData` has a working
+    /// folder and the arguments `arguments`, in UTF-16 if `unicode`,
+    /// otherwise as bytes, which count themselves.
+    fn with_arguments(arguments: &[u8], unicode: bool) -> Vec<u8> {
+        let mut bytes = with_info(&info(br"C:\Zq\Update.exe", b""));
+        let terminal = bytes.len().checked_sub(4).expect("a terminal block");
+        bytes.truncate(terminal);
+        let mut flags = HAS_LINK_INFO | 0x10 | HAS_ARGUMENTS;
+        if unicode {
+            flags |= IS_UNICODE;
+        }
+        bytes[FLAGS_AT..FLAGS_AT + 4].copy_from_slice(&flags.to_le_bytes());
+        let working: &[u8] = if unicode { &[b'C', 0] } else { b"C" };
+        let unit_len = if unicode { 2 } else { 1 };
+        for text in [working, arguments] {
+            let count = text.len().checked_div(unit_len).expect("a unit length");
+            let count = u16::try_from(count).expect("short");
+            bytes.extend_from_slice(&count.to_le_bytes());
+            bytes.extend_from_slice(text);
+        }
+        bytes.extend_from_slice(&[0; 4]);
+        bytes
+    }
+
+    /// `text` in UTF-16LE.
+    fn utf16(text: &str) -> Vec<u8> {
+        text.encode_utf16().flat_map(u16::to_le_bytes).collect()
+    }
+
+    #[test]
+    fn the_arguments_are_read_with_the_target() {
+        let link = parse_link(&with_arguments(&utf16("--processStart Zq.exe"), true));
+        assert_eq!(
+            link,
+            Some(Link {
+                target: r"C:\Zq\Update.exe".to_owned(),
+                arguments: Some("--processStart Zq.exe".to_owned()),
+            })
+        );
+        let ansi = parse_link(&with_arguments(b"--processStart Zq.exe", false));
+        assert_eq!(
+            ansi.and_then(|link| link.arguments).as_deref(),
+            Some("--processStart Zq.exe")
+        );
+    }
+
+    #[test]
+    fn a_shortcut_without_arguments_has_none() {
+        let link = parse_link(&with_info(&info(br"C:\Zq\zq.exe", b""))).expect("a shortcut");
+        assert_eq!(link.arguments, None);
+    }
+
+    #[test]
+    fn arguments_that_arent_text_dont_make_the_shortcut_malformed() {
+        // A lone surrogate isn't text.
+        let bytes = with_arguments(&[0x00, 0xD8], true);
+        let link = parse_link(&bytes).expect("a shortcut");
+        assert_eq!(link.target, r"C:\Zq\Update.exe");
+        assert_eq!(link.arguments, None);
+        assert_eq!(parse_shortcut(&bytes).as_deref(), Some(r"C:\Zq\Update.exe"));
+        assert_eq!(utf16_text(b"a"), None, "an odd length");
+        assert_eq!(utf16_text(&[]).as_deref(), Some(""));
     }
 
     #[test]
