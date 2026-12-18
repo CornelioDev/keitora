@@ -22,7 +22,9 @@
 //   runtime.onMessage, runtime.onMessageExternal, runtime.onConnect,
 //   runtime.onConnectExternal, runtime.onStartup, runtime.onInstalled,
 //   declarativeNetRequest.getDynamicRules, .updateDynamicRules (dynamic
-//   rules only; see t4-2-dnr.ts for the rule fields the tests evaluate).
+//   rules only; see t4-2-dnr.ts for the rule fields the tests evaluate),
+//   .isRegexSupported, .MAX_NUMBER_OF_REGEX_RULES,
+//   .MAX_NUMBER_OF_DYNAMIC_RULES.
 //
 // The worker answers the block page through `runtime.onMessage` with
 // `sendResponse`, synchronously or after returning `true` (the contract in
@@ -645,9 +647,16 @@ export class ChromeWorkerFake {
     return { answered, response };
   }
 
-  /** What the browser does now with a request for `url`. */
-  verdict(url: string, type: ResourceType = "main_frame"): Verdict {
-    return this.dnr.verdict(url, type);
+  /**
+   * What the browser does now with a request for `url`, made inside
+   * `frames` (top frame first) if given.
+   */
+  verdict(
+    url: string,
+    type: ResourceType = "main_frame",
+    frames: readonly string[] = [],
+  ): Verdict {
+    return this.dnr.verdict(url, type, frames);
   }
 
   private send(
@@ -722,17 +731,24 @@ export async function launchBlocking(
 // ---------------------------------------------------------------------------
 // Assertions on what the browser would do.
 
+/** A host without the trailing dots the matcher ignores. */
+function withoutTrailingDots(host: string): string {
+  return host.replace(/\.+$/, "");
+}
+
 /**
- * Checks that a request for `url` lands on the extension's block page, and
- * that the page, reading its own address with `blockedHost()` (T-4.4), names
- * the host of the request.
+ * Checks that a request for `url` (inside `frames`, top first, if given)
+ * lands on the extension's block page, and that the page, reading its own
+ * address with `blockedHost()` (T-4.4), names the host of the request,
+ * trailing dots aside.
  */
 export function expectBlocked(
   chrome: ChromeWorkerFake,
   url: string,
   type: ResourceType = "main_frame",
+  frames: readonly string[] = [],
 ): void {
-  const verdict = chrome.verdict(url, type);
+  const verdict = chrome.verdict(url, type, frames);
   expect(verdict.kind, `${type} ${url} should be redirected`).toBe("redirect");
   if (verdict.kind !== "redirect") {
     return;
@@ -745,20 +761,28 @@ export function expectBlocked(
   expect(shown, `the block page names no host for ${verdict.to}`).not.toBe(
     null,
   );
-  expect(new URL(`http://${shown ?? ""}/`).hostname, verdict.to).toBe(
-    new URL(url).hostname,
-  );
+  expect(
+    withoutTrailingDots(new URL(`http://${shown ?? ""}/`).hostname),
+    verdict.to,
+  ).toBe(withoutTrailingDots(new URL(url).hostname));
 }
 
-/** Checks that a request for `url` goes through untouched. */
+/**
+ * Checks that a request for `url` (inside `frames`, top first, if given)
+ * reaches the site: no rule blocks or redirects it to a page of the
+ * extension, though an `allow` rule may match it.
+ */
 export function expectNotBlocked(
   chrome: ChromeWorkerFake,
   url: string,
   type: ResourceType = "main_frame",
+  frames: readonly string[] = [],
 ): void {
-  expect(chrome.verdict(url, type), `${type} ${url}`).toEqual({
-    kind: "none",
-  });
+  const verdict = chrome.verdict(url, type, frames);
+  expect(
+    ["none", "allow"],
+    `${type} ${url}: ${JSON.stringify(verdict)}`,
+  ).toContain(verdict.kind);
 }
 
 /** Checks that the worker left no dynamic rule in place. */

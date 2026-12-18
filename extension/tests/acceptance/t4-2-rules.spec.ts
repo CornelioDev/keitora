@@ -18,7 +18,7 @@
 //      a_pattern_ending_in_a_slash_covers_the_whole_host
 //      ignores_application_targets
 //      a_path_target_does_not_block_the_rest_of_its_host
-//      exceptions_do_not_unblock_a_host_target_yet
+//    (T-4.3 applies path targets and exceptions: t4-3-*.spec.ts)
 //      applies_a_list_of_500_sites
 //      replaces_the_previous_list_without_a_moment_unblocked
 //      leaves_no_rule_of_a_previous_run_once_a_list_is_applied
@@ -153,7 +153,7 @@ describe("what a site target redirects", () => {
   });
 });
 
-describe("what T-4.2 leaves to T-4.3", () => {
+describe("path targets", () => {
   it("a_path_target_does_not_block_the_rest_of_its_host", async () => {
     await blocking(["youtube.com/shorts", "reddit.com"]);
 
@@ -161,16 +161,6 @@ describe("what T-4.2 leaves to T-4.3", () => {
     expectNotBlocked(chrome, "https://youtube.com/watch?v=1");
     expectNotBlocked(chrome, "https://www.youtube.com/feed");
     expectBlocked(chrome, "https://reddit.com/");
-  });
-
-  it("exceptions_do_not_unblock_a_host_target_yet", async () => {
-    // Until T-4.3 applies exceptions, the worker fails closed.
-    await blocking(["reddit.com"], {
-      exceptions: ["reddit.com/r/rust", "old.reddit.com"],
-    });
-
-    expectBlocked(chrome, "https://reddit.com/r/rust");
-    expectBlocked(chrome, "https://old.reddit.com/");
   });
 });
 

@@ -25,8 +25,9 @@
 //        sub_frame, to `/block-page/index.html?url=…` naming the request's
 //        host; domains cover subdomains by whole labels, `*.x` is `x`, Unicode
 //        is punycode, an IP covers only itself; app targets ignored; path
-//        targets and exceptions not applied yet (fail closed until T-4.3);
-//        old rules replaced in one update (t4-2-rules.spec.ts).
+//        targets and exceptions not applied yet (fail closed until T-4.3,
+//        whose tests replace that part: t4-3-*.spec.ts); old rules replaced
+//        in one update (t4-2-rules.spec.ts).
 //   AC-6 Fail closed: a blocklist that cannot be read (error response, an
 //        answer that does not validate, the host disconnecting, no answer in
 //        20 s) keeps the existing rules; rules from before a restart stay
