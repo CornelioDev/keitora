@@ -8,19 +8,13 @@
 /// The pipe the installed service serves (docs/architecture.md).
 pub(crate) const SERVICE_PIPE: &str = r"\\.\pipe\keitora";
 
-/// Who the pipe's server must be.
+/// Who the pipe's server must be: the rule the native messaging host shares,
+/// from `keitora-sys`.
 ///
 /// The client reads who owns the pipe it opened before it writes anything
 /// to it (`crate::client`), and refuses a server that isn't this one with
 /// `service_untrusted`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ServerIdentity {
-    /// The installed service: the server's process runs as `SYSTEM`.
-    LocalSystem,
-    /// The server's process runs as the same user as the app
-    /// (`keitora-service --console` in development, and tests).
-    CurrentUser,
-}
+pub use keitora_sys::server_identity::ServerIdentity;
 
 /// Where the client connects and whom it trusts.
 ///
