@@ -28,6 +28,13 @@
 //! both would mean parsing user-controlled files with shell APIs as
 //! `SYSTEM`. Icons are the desktop app's concern.
 //!
+//! A shortcut to Squirrel's `Update.exe` (Discord, GitHub Desktop, older
+//! Slack and Teams) starts the app its `--processStart` argument names, so
+//! [`read_program_shortcuts`] offers that app instead, from the newest
+//! `app-<version>` folder next to `Update.exe` that has it, and only below
+//! the client's own profile folder; any other shortcut to `Update.exe` is
+//! left out (#210).
+//!
 //! # The list
 //!
 //! [`merge`] keeps one entry per program, running ones first, and only
@@ -56,6 +63,7 @@ use crate::pipe::{ClientIdentity, is_sid};
 
 mod merge;
 mod shortcut;
+mod squirrel;
 mod walk;
 
 pub use self::merge::{merge, page_of};
@@ -125,6 +133,16 @@ const SYSTEM_PROCESS_IDS: [u32; 2] = [0, 4];
 /// The file name of the WebView2 runtime's program, compared ignoring
 /// letter case.
 const WEBVIEW2_EXE: &str = "msedgewebview2.exe";
+
+/// The most shortcuts to `Update.exe` that [`read_program_shortcuts`]
+/// looks into in one folder tree; the rest are left out. Each one lists a
+/// folder, so this bounds the work a user's Start Menu can ask of the
+/// service; a real one has a handful.
+pub const SQUIRREL_SHORTCUTS: usize = 32;
+
+/// The most entries [`read_program_shortcuts`] lists in the folder of one
+/// `Update.exe`; the rest are not looked at. A real one has about ten.
+pub const SQUIRREL_FOLDER_ENTRIES: usize = squirrel::FOLDER_ENTRIES;
 
 /// The Start Menu `Programs` folders whose shortcuts `client` may be
 /// offered: the common one, plus the client's own when it is identified
@@ -218,6 +236,62 @@ fn image_of(id: u32, sid: &str) -> Option<String> {
         .and_then(|path| OsString::into_string(path).ok())
 }
 
+/// The shortcuts in the folder tree `root`, within `limits`, as
+/// [`read_shortcuts`] reads them, except those to Squirrel's `Update.exe`
+/// (its file name, ignoring letter case). Never panics; whatever can't be
+/// read is skipped.
+///
+/// A shortcut to `Update.exe` whose arguments are
+/// `--processStart <name>.exe` keeps its name, and its target becomes
+/// `<folder of Update.exe>\app-<version>\<name>.exe`, from the newest
+/// `app-<version>` folder that has that program (versions compared part by
+/// part as numbers). Whatever follows the program's name in the arguments,
+/// such as `--process-start-args`, is ignored: it doesn't change the
+/// program. Only an `Update.exe` below `squirrel_root` (on a component
+/// boundary, ignoring letter case) is looked into, so that the service,
+/// running as `SYSTEM`, lists no folder the client couldn't; the service
+/// passes the client's profile folder. Listing and opening never follow a
+/// reparse point, look at no more than [`SQUIRREL_FOLDER_ENTRIES`] entries
+/// of the folder, and at no more than [`SQUIRREL_SHORTCUTS`] such shortcuts
+/// in the tree.
+///
+/// Every other shortcut to `Update.exe` is left out: one whose arguments
+/// don't fit, whose program isn't there, beyond those bounds, or outside
+/// `squirrel_root` (all of them when it is `None`). The picker never offers
+/// `Update.exe`, which would block every updater of that name and not the
+/// app.
+#[must_use]
+pub fn read_program_shortcuts(
+    root: &Path,
+    limits: &ScanLimits,
+    squirrel_root: Option<&Path>,
+) -> Vec<Shortcut> {
+    let squirrel_root = squirrel_root
+        .and_then(Path::to_str)
+        .map(|root| root.strip_prefix(r"\\?\").unwrap_or(root));
+    let mut squirrel_left = SQUIRREL_SHORTCUTS;
+    let mut shortcuts = Vec::new();
+    for (name, link) in walk::read_links(root, limits) {
+        if !squirrel::is_update_exe(&link.target) {
+            shortcuts.push(Shortcut {
+                name,
+                target: link.target,
+            });
+            continue;
+        }
+        let Some(left) = squirrel_left.checked_sub(1) else {
+            continue;
+        };
+        squirrel_left = left;
+        if let (Some(arguments), Some(allowed)) = (link.arguments.as_deref(), squirrel_root)
+            && let Some(target) = squirrel::squirrel_app(&link.target, arguments, allowed)
+        {
+            shortcuts.push(Shortcut { name, target });
+        }
+    }
+    shortcuts
+}
+
 /// Whether the picker never offers the program at `path`, though it could
 /// be blocked: one whose file name is `msedgewebview2.exe` (the WebView2
 /// runtime, which Keitora's own window runs on), wherever it is, or one
@@ -245,9 +319,11 @@ fn is_below(path: &str, folder: &str) -> bool {
 }
 
 /// The picker's whole list for `client`, `None` for a client the pipe
-/// couldn't identify: the shortcuts of its [`start_menu_folders`] and the
-/// programs it runs, without those [`is_never_offered`] leaves out, merged
-/// with [`merge`]. Nothing is listed if the Windows directory can't be read. It walks the disk and
+/// couldn't identify: the shortcuts of its [`start_menu_folders`]
+/// ([`read_program_shortcuts`], Squirrel apps looked for below the
+/// client's profile) and the programs it runs, without those
+/// [`is_never_offered`] leaves out, merged with [`merge`]. Nothing is
+/// listed if the Windows directory can't be read. It walks the disk and
 /// lists the processes, so it runs outside the engine's lock.
 #[must_use]
 pub fn installed_apps(
@@ -265,9 +341,10 @@ pub fn installed_apps(
             return Vec::new();
         }
     };
+    let profile = client.and_then(|client| profile_folder(&client.sid));
     let mut shortcuts: Vec<Shortcut> = start_menu_folders(client)
         .iter()
-        .flat_map(|folder| read_shortcuts(folder, &ScanLimits::DEFAULT))
+        .flat_map(|folder| read_program_shortcuts(folder, &ScanLimits::DEFAULT, profile.as_deref()))
         .collect();
     shortcuts.retain(|shortcut| !is_never_offered(&shortcut.target, &windows_dir));
     let mut running = client.map_or_else(Vec::new, |client| running_programs(&client.sid));
