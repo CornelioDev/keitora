@@ -17,6 +17,25 @@ export default defineConfig(
   // undefined names itself, so no list of browser or Node.js globals is needed.
   tseslint.configs.recommended,
 
+  // A promise nobody awaits or catches turns an error into an unhandled
+  // rejection, and a promise passed where Chrome expects a plain callback
+  // (a listener that returns `true` to answer later, say) changes what the
+  // browser does. Both rules need type information, which the project
+  // service reads from tsconfig.json and the projects it references.
+  {
+    files: ["**/*.ts"],
+    languageOptions: {
+      parserOptions: {
+        projectService: true,
+        tsconfigRootDir: import.meta.dirname,
+      },
+    },
+    rules: {
+      "@typescript-eslint/no-floating-promises": "error",
+      "@typescript-eslint/no-misused-promises": "error",
+    },
+  },
+
   // `args: "all"` and the `_` prefix match what TypeScript's
   // `noUnusedParameters` reports and accepts.
   {
