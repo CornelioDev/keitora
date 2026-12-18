@@ -15,7 +15,7 @@ T-3.9's Settings page edits two kinds of choice:
 ## Decision
 
 - **Timer settings stay in the service.** The page saves the default preset with `update_settings` and sends the whole settings object back with only the preset changed, so fields a later protocol adds are kept. The form checks the core's limits for quick feedback; the service stays the authority.
-- **App preferences stay in the app**, in the webview's `localStorage` (the user's own WebView2 profile), under `keitora.language`, `keitora.theme` and `keitora.strictByDefault`. `apps/desktop/src/lib/preferences.ts` reads and writes them, and the `preferences` Pinia store holds them.
+- **App preferences stay in the app**, in the webview's `localStorage` (the user's own WebView2 profile), under `keitora.language`, `keitora.theme`, `keitora.strictByDefault` and, since T-3.12, `keitora.soundOnPhaseChange`. `apps/desktop/src/lib/preferences.ts` reads and writes them, and the `preferences` Pinia store holds them.
 - **Stored values are untrusted.** Language and theme must be one of their known values, and strict by default is on only for the exact text `true`; anything else falls back to System or off. A storage that can't be read or written never stops the app from starting.
 - **Applied at once and at startup.** `main.ts` starts vue-i18n in the stored language (Windows' language for System), `useTheme` takes the stored theme (System follows `prefers-color-scheme`), and the `ui` store starts the Timer page's strict switch from strict by default and follows it when it changes.
 
