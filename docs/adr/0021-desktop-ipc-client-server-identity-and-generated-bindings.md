@@ -60,3 +60,9 @@ The `main` window's capability adds only `core:event:allow-listen` and `core:eve
 - A later `.setup(...)` on the Tauri builder after `configure` replaces the subscription's setup; T-3.11 and T-3.13 must compose with it. (Settled in T-3.11: the startup is now a plugin, [ADR-0025](0025-tray-owned-by-rust-with-texts-from-the-interface.md).)
 - A new protocol request or event needs a `wire` mirror type and a regenerated `bindings.ts`.
 - `keitora-sys` gains `security::object_owner` and `Token::default_owner_sid`.
+
+## Addendum (T-4.1): the native messaging host shares the rule
+
+- The rule moves to `keitora_sys::server_identity`: `ServerIdentity::serves(pipe)` reads the opened pipe's owner and primary group and applies the release or debug rule above, and a pipe whose owner can't be read is untrusted. It calls no Win32 function itself and holds no `unsafe` code; it lives in `keitora-sys` so that the desktop app and `keitora-nmh` apply one rule, not two copies. The desktop re-exports `ServerIdentity` and behaves as before.
+- `keitora-nmh` connects once, at start, through `open_client` (identification level), and checks the server before writing anything; an untrusted or absent server ends it with a non-zero exit code, and it never reconnects. A release build always connects to `\\.\pipe\keitora` served by `SYSTEM`.
+- A debug build of the host defaults to `\\.\pipe\keitora` served by its own user, like the desktop's, and reads two environment variables so that its tests can serve a pipe of their own: `KEITORA_NMH_PIPE` (the pipe's name) and `KEITORA_NMH_TRUST=system` (apply the release rule, which can only make the check stricter). Release builds ignore both (`Target::for_build`, unit-tested), so the statement above, that nothing at runtime picks a release build's pipe or identity, still holds.
