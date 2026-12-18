@@ -106,10 +106,11 @@ describe("the manifest", () => {
   });
 
   it("the_manifest_asks_for_no_new_capability", () => {
+    // T-4.2 adds `permissions` and `host_permissions` for the service worker
+    // and pins the manifest's exact keys (t4-2-manifest.spec.ts); the block
+    // page itself still needs none of these.
     for (const key of [
-      "permissions",
       "optional_permissions",
-      "host_permissions",
       "optional_host_permissions",
       "content_scripts",
       "externally_connectable",
@@ -117,19 +118,6 @@ describe("the manifest", () => {
     ]) {
       expect(Object.keys(manifest), key).not.toContain(key);
     }
-    // Anything else new is added on purpose, as src/manifest.spec.ts says.
-    expect(Object.keys(manifest).sort()).toEqual(
-      [
-        "background",
-        "content_security_policy",
-        "default_locale",
-        "description",
-        "manifest_version",
-        "name",
-        "version",
-        "web_accessible_resources",
-      ].filter((key) => key in manifest),
-    );
   });
 
   it("a_content_security_policy_forbids_inline_and_remote_code", () => {
