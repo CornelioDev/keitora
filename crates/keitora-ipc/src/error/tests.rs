@@ -27,3 +27,9 @@ fn display_never_shows_more_than_the_error() {
     let error = DecodeError::new(ProtocolError::Malformed, None);
     assert_eq!(error.to_string(), "rejected frame: malformed message");
 }
+
+#[test]
+fn not_permitted_has_its_own_code() {
+    assert_eq!(ProtocolError::NotPermitted.code(), "not_permitted");
+    assert_eq!(ProtocolError::NotPermitted.to_string(), "not permitted");
+}

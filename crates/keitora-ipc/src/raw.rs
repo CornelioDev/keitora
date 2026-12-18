@@ -263,6 +263,7 @@ fn protocol_error(raw: RawError) -> Result<ProtocolError, ProtocolError> {
         "malformed" => ProtocolError::Malformed,
         "invalid_state" => ProtocolError::InvalidState,
         "internal" => ProtocolError::Internal,
+        "not_permitted" => ProtocolError::NotPermitted,
         _ => return Err(ProtocolError::Malformed),
     })
 }
