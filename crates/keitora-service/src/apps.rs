@@ -32,8 +32,11 @@
 //!
 //! [`merge`] keeps one entry per program, running ones first, and only
 //! programs that make a valid app target, leaving out uninstallers and the
-//! programs Keitora never blocks; [`page_of`] cuts it into pages. The list is
-//! built afresh for every page, outside the engine's lock.
+//! programs Keitora never blocks; [`page_of`] cuts it into pages. Before
+//! that, [`installed_apps`] leaves out what [`is_never_offered`] says: the
+//! programs of the Windows directory and the WebView2 runtime, which
+//! blocking would break Windows' shell or Keitora's own window with (#211).
+//! The list is built afresh for every page, outside the engine's lock.
 //!
 //! Nothing here logs a program's name or path.
 
@@ -118,6 +121,10 @@ const PROFILE_LIST: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Profil
 
 /// Process ids that never name a program: the idle process and `System`.
 const SYSTEM_PROCESS_IDS: [u32; 2] = [0, 4];
+
+/// The file name of the WebView2 runtime's program, compared ignoring
+/// letter case.
+const WEBVIEW2_EXE: &str = "msedgewebview2.exe";
 
 /// The Start Menu `Programs` folders whose shortcuts `client` may be
 /// offered: the common one, plus the client's own when it is identified
@@ -211,20 +218,60 @@ fn image_of(id: u32, sid: &str) -> Option<String> {
         .and_then(|path| OsString::into_string(path).ok())
 }
 
+/// Whether the picker never offers the program at `path`, though it could
+/// be blocked: one whose file name is `msedgewebview2.exe` (the WebView2
+/// runtime, which Keitora's own window runs on), wherever it is, or one
+/// below `windows_dir` (`System32`, `SysWOW64`, `SystemApps` and the
+/// rest), which blocking would break Windows' shell with. Both ignore letter
+/// case, and `windows_dir` is matched on a component boundary:
+/// `C:\Windows2\…` and `C:\WindowsApps\…` aren't below `C:\Windows`.
+/// It works on the text alone, as [`merge`] does.
+#[must_use]
+pub fn is_never_offered(path: &str, windows_dir: &str) -> bool {
+    merge::file_name(path).eq_ignore_ascii_case(WEBVIEW2_EXE) || is_below(path, windows_dir)
+}
+
+/// Whether `path` is below the folder `folder` (with or without a trailing
+/// `\`), on a component boundary, ignoring letter case; never for an
+/// empty `folder`, nor for `folder` itself.
+fn is_below(path: &str, folder: &str) -> bool {
+    let folder = folder.trim_end_matches('\\');
+    if folder.is_empty() {
+        return false;
+    }
+    path.to_lowercase()
+        .strip_prefix(&folder.to_lowercase())
+        .is_some_and(|rest| rest.len() > 1 && rest.starts_with('\\'))
+}
+
 /// The picker's whole list for `client`, `None` for a client the pipe
 /// couldn't identify: the shortcuts of its [`start_menu_folders`] and the
-/// programs it runs, merged with [`merge`]. It walks the disk and lists the
-/// processes, so it runs outside the engine's lock.
+/// programs it runs, without those [`is_never_offered`] leaves out, merged
+/// with [`merge`]. Nothing is listed if the Windows directory can't be read. It walks the disk and
+/// lists the processes, so it runs outside the engine's lock.
 #[must_use]
 pub fn installed_apps(
     client: Option<&ClientIdentity>,
     protected: &ProtectedProcesses,
 ) -> Vec<InstalledApp> {
-    let shortcuts: Vec<Shortcut> = start_menu_folders(client)
+    let windows_dir = match system_windows_directory().map(OsString::into_string) {
+        Ok(Ok(windows_dir)) => windows_dir,
+        Ok(Err(_)) => {
+            tracing::error!("the Windows directory isn't valid Unicode, so no app is listed");
+            return Vec::new();
+        }
+        Err(error) => {
+            tracing::error!("couldn't read the Windows directory, so no app is listed: {error}");
+            return Vec::new();
+        }
+    };
+    let mut shortcuts: Vec<Shortcut> = start_menu_folders(client)
         .iter()
         .flat_map(|folder| read_shortcuts(folder, &ScanLimits::DEFAULT))
         .collect();
-    let running = client.map_or_else(Vec::new, |client| running_programs(&client.sid));
+    shortcuts.retain(|shortcut| !is_never_offered(&shortcut.target, &windows_dir));
+    let mut running = client.map_or_else(Vec::new, |client| running_programs(&client.sid));
+    running.retain(|path| !is_never_offered(path, &windows_dir));
     merge(&shortcuts, &running, protected)
 }
 
@@ -282,6 +329,48 @@ mod tests {
         assert!(is_drive_path(Path::new(r"C:\ProgramData")));
         for other in [r"\\server\share", "ProgramData", r"C:ProgramData", ""] {
             assert!(!is_drive_path(Path::new(other)), "{other}");
+        }
+    }
+
+    #[test]
+    fn below_a_folder_is_on_a_component_boundary() {
+        assert!(is_below(r"C:\Windows\System32\zq.exe", r"C:\Windows"));
+        assert!(is_below(r"c:\WINDOWS\zq.exe", r"C:\Windows\"));
+        assert!(is_below(r"C:\Zq\zq.exe", r"C:\"));
+        for (path, folder) in [
+            (r"C:\Windows2\zq.exe", r"C:\Windows"),
+            (r"C:\WindowsApps\zq.exe", r"C:\Windows"),
+            (r"C:\Windows", r"C:\Windows"),
+            (r"C:\Windows\", r"C:\Windows"),
+            (r"D:\Windows\zq.exe", r"C:\Windows"),
+            (r"C:\Zq\zq.exe", ""),
+            (r"C:\Zq\zq.exe", r"\"),
+        ] {
+            assert!(!is_below(path, folder), "{path} below {folder}");
+        }
+    }
+
+    #[test]
+    fn webview2_and_the_windows_directory_are_never_offered() {
+        let windows = r"C:\Windows";
+        for path in [
+            r"C:\Windows\SystemApps\Zq_cw5n1h2txyewy\StartMenuExperienceHost.exe",
+            r"C:\Windows\System32\notepad.exe",
+            r"c:\windows\syswow64\zq.exe",
+            r"C:\Windows\zq.exe",
+            r"C:\Program Files (x86)\Microsoft\EdgeWebView\Application\1.0\msedgewebview2.exe",
+            r"D:\Zq\MSEdgeWebView2.EXE",
+        ] {
+            assert!(is_never_offered(path, windows), "{path}");
+        }
+        for path in [
+            r"C:\WindowsApps\Zq\zq.exe",
+            r"C:\Windows2\zq.exe",
+            r"C:\Zq\notmsedgewebview2.exe",
+            r"C:\Zq\msedgewebview2.exe.zq",
+            r"C:\Zq\zq.exe",
+        ] {
+            assert!(!is_never_offered(path, windows), "{path}");
         }
     }
 
