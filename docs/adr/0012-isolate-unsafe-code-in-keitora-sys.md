@@ -26,3 +26,7 @@ The service runs as `LocalSystem`, so a memory-safety bug in it is a privilege e
 
 - A Win32 call needed anywhere means a new wrapper in `keitora-sys`, reviewed with extra care, and maybe a new `windows-sys` feature. The release gate's human security review covers `keitora-sys` ([workflow.md](../workflow.md#release-gate)).
 - `keitora-service`, `keitora-nmh` and `keitora-desktop` can't contain `unsafe` even by mistake; a crate added later should get `#![forbid(unsafe_code)]` too, which only review checks.
+
+## Addendum (T-4.1): shared Win32-dependent policy
+
+- `keitora-sys` may hold a rule that depends on Windows objects when more than one client must apply it the same way. Today that is only `server_identity`, the check of who serves the service's pipe, used by the desktop app and the native messaging host ([ADR-0021](0021-desktop-ipc-client-server-identity-and-generated-bindings.md)). Such code contains no `unsafe`, only combines the crate's own wrappers, and still has no Keitora dependencies. Everything else in the decision above stands.
