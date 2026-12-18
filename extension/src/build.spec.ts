@@ -55,6 +55,8 @@ describe("the build output", () => {
       "block-page/index.html",
       "manifest.json",
       "service-worker.js",
+      // The block page's checks, which the service worker shares (T-4.2).
+      "shared/block-state.js",
     ]);
   });
 

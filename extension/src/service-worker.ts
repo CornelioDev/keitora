@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-// The extension's service worker, named in manifest.json. It does nothing yet;
-// the behavior of the extension arrives in phase F4 (docs/roadmap.md).
+// The extension's service worker, named in manifest.json. Everything it does
+// is in src/worker/: it is started here with the real `chrome`, whose type
+// the compiler checks against the APIs the worker declares it uses.
 
-// Makes this file a module, as the manifest declares it (`"type": "module"`).
-export {};
+import { startWorker } from "./worker/worker";
+
+startWorker(chrome);

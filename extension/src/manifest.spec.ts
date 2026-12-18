@@ -33,18 +33,39 @@ describe("manifest.json", () => {
 
   // An exact list, not a list of forbidden keys, so that any new permission,
   // host access, content script, `externally_connectable`, CSP or other
-  // capability has to be added here on purpose. Phase F4 adds what it needs.
-  it("declares only the skeleton's keys and asks for no capabilities", () => {
+  // capability has to be added here on purpose.
+  it("declares only the keys it needs", () => {
     expect(Object.keys(manifest).sort()).toEqual([
       "background",
       "content_security_policy",
       "default_locale",
       "description",
+      "host_permissions",
       "manifest_version",
       "name",
+      "permissions",
       "version",
       "web_accessible_resources",
     ]);
+  });
+
+  // T-4.2: the service worker talks to the native messaging host and
+  // redirects blocked sites, which needs access to every http(s) host. The
+  // `WithHostAccess` variant redirects only where the extension has that
+  // access.
+  it("asks only for native messaging and redirects on http(s) sites", () => {
+    expect(manifest.permissions).toEqual([
+      "declarativeNetRequestWithHostAccess",
+      "nativeMessaging",
+    ]);
+    expect(manifest.host_permissions).toEqual(["http://*/*", "https://*/*"]);
+  });
+
+  // No `externally_connectable`: web pages and other extensions cannot
+  // message the worker. No `key`: the browser derives the extension's id.
+  it("is reachable only from its own pages", () => {
+    expect(manifest).not.toHaveProperty("externally_connectable");
+    expect(manifest).not.toHaveProperty("key");
   });
 
   // T-4.4: the block page is the only resource a blocked site may reach, and
