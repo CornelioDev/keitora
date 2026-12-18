@@ -74,6 +74,8 @@ A local port can be reached by any process and needs its own authentication. A n
 
 The host trusts the extension no more than the service does. It connects once, checks who serves the pipe with the desktop app's rule ([ADR-0021](adr/0021-desktop-ipc-client-server-identity-and-generated-bindings.md)), and forwards only `get_state`, `get_blocklist` and `subscribe`, each decoded and re-encoded by `keitora-ipc`; it answers every other request with `not_permitted`. The service's frames reach the browser unchanged, except those over the browser's 1 MiB limit: a response becomes `frame_too_large` under its id, and an event is dropped.
 
+The extension's service worker (T-4.2) reads the session and its blocklist through the host and redirects the blocklist's sites to the block page with persistent `declarativeNetRequest` rules, one shared by every domain. It fails closed: a failed or missing answer, or a lost host, keeps the rules in place until a valid state says nothing blocks ([ADR-0027](adr/0027-extension-service-worker-rules-and-block-state.md)).
+
 ## Data model (summary)
 
 ```text
