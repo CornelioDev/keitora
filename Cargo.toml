@@ -50,7 +50,7 @@ thiserror = "2.0.21"
 # Win32 bindings, used only by keitora-sys (ADR-0012). The 0.61 line is the
 # one windows-service uses, so there is a single copy. Each crate turns on
 # only the API families it calls.
-windows-sys = { version = "0.61.2", default-features = false }
+windows-sys = { version = "0.101.0", default-features = false }
 # Talks to the Service Control Manager for keitora-service: the dispatcher,
 # the control handler and status reports. It has no features.
 windows-service = "0.8.1"
