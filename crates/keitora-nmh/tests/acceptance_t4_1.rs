@@ -56,7 +56,8 @@
 //!   - `with_no_server_the_host_exits_with_failure`
 //!   - `a_release_build_ignores_the_overrides_and_refuses_a_user_s_pipe`
 //!     (compiled only without debug assertions: run it with
-//!     `cargo test --release -p keitora-nmh --test acceptance_t4_1`, with
+//!     `cargo test --release -p keitora-nmh --test acceptance_t4_1 -- a_release_build`
+//!     (the other host tests need the debug-only overrides), with
 //!     `\\.\pipe\keitora` free; `just check` doesn't)
 //!   - every other host test talks to a pipe served by this test process,
 //!     which a debug build must trust.
@@ -1003,12 +1004,17 @@ fn the_host_writes_no_files_and_its_stderr_holds_no_message_contents() {
 // AC6: manifest templates
 // ---------------------------------------------------------------------------
 
+/// The workspace's folder, as a plain drive path: without the `\\?\` prefix
+/// `canonicalize` adds, which `pwsh -File` refuses under its default
+/// execution policy (RemoteSigned).
 fn workspace() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
+    let canonical = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("..")
         .join("..")
         .canonicalize()
-        .expect("the workspace exists")
+        .expect("the workspace exists");
+    let text = canonical.to_str().expect("a UTF-8 path");
+    PathBuf::from(text.strip_prefix(r"\\?\").unwrap_or(text))
 }
 
 /// Checks the parts of a manifest every variant shares; returns its
@@ -1320,6 +1326,26 @@ fn the_dev_script_refuses_an_invalid_extension_id_and_registers_nothing() {
     let host = folder.join("keitora-nmh.exe");
     fs::write(&host, b"").expect("creates a stand-in host");
 
+    // The same setup with a valid id succeeds, so the refusals below come
+    // from the script's check, not from PowerShell failing to run it.
+    let control = TestRoot::new("invalid-id-control");
+    let valid = run_script(&[
+        os("-ExtensionId"),
+        os(EXTENSION_ID),
+        os("-HostPath"),
+        host.clone().into_os_string(),
+        os("-ManifestDir"),
+        folder.join("manifests-valid").into_os_string(),
+        os("-RegistryRoot"),
+        os(&control.path),
+    ]);
+    assert!(
+        valid.status.success(),
+        "the script runs and accepts a valid id in this setup\n{}",
+        String::from_utf8_lossy(&valid.stderr)
+    );
+    drop(control);
+
     for (what, id) in [
         ("empty", String::new()),
         ("31 letters", "a".repeat(31)),
@@ -1348,6 +1374,11 @@ fn the_dev_script_refuses_an_invalid_extension_id_and_registers_nothing() {
         assert!(
             !output.status.success(),
             "{what}: the script refuses the id"
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !stderr.contains("AuthorizationManager") && !stderr.contains("SecurityError"),
+            "{what}: PowerShell ran the script, which refused the id itself\n{stderr}"
         );
         assert_eq!(
             keys_exist(&[root.chrome_key(), root.edge_key()]),
