@@ -6,9 +6,9 @@
     // stay out.
     "lib": ["ES2022", "WebWorker"],
     // TypeScript 6 loads no `@types/*` packages unless they are listed. The
-    // extension has none: Node.js types stay out because it does not run in
-    // Node.js.
-    "types": [],
+    // worker sees the real `chrome` (service-worker.ts); Node.js types stay
+    // out because it does not run in Node.js.
+    "types": ["chrome"],
     "skipLibCheck": true,
 
     /* Bundler mode */

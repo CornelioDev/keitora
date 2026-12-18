@@ -4,12 +4,13 @@
   //
   // It extends the page's project, not the service worker's: the tests of the
   // block page run in jsdom and use the DOM, which cannot share a program
-  // with the WebWorker's types. No test loads the service worker today; one
-  // that did would need a project of its own.
+  // with the WebWorker's types. The service worker's code (src/worker/) is
+  // checked here too, so it uses nothing that only one of the two declares.
   "extends": "./tsconfig.page.json",
   "compilerOptions": {
     // Tests run in Node.js (Vitest) and read the source and build files.
-    "types": ["node"],
+    // `chrome` too, for the test that loads service-worker.ts.
+    "types": ["node", "chrome"],
     "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.test.tsbuildinfo"
   },
   "include": ["src/**/*.spec.ts", "tests/**/*.ts"],

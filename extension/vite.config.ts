@@ -97,6 +97,11 @@ export default defineConfig({
       output: {
         // The manifest needs a fixed file name, so no content hash.
         entryFileNames: "[name].js",
+        // Code that more than one entry imports, such as the block page's
+        // state checks that the service worker also runs, goes to one file
+        // per module here, also without a hash, so that the build's files
+        // stay the same from one build to the next.
+        chunkFileNames: "shared/[name].js",
       },
     },
   },

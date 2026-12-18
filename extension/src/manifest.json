@@ -8,6 +8,8 @@
     "service_worker": "service-worker.js",
     "type": "module"
   },
+  "permissions": ["declarativeNetRequestWithHostAccess", "nativeMessaging"],
+  "host_permissions": ["http://*/*", "https://*/*"],
   "content_security_policy": {
     "extension_pages": "script-src 'self'; object-src 'self'"
   },
