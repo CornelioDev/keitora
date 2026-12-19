@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 // The extension's service worker: it follows the service's session through
-// the native messaging host and keeps the browser's redirect rules equal to
+// the native messaging host and keeps the browser's blocking rules equal to
 // what the session blocks.
 //
 // - Which phases block: a focus, and a break whose blocklist blocks during
@@ -25,7 +25,13 @@ import {
   parseBlocklist,
   parseServiceState,
 } from "./protocol";
-import { BLOCK_PAGE_PATH, RuleSync, redirectRules } from "./rules";
+import {
+  BLOCK_PAGE_PATH,
+  type RegexCheck,
+  RuleSync,
+  blockingRules,
+  regexChecker,
+} from "./rules";
 
 export type { WorkerApi } from "./api";
 
@@ -60,6 +66,7 @@ class Enforcer {
   private readonly rules: RuleSync;
   private readonly page: BlockPageChannel;
   private readonly blockPageUrl: string;
+  private readonly isRegexSupported: RegexCheck;
 
   /** The last valid state, `null` until one arrives. */
   private state: ServiceState | null = null;
@@ -75,6 +82,7 @@ class Enforcer {
   constructor(api: WorkerApi) {
     this.blockPageUrl = api.runtime.getURL(BLOCK_PAGE_PATH);
     this.rules = new RuleSync(api.declarativeNetRequest);
+    this.isRegexSupported = regexChecker(api.declarativeNetRequest);
     this.page = new BlockPageChannel(api.runtime);
     this.connection = new HostConnection(api.runtime, {
       connected: () => {
@@ -128,9 +136,13 @@ class Enforcer {
    * (or always, with `rereadList`), and enforces what is known.
    */
   private takeState(state: ServiceState, rereadList: boolean): void {
+    const id = activeListId(state);
+    if (id !== activeListId(this.state)) {
+      // A newly named list starts with the shortest wait between reads.
+      this.listRetryMs = FIRST_LIST_RETRY_MS;
+    }
     this.state = state;
     this.stateReadAt = Date.now();
-    const id = activeListId(state);
     if (id === null) {
       this.stopListRetry();
     } else if (rereadList || this.list?.id !== id) {
@@ -211,7 +223,7 @@ class Enforcer {
     const decision = this.decide();
     if (decision.kind === "block") {
       this.rules.apply(
-        redirectRules(decision.list.sitePatterns, this.blockPageUrl),
+        blockingRules(decision.list, this.blockPageUrl, this.isRegexSupported),
       );
     } else if (decision.kind === "nothing") {
       this.rules.apply([]);
@@ -229,7 +241,7 @@ class Enforcer {
 /**
  * Starts everything the service worker does against `api`, the real `chrome`
  * in the extension: connects to the native messaging host, follows the
- * session, keeps the redirect rules up to date and answers the block page. It
+ * session, keeps the blocking rules up to date and answers the block page. It
  * returns at once, and nothing it does later throws out of it.
  */
 export function startWorker(api: WorkerApi): void {

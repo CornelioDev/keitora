@@ -40,30 +40,47 @@ export type MessageListener = (
 ) => boolean | undefined;
 
 /** The resource types of a `declarativeNetRequest` rule the worker writes. */
-export type ResourceType = "main_frame" | "sub_frame";
+export type ResourceType = "main_frame" | "sub_frame" | "object";
+
+/** What a rule does with the requests it matches. */
+export type RuleAction =
+  /** Redirects to what `regexSubstitution` makes of the address. */
+  | { type: "redirect"; redirect: { regexSubstitution: string } }
+  /** Lets the request through, whatever lower-priority rules say. */
+  | { type: "allow" }
+  /** Like `allow`, also for every request of the frame it lets through. */
+  | { type: "allowAllRequests" }
+  /** Cancels the request. */
+  | { type: "block" };
 
 /**
- * A dynamic `declarativeNetRequest` rule as the worker writes it: a redirect
- * whose target is built from the request's own address.
+ * A dynamic `declarativeNetRequest` rule as the worker writes it. Of the
+ * rules that match a request, Chrome applies the one with the highest
+ * priority.
  */
-export interface RedirectRule {
+export interface DynamicRule {
   /** Unique among the extension's dynamic rules, from 1. */
   id: number;
-  /** Chrome's default; T-4.3's exceptions will need a higher one. */
+  /** From 1, Chrome's default; higher wins. */
   priority: number;
-  /** Redirects to what `regexSubstitution` makes of the address. */
-  action: {
-    type: "redirect";
-    redirect: { regexSubstitution: string };
-  };
-  /** Which requests the rule applies to: every field must match. */
+  /** What happens to the requests it matches. */
+  action: RuleAction;
+  /** Which requests the rule applies to: every field given must match. */
   condition: {
     /** Hosts covered, each with its subdomains. */
     requestDomains?: string[];
-    /** Matched against the request's whole address. */
-    regexFilter: string;
-    /** Only pages and frames, never images, scripts or other requests. */
-    resourceTypes: ResourceType[];
+    /** Hosts left out, each with its subdomains. */
+    excludedRequestDomains?: string[];
+    /** Matched against the request's whole address (RE2). */
+    regexFilter?: string;
+    /** Chrome's own pattern syntax, matched against the whole address. */
+    urlFilter?: string;
+    /** Whether the filter minds letter case; the worker always says no. */
+    isUrlFilterCaseSensitive?: boolean;
+    /** The kinds of request covered. */
+    resourceTypes?: ResourceType[];
+    /** The kinds of request left out. */
+    excludedResourceTypes?: ResourceType[];
   };
 }
 
@@ -101,7 +118,13 @@ export interface WorkerApi {
     /** Removes and adds dynamic rules in one atomic step. */
     updateDynamicRules(options: {
       removeRuleIds?: number[];
-      addRules?: RedirectRule[];
+      addRules?: DynamicRule[];
     }): Promise<void>;
+    /** Whether the browser takes a regex in a rule's `regexFilter`. */
+    isRegexSupported(options: {
+      regex: string;
+      isCaseSensitive?: boolean;
+      requireCapturing?: boolean;
+    }): Promise<{ isSupported: boolean; reason?: string }>;
   };
 }
