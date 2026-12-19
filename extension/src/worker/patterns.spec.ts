@@ -2,7 +2,12 @@
 
 import { describe, expect, it } from "vitest";
 
-import { MAX_PATTERN_BYTES, readSitePattern } from "./patterns";
+import {
+  MAX_PATTERN_BYTES,
+  isAmbiguousPath,
+  normalizePath,
+  readSitePattern,
+} from "./patterns";
 
 describe("readSitePattern", () => {
   it.each([
@@ -42,6 +47,10 @@ describe("readSitePattern", () => {
     ["youtube.com/shorts", "/shorts"],
     ["youtube.com/shorts/", "/shorts"],
     ["youtube.com\\shorts", "/shorts"],
+    ["youtube.com/Shorts", "/shorts"],
+    ["youtube.com/%73horts/", "/shorts"],
+    ["youtube.com/feed/%2e%2E/shorts", "/shorts"],
+    ["wikipedia.org/wiki/Café", "/wiki/caf%c3%a9"],
   ])("reads the path of %j", (pattern, path) => {
     expect(readSitePattern(pattern)?.path).toBe(path);
   });
@@ -86,4 +95,33 @@ describe("readSitePattern", () => {
     expect(readSitePattern(`ü${fits.slice(2)}`)).not.toBe(null);
     expect(readSitePattern(`ü${fits.slice(1)}`)).toBe(null);
   });
+});
+
+describe("normalizePath", () => {
+  it.each([
+    ["/Shorts", "/shorts"],
+    ["/%73horts", "/shorts"],
+    ["/%7E%2D%2e%5F%30", "/~-._0"],
+    ["/a%2Fb%3B%C3%A9", "/a%2fb%3b%c3%a9"],
+    ["/100%", "/100%"],
+    ["/%2541", "/%2541"],
+  ])("normalizes %j like the core", (path, normalized) => {
+    expect(normalizePath(path)).toBe(normalized);
+  });
+});
+
+describe("isAmbiguousPath", () => {
+  it.each(["//a", "/a//b", "/a%2fb", "/a%5cb", "/a;b", "/a%3bb"])(
+    "finds %j ambiguous",
+    (path) => {
+      expect(isAmbiguousPath(path)).toBe(true);
+    },
+  );
+
+  it.each(["", "/", "/a/b/", "/a%252fb", "/caf%c3%a9"])(
+    "finds %j plain",
+    (path) => {
+      expect(isAmbiguousPath(path)).toBe(false);
+    },
+  );
 });

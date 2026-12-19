@@ -6,7 +6,9 @@
 // applies the same WHATWG and IDNA rules as the core's, so letter case,
 // Unicode, full-width characters and the forms of an IPv4 address make no
 // difference. A pattern the core could not use is `null` here too, and so is
-// a domain the worker cannot hand to `declarativeNetRequest` safely.
+// a domain the worker cannot hand to `declarativeNetRequest` safely. A path
+// is normalized like the core's (`normalize_path`), so that the rules built
+// from it compare paths the way the core does.
 
 /** keitora-core's `MAX_PATTERN_LEN`, in UTF-8 bytes. */
 export const MAX_PATTERN_BYTES = 512;
@@ -25,9 +27,10 @@ export interface SitePattern {
   /** What it covers: a domain with its subdomains, or one IP address. */
   host: SiteHost;
   /**
-   * The path below which it applies, as the URL parser resolves it, without
-   * a trailing `/`; empty when it covers the whole host. T-4.2 applies only
-   * patterns without one; T-4.3 handles the others.
+   * The path below which it applies, empty when it covers the whole host:
+   * as the URL parser resolves it, with percent-encoded unreserved
+   * characters decoded, ASCII letters in lowercase (also in the hexadecimal
+   * digits of the bytes left encoded) and no trailing `/`.
    */
   path: string;
 }
@@ -146,7 +149,8 @@ function readHost(text: string): SiteHost | null {
 
 /**
  * The path of a pattern as the URL parser resolves it (`.` and `..`, `\` as
- * `/`), without one trailing `/`, or `null` if it has a query or a fragment.
+ * `/`), normalized by {@link normalizePath}, without one trailing `/`, or
+ * `null` if it has a query or a fragment.
  */
 function readPath(text: string): string | null {
   if (text === "") {
@@ -163,5 +167,33 @@ function readPath(text: string): string | null {
   } catch {
     return null;
   }
-  return path.endsWith("/") ? path.slice(0, -1) : path;
+  const normalized = normalizePath(path);
+  return normalized.endsWith("/") ? normalized.slice(0, -1) : normalized;
+}
+
+/** An unreserved character (RFC 3986), which encoding does not change. */
+const UNRESERVED = /^[A-Za-z0-9._~-]$/;
+
+/**
+ * Decodes the percent-encoded unreserved characters of a path and lowercases
+ * its ASCII letters, as keitora-core's `normalize_path` does. Other encoded
+ * bytes stay encoded, with lowercase hexadecimal digits.
+ */
+export function normalizePath(path: string): string {
+  return path
+    .replace(/%([0-9A-Fa-f]{2})/g, (encoded, hex: string) => {
+      const char = String.fromCharCode(Number.parseInt(hex, 16));
+      return UNRESERVED.test(char) ? char : encoded;
+    })
+    .replace(/[A-Z]/g, (letter) => letter.toLowerCase());
+}
+
+/**
+ * Whether a server could read a normalized path in more than one way: it
+ * holds `//`, an encoded `/` or `\` (`%2f`, `%5c`), or a `;`, plain or
+ * encoded (`%3b`). keitora-core's `is_ambiguous`; an exception with a path
+ * never applies to such a path.
+ */
+export function isAmbiguousPath(path: string): boolean {
+  return /\/\/|%2f|%5c|%3b|;/.test(path);
 }
