@@ -35,15 +35,15 @@
 //     dotted decimal, IPv6 compressed, `.` and `..` segments (also `%2e`)
 //     resolved, no fragment. User info stays in it, and a trailing dot of the
 //     host stays too: `requestDomains` does not cover `reddit.com.` or
-//     `reddit.com..`. On top of WHATWG, the path's percent-encoded letters,
-//     digits, `-`, `_` and `~` are decoded (`%73horts` is `shorts`, `%5F` is
-//     `_`), as Chromium's path canonicalizer does (url_canon_path.cc marks
-//     them UNESCAPE), so a rule needs no encoded spelling of each character.
-//     An encoded `.` (outside a dot segment), `/`, `\`, `;` or any other
-//     character stays encoded, as in Chromium. (Changed for T-4.3 on
-//     2026-12-21, with the regex size below: the fake used to leave the path
-//     encoded, which demanded encoded spellings no regex of the real size
-//     fits.)
+//     `reddit.com..`. Nothing else in the path is decoded: an encoded letter
+//     stays encoded, as does an encoded `/`, `\` or `;`. Measured on
+//     2026-12-21 in Edge 159 with `testMatchOutcome`, which agrees with
+//     WHATWG on each: `https://youtube.com/%73horts`, `/%53HORTS` and
+//     `/sh%6Frts/x` stay encoded and do not match
+//     `^https://youtube\.com/shorts(?:[/?#;]|$)`, while `/shorts` does;
+//     `https://example.com/a%2Fb` stays encoded and matches `a%2fb` (a
+//     case-insensitive regex); `/x/./y`, `/x/%2e/y`, `/x/z/../y` and
+//     `/x/z/%2e%2e/y` all reach the rules as `/x/y`.
 //   - A redirect to another http(s) address is a new request, which the rules
 //     see again, as Chrome's request life cycle goes back to `onBeforeRequest`
 //     after a redirect. More than 20 redirects of one request fail the test.
@@ -499,24 +499,10 @@ interface Candidate {
   rule: DnrRule;
 }
 
-/**
- * The request's URL as the browser hands it to the rules: WHATWG's parse,
- * without the fragment, and with the path's percent-encoded letters, digits,
- * `-`, `_` and `~` decoded, as Chromium decodes them.
- */
+/** The request's URL as the browser hands it to the rules. */
 function canonical(url: string): URL {
   const request = new URL(url);
   request.hash = "";
-  const path = request.pathname.replace(
-    /%([0-9A-Fa-f]{2})/g,
-    (escaped, hex: string) => {
-      const char = String.fromCharCode(Number.parseInt(hex, 16));
-      return /^[A-Za-z0-9_~-]$/.test(char) ? char : escaped;
-    },
-  );
-  if (path !== request.pathname) {
-    request.pathname = path;
-  }
   return request;
 }
 
