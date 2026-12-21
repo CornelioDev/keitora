@@ -3,11 +3,19 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  AMBIGUOUS_PATH,
+  ANY_CLIMB,
+  EMPTY_SEGMENT,
+  ENCODED_CHARACTER,
+  climbRegex,
+  encodedSeparatorRegex,
   escapeRegex,
   exceptionPathRegex,
+  loosePathRegex,
   pathPrefix,
-  segmentCount,
-  targetPathRegex,
+  pathRegex,
+  plainPathRegex,
+  segments,
 } from "./path-regex";
 import { normalizePath } from "./patterns";
 
@@ -93,7 +101,7 @@ function coreExceptionCovers(rule: string, url: string): boolean {
 
 /** Whether a path regex matches `url`, as a rule on its host would. */
 function matches(pathRegex: string, url: string): boolean {
-  return new RegExp(`^https?://[^/?#]*${pathRegex}`, "i").test(
+  return new RegExp(`^https?://[^/?]*${pathRegex}`, "i").test(
     new URL(url).href,
   );
 }
@@ -132,74 +140,119 @@ function corpus(): string[] {
 
 const URLS = corpus();
 
-describe("targetPathRegex", () => {
-  it.each(["/shorts", "/x/shorts", "/shorts/x"])(
-    "blocks every path the core blocks for %j",
-    (rule) => {
-      const regex = targetPathRegex(rule);
+/** The regexes of the precise rules for a target with the path `rule`. */
+function preciseRegexes(rule: string): string[] {
+  return [
+    pathRegex(rule),
+    encodedSeparatorRegex(rule, false),
+    climbRegex(segments(rule).at(-1) ?? "", true),
+    ENCODED_CHARACTER,
+    EMPTY_SEGMENT,
+  ];
+}
+
+/** The regexes of the compact rules for a target with the path `rule`. */
+function compactRegexes(rule: string): string[] {
+  return [loosePathRegex(rule), ENCODED_CHARACTER, EMPTY_SEGMENT, ANY_CLIMB];
+}
+
+/** The regexes of the fallback for a target whose path is too long. */
+function fallbackRegexes(rule: string): string[] {
+  return [
+    plainPathRegex(rule),
+    ENCODED_CHARACTER,
+    EMPTY_SEGMENT,
+    AMBIGUOUS_PATH,
+  ];
+}
+
+function blocks(regexes: readonly string[], url: string): boolean {
+  return regexes.some((regex) => matches(regex, url));
+}
+
+const RULES = ["/shorts", "/x/shorts", "/shorts/x"];
+
+describe("the regexes of a target", () => {
+  it.each(RULES)("block every path the core blocks for %j", (rule) => {
+    for (const regexes of [
+      preciseRegexes(rule),
+      fallbackRegexes(rule),
+      compactRegexes(rule),
+    ]) {
       const missed = URLS.filter(
-        (url) => coreTargetCovers(rule, url) && !matches(regex, url),
+        (url) => coreTargetCovers(rule, url) && !blocks(regexes, url),
       );
 
       expect(missed).toEqual([]);
-    },
-  );
+    }
+  });
 
-  it.each(["/shorts", "/x/shorts", "/shorts/x"])(
-    "blocks more than the core for %j only around dot segments or parameters",
+  it.each(RULES)(
+    "block more than the core for %j only around what a lenient reading changes",
     (rule) => {
-      const regex = targetPathRegex(rule);
+      const regexes = preciseRegexes(rule);
       const extra = URLS.filter(
-        (url) => matches(regex, url) && !coreTargetCovers(rule, url),
+        (url) => blocks(regexes, url) && !coreTargetCovers(rule, url),
       );
 
       for (const url of extra) {
-        expect(new URL(url).pathname, url).toMatch(/\.|%2e|;|%3b/i);
+        expect(new URL(url).pathname, url).toMatch(/%|;|\/\/|\.\./);
       }
     },
   );
 
-  it("matches the characters of a path, not a pattern", () => {
-    const regex = targetPathRegex(normalizePath("/c++/(a|b)/v1.0"));
+  it("follow the core on the shared fixture's lenient paths", () => {
+    const regexes = preciseRegexes("/shorts");
+    const blocked = (path: string) =>
+      blocks(regexes, `https://youtube.com${path}`);
+
+    expect(blocked("/feed%2F..%2Fshorts/abc")).toBe(true);
+    expect(blocked("/feed/..;/shorts/abc")).toBe(true);
+    expect(blocked("/shorts%2Fabc")).toBe(true);
+    expect(blocked("/shorts%2F..%2Fwatch")).toBe(false);
+    expect(blocked("/shortsfoo%2Fabc")).toBe(false);
+    expect(blocked("/watch;shorts")).toBe(false);
+  });
+
+  it("match the characters of a path, not a pattern", () => {
+    const regex = pathRegex(normalizePath("/c++/(a|b)/v1.0"));
 
     expect(matches(regex, "https://e.com/c++/(a|b)/v1.0/z")).toBe(true);
-    expect(matches(regex, "https://e.com/c%2B%2B/%28a|b%29/v1%2E0")).toBe(true);
+    expect(matches(regex, "https://e.com/c++;x/(a|b)%2Fv1.0")).toBe(true);
     expect(matches(regex, "https://e.com/ccc/a/v1x0")).toBe(false);
+    expect(matches(regex, "https://e.com/c++(a|b)/v1.0")).toBe(false);
+  });
+
+  it("climb into a start of a segment without its end", () => {
+    const regex = climbRegex("sho", false);
+
+    expect(matches(regex, "https://e.com/a%2F..%2Fshorts")).toBe(true);
+    expect(matches(regex, "https://e.com/a%2F..%2Fwatch")).toBe(false);
   });
 });
 
 describe("exceptionPathRegex", () => {
-  it.each([
-    ["/shorts", true],
-    ["/shorts", false],
-    ["/x/shorts", true],
-    ["/shorts/x", false],
-  ] as const)(
-    "exempts no path the core does not, for %j (encoded forms: %j)",
-    (rule, encodedForms) => {
-      const regex = exceptionPathRegex(rule, encodedForms);
-      const extra = URLS.filter(
-        (url) => matches(regex, url) && !coreExceptionCovers(rule, url),
-      );
+  it.each(RULES)("exempts no path the core does not, for %j", (rule) => {
+    const regex = exceptionPathRegex(rule);
+    const extra = URLS.filter(
+      (url) => matches(regex, url) && !coreExceptionCovers(rule, url),
+    );
 
-      expect(extra).toEqual([]);
-    },
-  );
+    expect(extra).toEqual([]);
+  });
 
-  it("exempts the encoded forms of its letters only when asked to", () => {
-    const url = "https://e.com/%73HORTS/x";
+  it("exempts the path and below it, in any letter case", () => {
+    const regex = exceptionPathRegex("/feed");
 
-    expect(matches(exceptionPathRegex("/shorts", true), url)).toBe(true);
-    expect(matches(exceptionPathRegex("/shorts", false), url)).toBe(false);
-    expect(
-      matches(exceptionPathRegex("/shorts", false), "https://e.com/Shorts"),
-    ).toBe(true);
+    expect(matches(regex, "https://e.com/Feed/x/?a=%2F;")).toBe(true);
+    expect(matches(regex, "https://e.com/feedback")).toBe(false);
+    expect(matches(regex, "https://e.com/feed/%41")).toBe(false);
   });
 });
 
 describe("helpers", () => {
   it("shortens a path by whole segments", () => {
-    expect(segmentCount("/a/b/c")).toBe(3);
+    expect(segments("/a/b/c")).toEqual(["a", "b", "c"]);
     expect(pathPrefix("/a/b/c", 2)).toBe("/a/b");
   });
 

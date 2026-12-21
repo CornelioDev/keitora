@@ -9,35 +9,51 @@
 // path. The host comes from the request itself, through `regexSubstitution`,
 // because a rule for `reddit.com` also catches `old.reddit.com`.
 //
-// Chrome allows 1,000 regex rules at most, and an update with one rule it
-// refuses changes nothing, so:
+// Chrome allows 1,000 regex rules, each of at most 2 KB of compiled RE2
+// memory (about 120 characters here), and an update with one rule it refuses
+// changes nothing, so:
 //
 // - The domains and IPv4 addresses that a target blocks whole share one rule
 //   (`requestDomains` covers each with its subdomains, by whole labels). An
-//   IPv6 address, and the IPv4-mapped form of an IPv4 address, which must
-//   match exactly, get one regex rule each.
-// - The targets with the same path share one regex rule (path-regex.ts).
-//   Before it is used, the browser is asked whether it takes the regex; if
-//   it does not, the target falls back to a shorter part of its path, and in
-//   the end to its whole host: it blocks more, never less.
+//   IPv6 address, which must match exactly, gets one regex rule.
+// - The targets with the same path share a few short regex rules, each one
+//   part of the core's comparison (path-regex.ts): the path itself, the path
+//   before an encoded separator, and a `..` that a lenient reading climbs
+//   into it with. Two more rules, for all the hosts that have a path target,
+//   block every path with a percent-encoded letter or an empty segment,
+//   which are too long to follow exactly. Before a regex is used, the
+//   browser is asked whether it takes it; if not, the target falls back to
+//   its plain path alone, with every ambiguous path of its hosts blocked,
+//   then to a shorter part of its path, and in the end to its whole host: it
+//   blocks more, never less. A list whose paths would need more than 1,000
+//   regex rules gets one, looser, rule per path, and past that whole hosts.
 // - Exceptions are `allow` rules at a higher priority, so that they win over
 //   every target, for pages and frames alike, and never block on their own.
-//   One the browser would not take is left out: it exempts nothing.
-// - Any host with trailing dots (`reddit.com.`), which `requestDomains` does
-//   not cover, is first redirected to the same address without them, which
-//   the rules then judge again, as the core ignores those dots. That rule
-//   only exists while something is blocked.
-//
-// So each target needs at most one regex rule, and each exception too: at
-// most about 700 for the core's 500 targets and 200 exceptions.
+//   Each matches only what the core exempts, so whatever the targets block
+//   above, an exception lets through only what the core lets through. One
+//   the browser would not take is left out: it exempts nothing.
+// - Before anything else, a host with trailing dots (`reddit.com.`), which
+//   `requestDomains` does not cover, is redirected to the same address
+//   without them, and an IPv4-mapped IPv6 address of a target
+//   (`[::ffff:7f00:1]`) to its IPv4 form, which the rules then judge again;
+//   the core takes both for the same host. These rules only exist while
+//   something is blocked.
 
 import type { DynamicRule, ExistingRule, ResourceType, WorkerApi } from "./api";
 import {
+  AMBIGUOUS_PATH,
+  ANY_CLIMB,
+  EMPTY_SEGMENT,
+  ENCODED_CHARACTER,
+  climbRegex,
+  encodedSeparatorRegex,
   escapeRegex,
   exceptionPathRegex,
+  loosePathRegex,
   pathPrefix,
-  segmentCount,
-  targetPathRegex,
+  pathRegex,
+  plainPathRegex,
+  segments,
 } from "./path-regex";
 import { type SiteHost, isAmbiguousPath, readSitePattern } from "./patterns";
 
@@ -50,28 +66,34 @@ const BLOCK_PRIORITY = 1;
 /** The priority of exceptions, above every target. */
 const EXCEPTION_PRIORITY = 2;
 
-/** The priority of the rule that removes a host's trailing dots, first. */
-const TRAILING_DOTS_PRIORITY = 3;
+/** The priority of the rules that rewrite a host to its usual form. */
+const NORMALIZE_PRIORITY = 3;
+
+/** Chrome's `MAX_NUMBER_OF_REGEX_RULES`. */
+const MAX_REGEX_RULES = 1_000;
 
 /**
  * The start of every address: its scheme (`\1`) and, skipping any user info,
  * its host with any port (`\2`).
  */
-const SCHEME_AND_HOST = "^(https?://)(?:[^/?#]*@)?([^/?#]*)";
+const ANY_HOST_START = "^(https?://)(?:[^/?]*@)?([^/?]*)";
 
 /**
  * Matches every http(s) address. It must match every request its rule's
  * other conditions select: a rule whose regex did not match would let the
  * request through.
  */
-const ANY_HOST = `${SCHEME_AND_HOST}.*$`;
+const ANY_HOST = `${ANY_HOST_START}.*$`;
+
+/** The start of every address, captured as nothing, for `allow` rules. */
+const ANY_HOST_PLAIN = "^https?://[^/?]*";
 
 /**
  * An address whose host ends in dots, capturing the scheme (`\1`), the host
  * without them (`\2`) and the rest (`\3`); user info is dropped.
  */
 const TRAILING_DOTS =
-  "^(https?://)(?:[^/?#]*@)?([^/?#:]*[^/?#:.])\\.+((?::[0-9]*)?(?:[/?].*)?)$";
+  "^(https?://)(?:[^/?]*@)?([^/?#:]*[^/?#:.])\\.+((?::[0-9]*)?(?:[/?].*)?)$";
 
 /** The block page, as `runtime.getURL` names it. */
 export const BLOCK_PAGE_PATH = "block-page/index.html";
@@ -126,86 +148,96 @@ export function regexChecker(
   };
 }
 
-/** The hosts of the patterns that share one path. */
-interface HostGroup {
-  /** Domains, for `requestDomains`. */
-  domains: Set<string>;
-  /** IP addresses, matched by the regex: an IPv4 one in both its forms. */
-  addresses: Map<string, SiteHost>;
-}
-
-/** Patterns sorted by what their rules need. */
+/** The usable patterns of a list, sorted by what their rules need. */
 class Sites {
   /** Domains and IPv4 addresses covered whole. */
   readonly domains = new Set<string>();
-  /** IPv6 hosts, and IPv4-mapped forms, covered whole, in brackets. */
-  readonly exactHosts = new Set<string>();
-  /** The hosts of the patterns with a path, by path. */
-  readonly byPath = new Map<string, HostGroup>();
+  /** IPv6 addresses covered whole, in brackets. */
+  readonly ipv6 = new Set<string>();
+  /** Every IPv4 address, with a path or not. */
+  readonly ipv4 = new Set<string>();
+  /** The domains and IPv4 addresses of the patterns with a path, by path. */
+  readonly domainPaths = new Map<string, Set<string>>();
+  /** The paths of the IPv6 patterns with a path, by address. */
+  readonly ipv6Paths = new Map<string, Set<string>>();
 
-  add(host: SiteHost, path: string): void {
-    if (path === "") {
-      this.addHost(host);
+  /**
+   * Reads the usable patterns of `patterns`; with `exceptions`, leaves out
+   * those with an ambiguous path, which never apply.
+   */
+  constructor(patterns: readonly string[], exceptions: boolean) {
+    for (const pattern of patterns) {
+      const site = readSitePattern(pattern);
+      if (site !== null && !(exceptions && isAmbiguousPath(site.path))) {
+        this.add(site.host, site.path);
+      }
+    }
+  }
+
+  private add(host: SiteHost, path: string): void {
+    if (host.kind === "ipv6") {
+      if (path === "") {
+        this.ipv6.add(host.address);
+      } else {
+        addTo(this.ipv6Paths, host.address, path);
+      }
       return;
     }
-    let group = this.byPath.get(path);
-    if (group === undefined) {
-      group = { domains: new Set(), addresses: new Map() };
-      this.byPath.set(path, group);
+    const name = host.kind === "domain" ? host.name : host.address;
+    if (host.kind === "ipv4") {
+      this.ipv4.add(name);
     }
-    if (host.kind === "domain") {
-      group.domains.add(host.name);
+    if (path === "") {
+      this.domains.add(name);
     } else {
-      group.addresses.set(host.address, host);
-    }
-  }
-
-  /** Covers `host` whole. */
-  addHost(host: SiteHost): void {
-    if (host.kind === "domain") {
-      this.domains.add(host.name);
-    } else if (host.kind === "ipv4") {
-      this.domains.add(host.address);
-      this.exactHosts.add(mappedForm(host.address));
-    } else {
-      this.exactHosts.add(host.address);
+      addTo(this.domainPaths, path, name);
     }
   }
 }
 
-/** Every form of the IP addresses of a group in a URL. */
-function addressForms(addresses: ReadonlyMap<string, SiteHost>): string[] {
-  return [...addresses.keys()].flatMap((address) =>
-    address.startsWith("[") ? [address] : [address, mappedForm(address)],
-  );
+/** Adds `value` to the set of `key` in `map`. */
+function addTo(
+  map: Map<string, Set<string>>,
+  key: string,
+  value: string,
+): void {
+  const set = map.get(key) ?? new Set<string>();
+  set.add(value);
+  map.set(key, set);
 }
 
 /**
- * `127.0.0.1` as the IPv4-mapped IPv6 address WHATWG writes:
- * `[::ffff:7f00:1]`. keitora-core reads both as the same host.
+ * The start of an address whose host is the IPv6 `address`, with any port:
+ * capturing the scheme and the host like {@link ANY_HOST_START}, or nothing.
  */
-function mappedForm(address: string): string {
-  const [a = 0, b = 0, c = 0, d = 0] = address.split(".").map(Number);
-  const groups = [(a << 8) | b, (c << 8) | d].map((group) =>
-    group.toString(16),
-  );
-  return `[::ffff:${groups.join(":")}]`;
-}
-
-/**
- * The start of an address whose host is one of the IP `addresses`, with any
- * port, capturing the scheme and the host like {@link SCHEME_AND_HOST} with
- * `capture`.
- */
-function exactHostStart(
-  addresses: readonly string[],
-  capture: boolean,
-): string {
-  const escaped = addresses.map((address) => escapeRegex(address)).sort();
-  const hosts = `(?:${escaped.join("|")})(?::[0-9]*)?`;
+function exactHostStart(address: string, capture: boolean): string {
+  const host = `${escapeRegex(address)}(?::[0-9]*)?`;
   return capture
-    ? `^(https?://)(?:[^/?#]*@)?(${hosts})`
-    : `^https?://(?:[^/?#]*@)?${hosts}`;
+    ? `^(https?://)(?:[^/?]*@)?(${host})`
+    : `^https?://[^/?]*${host}`;
+}
+
+/**
+ * The rule that sends an IPv4-mapped IPv6 address (`[::ffff:7f00:1]`) to its
+ * IPv4 form (`127.0.0.1`), which the core takes for the same host.
+ */
+function mappedToIpv4(address: string): [string, string] {
+  const [a = 0, b = 0, c = 0, d = 0] = address.split(".").map(Number);
+  const mapped = [(a << 8) | b, (c << 8) | d]
+    .map((group) => group.toString(16))
+    .join(":");
+  return [
+    `^(https?)://(?:[^/?]*@)?\\[::ffff:${mapped}\\]((?::[0-9]*)?[/?].*)$`,
+    `\\1://${address}\\2`,
+  ];
+}
+
+/** A rule's condition, without its resource types. */
+type Condition = DynamicRule["condition"];
+
+/** `requestDomains`, if there are any. */
+function onDomains(domains: readonly string[] | undefined): Condition {
+  return domains === undefined ? {} : { requestDomains: [...domains] };
 }
 
 /** Collects the rules of one rule set, numbering them from 1. */
@@ -214,8 +246,11 @@ class RuleList {
 
   constructor(private readonly blockPageUrl: string) {}
 
-  /** A rule that redirects what it matches to the block page. */
-  block(condition: DynamicRule["condition"]): void {
+  /**
+   * A rule that redirects what it matches to the block page; its regex
+   * captures the scheme and the host like {@link ANY_HOST_START}.
+   */
+  block(condition: Condition): void {
     this.add(
       BLOCK_PRIORITY,
       {
@@ -227,26 +262,23 @@ class RuleList {
   }
 
   /** A rule that lets what it matches through, whatever blocks it. */
-  allow(condition: DynamicRule["condition"]): void {
+  allow(condition: Condition): void {
     this.add(EXCEPTION_PRIORITY, { type: "allow" }, condition);
   }
 
-  /** The rule that sends a host with trailing dots to the host without. */
-  trimTrailingDots(): void {
+  /** A rule that sends what `regexFilter` matches elsewhere, first. */
+  normalize([regexFilter, regexSubstitution]: [string, string]): void {
     this.add(
-      TRAILING_DOTS_PRIORITY,
-      {
-        type: "redirect",
-        redirect: { regexSubstitution: "\\1\\2\\3" },
-      },
-      { regexFilter: TRAILING_DOTS },
+      NORMALIZE_PRIORITY,
+      { type: "redirect", redirect: { regexSubstitution } },
+      { regexFilter },
     );
   }
 
   private add(
     priority: number,
     action: DynamicRule["action"],
-    condition: DynamicRule["condition"],
+    condition: Condition,
   ): void {
     this.rules.push({
       id: this.rules.length + 1,
@@ -258,129 +290,214 @@ class RuleList {
 }
 
 /**
- * The regex of a target rule for `path` after `start`, or of a shorter part
- * of the path, the longest the browser takes; `null` if it takes none.
+ * The targets with a path on one set of hosts: the domains and IPv4
+ * addresses of the list, or one IPv6 address.
  */
-async function targetRegex(
-  start: string,
-  path: string,
-  isSupported: RegexCheck,
-): Promise<string | null> {
-  for (let count = segmentCount(path); count > 0; count -= 1) {
-    const regex = `${start}${targetPathRegex(pathPrefix(path, count))}`;
-    if (await isSupported(regex, true)) {
-      return regex;
-    }
-  }
-  return null;
+interface PathTargets {
+  /** The start of its regexes, capturing the scheme and the host. */
+  start: string;
+  /** Each path, with the `requestDomains` of its own rules, if any. */
+  paths: { path: string; domains?: string[] }[];
+  /** Makes the hosts of `path` blocked whole instead. */
+  blockWhole(path: string): void;
 }
 
-/**
- * The regex of an exception rule for `path` after `start`, without the
- * encoded forms of its characters if the browser does not take it with
- * them; `null` if it takes neither.
- */
-async function exceptionRegex(
-  start: string,
-  path: string,
-  isSupported: RegexCheck,
-): Promise<string | null> {
-  for (const encodedForms of [true, false]) {
-    const regex = `${start}${exceptionPathRegex(path, encodedForms)}`;
-    if (await isSupported(regex, false)) {
-      return regex;
-    }
-  }
-  return null;
-}
+/** Asks the browser about `start`, `body` and `.*`: the regex, if it takes it. */
+type Attempt = (start: string, body: string) => Promise<string | null>;
 
-/** The regexes of the rules for the patterns with one path. */
+/** The regexes that enforce one path. */
 interface PathRegexes {
-  /** The hosts of those patterns. */
-  group: HostGroup;
-  /** The regex for its domains, `null` if none or none the browser takes. */
-  domains: string | null;
-  /** The regex for its IP addresses, likewise. */
-  addresses: string | null;
+  /** Its own regexes. */
+  regexes: string[];
+  /** The blankets it relies on beyond the usual two, for all its hosts. */
+  blankets: string[];
 }
 
 /**
- * Builds the regexes of the patterns with a path, one path at a time.
+ * The regexes for `path` after `start` (path-regex.ts), the most precise the
+ * browser takes; `null` if it takes none.
  *
- * @param capture whether the regexes capture the scheme and the host.
- * @param regexFor the regex for a path after the start of an address.
+ * - Precise: its path, the path before an encoded separator, and the climb
+ *   into it (or, refused, {@link ANY_CLIMB}).
+ * - Refused that, the plain path alone, with every ambiguous path of its
+ *   hosts blocked ({@link AMBIGUOUS_PATH}); for a path too long even for
+ *   that, the plain path of its longest start the browser takes.
+ * - Compact: one looser regex, with {@link ANY_CLIMB}; also shortened if
+ *   need be.
  */
-function pathRegexes(
-  sites: Sites,
-  capture: boolean,
-  regexFor: (start: string, path: string) => Promise<string | null>,
-): Promise<PathRegexes[]> {
-  const anyHost = capture ? SCHEME_AND_HOST : "^https?://(?:[^/?#]*@)?[^/?#]*";
-  return Promise.all(
-    [...sites.byPath].map(async ([path, group]) => ({
+async function pathRegexes(
+  start: string,
+  path: string,
+  compact: boolean,
+  attempt: Attempt,
+): Promise<PathRegexes | null> {
+  if (!compact) {
+    const plain = await attempt(start, pathRegex(path));
+    const separator =
+      plain === null
+        ? null
+        : ((await attempt(start, encodedSeparatorRegex(path, false))) ??
+          (await attempt(start, encodedSeparatorRegex(path, true))));
+    if (plain !== null && separator !== null) {
+      const last = segments(path).at(-1) ?? "";
+      const climb = await climbInto(start, last, attempt);
+      return climb === null
+        ? { regexes: [plain, separator], blankets: [ANY_CLIMB] }
+        : { regexes: [plain, separator, climb], blankets: [] };
+    }
+  }
+  for (let count = segments(path).length; count > 0; count -= 1) {
+    const prefix = pathPrefix(path, count);
+    const regex = await attempt(
+      start,
+      compact ? loosePathRegex(prefix) : plainPathRegex(prefix),
+    );
+    if (regex !== null) {
+      return {
+        regexes: [regex],
+        blankets: [compact ? ANY_CLIMB : AMBIGUOUS_PATH],
+      };
+    }
+  }
+  return null;
+}
+
+/**
+ * The climb regex for `segment`, or for a shorter start of it, which blocks
+ * more; `null` if the browser takes none.
+ */
+async function climbInto(
+  start: string,
+  segment: string,
+  attempt: Attempt,
+): Promise<string | null> {
+  const whole = await attempt(start, climbRegex(segment, true));
+  if (whole !== null) {
+    return whole;
+  }
+  for (let length = segment.length >> 1; length > 0; length >>= 1) {
+    const part = await attempt(
+      start,
+      climbRegex(segment.slice(0, length), false),
+    );
+    if (part !== null) {
+      return part;
+    }
+  }
+  return null;
+}
+
+/**
+ * The conditions of the rules for the targets with a path, at most `budget`
+ * of them: for each set of hosts, its blanket rules and the regexes of each
+ * path. A path that gets none, or no room, blocks its hosts whole. If the
+ * precise rules would not fit, every path gets one looser regex.
+ */
+async function pathTargetConditions(
+  groups: readonly PathTargets[],
+  budget: number,
+  isSupported: RegexCheck,
+): Promise<Condition[]> {
+  const attempt: Attempt = async (start, body) => {
+    const regex = `${start}${body}.*`;
+    return (await isSupported(regex, true)) ? regex : null;
+  };
+  let preciseCost = 0;
+  for (const group of groups) {
+    preciseCost += 4 + 3 * group.paths.length;
+  }
+  const compact = preciseCost > budget;
+  const found = await Promise.all(
+    groups.map(async (group) => ({
       group,
-      domains: group.domains.size === 0 ? null : await regexFor(anyHost, path),
-      addresses:
-        group.addresses.size === 0
-          ? null
-          : await regexFor(
-              exactHostStart(addressForms(group.addresses), capture),
-              path,
-            ),
+      paths: await Promise.all(
+        group.paths.map((target) =>
+          pathRegexes(group.start, target.path, compact, attempt),
+        ),
+      ),
     })),
   );
-}
 
-/** Reads the usable patterns of a list. */
-function readSites(patterns: readonly string[], exceptions: boolean): Sites {
-  const sites = new Sites();
-  for (const pattern of patterns) {
-    const site = readSitePattern(pattern);
-    // An exception with an ambiguous path never applies (the core's rule).
-    if (site !== null && !(exceptions && isAmbiguousPath(site.path))) {
-      sites.add(site.host, site.path);
+  const conditions: Condition[] = [];
+  let left = budget;
+  for (const { group, paths } of found) {
+    const bodies = new Set([ENCODED_CHARACTER, EMPTY_SEGMENT]);
+    for (const path of paths) {
+      for (const body of path?.blankets ?? []) {
+        bodies.add(body);
+      }
     }
+    const blankets = await Promise.all(
+      [...bodies].map((body) => attempt(group.start, body)),
+    );
+    const usable = blankets.every((regex) => regex !== null);
+    let cost = blankets.length;
+    const own: Condition[] = [];
+    const ownDomains = new Set<string>();
+    group.paths.forEach((target, at) => {
+      const regexes = paths[at]?.regexes;
+      if (!usable || regexes === undefined || cost + regexes.length > left) {
+        group.blockWhole(target.path);
+        return;
+      }
+      cost += regexes.length;
+      for (const name of target.domains ?? []) {
+        ownDomains.add(name);
+      }
+      for (const regexFilter of regexes) {
+        own.push({ ...onDomains(target.domains), regexFilter });
+      }
+    });
+    if (own.length === 0) {
+      continue;
+    }
+    left -= cost;
+    // The blankets cover the hosts of the paths that got rules.
+    const domains = ownDomains.size > 0 ? [...ownDomains].sort() : undefined;
+    for (const regexFilter of blankets) {
+      conditions.push({
+        ...onDomains(domains),
+        regexFilter: regexFilter ?? "",
+      });
+    }
+    conditions.push(...own);
   }
-  return sites;
+  return conditions.map((condition) => ({
+    ...condition,
+    isUrlFilterCaseSensitive: false,
+  }));
 }
 
 /**
- * Adds the rules of `sites`, with `add`: one for the domains and IPv4
- * addresses covered whole, one for each exact host, and one for each regex of
- * `paths`.
- *
- * @param anyHost the regex of the rule for the domains, if one is needed.
+ * The conditions of the `allow` rules for the exceptions with a path, those
+ * the browser takes.
  */
-function addRules(
-  add: (condition: DynamicRule["condition"]) => void,
-  sites: Sites,
-  paths: readonly PathRegexes[],
-  capture: boolean,
-  anyHost?: string,
-): void {
-  if (sites.domains.size > 0) {
-    const requestDomains = [...sites.domains].sort();
-    add(
-      anyHost === undefined
-        ? { requestDomains }
-        : { requestDomains, regexFilter: anyHost },
-    );
+async function pathExceptionConditions(
+  exceptions: Sites,
+  isSupported: RegexCheck,
+): Promise<Condition[]> {
+  const candidates: Condition[] = [];
+  for (const [path, domains] of exceptions.domainPaths) {
+    candidates.push({
+      requestDomains: [...domains].sort(),
+      regexFilter: `${ANY_HOST_PLAIN}${exceptionPathRegex(path)}`,
+    });
   }
-  for (const host of [...sites.exactHosts].sort()) {
-    add({ regexFilter: `${exactHostStart([host], capture)}[/?#].*$` });
-  }
-  for (const { group, domains, addresses } of paths) {
-    if (domains !== null) {
-      add({
-        requestDomains: [...group.domains].sort(),
-        regexFilter: domains,
-        isUrlFilterCaseSensitive: false,
+  for (const [address, paths] of exceptions.ipv6Paths) {
+    for (const path of paths) {
+      candidates.push({
+        regexFilter: `${exactHostStart(address, false)}${exceptionPathRegex(path)}`,
       });
     }
-    if (addresses !== null) {
-      add({ regexFilter: addresses, isUrlFilterCaseSensitive: false });
-    }
   }
+  const taken = await Promise.all(
+    candidates.map((condition) =>
+      isSupported(condition.regexFilter ?? "", false),
+    ),
+  );
+  return candidates
+    .filter((_condition, at) => taken[at] === true)
+    .map((condition) => ({ ...condition, isUrlFilterCaseSensitive: false }));
 }
 
 /**
@@ -396,52 +513,82 @@ export async function blockingRules(
   blockPageUrl: string,
   isSupported: RegexCheck,
 ): Promise<DynamicRule[]> {
-  const targets = readSites(list.sitePatterns, false);
-  const exceptions = readSites(list.exceptions, true);
-  const [targetPaths, exceptionPaths] = await Promise.all([
-    pathRegexes(targets, true, (start, path) =>
-      targetRegex(start, path, isSupported),
-    ),
-    pathRegexes(exceptions, false, (start, path) =>
-      exceptionRegex(start, path, isSupported),
-    ),
-  ]);
-  // A target whose path makes no regex the browser takes blocks its host.
-  for (const { group, domains, addresses } of targetPaths) {
-    if (domains === null) {
-      for (const name of group.domains) {
-        targets.addHost({ kind: "domain", name });
-      }
-    }
-    if (addresses === null) {
-      for (const host of group.addresses.values()) {
-        targets.addHost(host);
-      }
-    }
+  const targets = new Sites(list.sitePatterns, false);
+  const exceptions = new Sites(list.exceptions, true);
+  const exempted = await pathExceptionConditions(exceptions, isSupported);
+
+  const groups: PathTargets[] = [];
+  if (targets.domainPaths.size > 0) {
+    groups.push({
+      start: ANY_HOST_START,
+      paths: [...targets.domainPaths].map(([path, domains]) => ({
+        path,
+        domains: [...domains].sort(),
+      })),
+      blockWhole: (path) => {
+        for (const name of targets.domainPaths.get(path) ?? []) {
+          targets.domains.add(name);
+        }
+      },
+    });
   }
+  for (const [address, paths] of targets.ipv6Paths) {
+    groups.push({
+      start: exactHostStart(address, true),
+      paths: [...paths].map((path) => ({ path })),
+      blockWhole: () => {
+        targets.ipv6.add(address);
+      },
+    });
+  }
+  // Every regex rule other than those of the paths: the host rule, the IPv6
+  // addresses (and room for those blocked whole as a fallback), the
+  // IPv4-mapped forms, the exceptions and the trailing dots.
+  const others =
+    1 +
+    targets.ipv6.size +
+    targets.ipv6Paths.size +
+    targets.ipv4.size +
+    exceptions.ipv6.size +
+    exempted.length +
+    1;
+  const paths = await pathTargetConditions(
+    groups,
+    MAX_REGEX_RULES - others,
+    isSupported,
+  );
 
   const rules = new RuleList(blockPageUrl);
-  addRules(
-    (condition) => {
-      rules.block(condition);
-    },
-    targets,
-    targetPaths,
-    true,
-    ANY_HOST,
-  );
+  if (targets.domains.size > 0) {
+    rules.block({
+      requestDomains: [...targets.domains].sort(),
+      regexFilter: ANY_HOST,
+    });
+  }
+  for (const address of [...targets.ipv6].sort()) {
+    rules.block({ regexFilter: `${exactHostStart(address, true)}[/?#].*$` });
+  }
+  for (const condition of paths) {
+    rules.block(condition);
+  }
   if (rules.rules.length === 0) {
     return [];
   }
-  addRules(
-    (condition) => {
-      rules.allow(condition);
-    },
-    exceptions,
-    exceptionPaths,
-    false,
-  );
-  rules.trimTrailingDots();
+
+  if (exceptions.domains.size > 0) {
+    rules.allow({ requestDomains: [...exceptions.domains].sort() });
+  }
+  for (const address of [...exceptions.ipv6].sort()) {
+    rules.allow({ regexFilter: `${exactHostStart(address, false)}[/?#].*$` });
+  }
+  for (const condition of exempted) {
+    rules.allow(condition);
+  }
+
+  for (const address of [...targets.ipv4].sort()) {
+    rules.normalize(mappedToIpv4(address));
+  }
+  rules.normalize([TRAILING_DOTS, "\\1\\2\\3"]);
   return rules.rules;
 }
 

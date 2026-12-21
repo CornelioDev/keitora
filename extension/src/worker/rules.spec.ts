@@ -73,63 +73,77 @@ describe("blockingRules", () => {
     );
   });
 
-  it("matches an IPv6 address exactly, also in the IPv4-mapped form", async () => {
+  it("matches an IPv6 address exactly, and sends an IPv4-mapped one to its IPv4 form", async () => {
     const rules = await rulesFor(["[::1]", "10.0.0.1"]);
-    const exact = rules.slice(1, 3);
+    const [, exact, mapped] = rules;
+    if (exact === undefined || mapped === undefined) {
+      throw new Error("no rule");
+    }
 
-    expect(exact.map((rule) => rule.condition.requestDomains)).toEqual([
-      undefined,
-      undefined,
-    ]);
-    const blocked = (url: string) =>
-      exact.map((rule) => redirect(rule, url)).find((to) => to !== null) ??
-      null;
-    expect(blocked("http://[::1]/")).toBe(`${PAGE}?url=http://[::1]`);
-    expect(blocked("http://[::1]:8080/x")).toBe(
+    expect(redirect(exact, "http://[::1]:8080/x")).toBe(
       `${PAGE}?url=http://[::1]:8080`,
     );
-    expect(blocked("http://[::ffff:a00:1]/")).toBe(
-      `${PAGE}?url=http://[::ffff:a00:1]`,
+    expect(redirect(exact, "http://[::12]/")).toBe(null);
+    expect(mapped.priority).toBe(3);
+    expect(redirect(mapped, "http://u@[::ffff:a00:1]:81/x?y")).toBe(
+      "http://10.0.0.1:81/x?y",
     );
-    expect(blocked("http://[::12]/")).toBe(null);
+    expect(redirect(mapped, "http://[::ffff:a00:2]/")).toBe(null);
   });
 
-  it("shares one rule among the targets with the same path", async () => {
+  it("shares the rules of a path among its hosts, and blankets among all", async () => {
     const rules = await rulesFor([
       "youtube.com/shorts",
       "m.example/Shorts/",
       "reddit.com/r/all",
     ]);
-    const paths = rules.filter((rule) => rule.condition.requestDomains);
+    const domains = rules.map((rule) => rule.condition.requestDomains);
 
-    expect(paths.map((rule) => rule.condition.requestDomains)).toEqual([
-      ["m.example", "youtube.com"],
-      ["reddit.com"],
+    expect(domains.slice(0, 2)).toEqual(
+      Array(2).fill(["m.example", "reddit.com", "youtube.com"]),
+    );
+    expect(domains.slice(2, 8)).toEqual([
+      ...Array(3).fill(["m.example", "youtube.com"]),
+      ...Array(3).fill(["reddit.com"]),
     ]);
-    expect(paths[0]?.condition.isUrlFilterCaseSensitive).toBe(false);
+    for (const rule of rules.slice(0, 8)) {
+      expect(rule.condition.isUrlFilterCaseSensitive).toBe(false);
+      expect(rule.condition.regexFilter?.length).toBeLessThanOrEqual(120);
+    }
+    const plain = rules[2];
     expect(
-      paths[0] && redirect(paths[0], "https://www.youtube.com/shorts/1?t=2"),
+      plain && redirect(plain, "https://www.youtube.com/Shorts/1?t=2"),
     ).toBe(`${PAGE}?url=https://www.youtube.com`);
   });
 
-  it("falls back to a shorter path, then the whole host, for a regex the browser refuses", async () => {
-    const short = (regex: string) =>
-      Promise.resolve(!regex.includes("(?:c|%[46]3)"));
+  it("falls back to a shorter path, then the whole host, for regexes the browser refuses", async () => {
+    const refuse = (regex: string) => Promise.resolve(!regex.includes("zzz"));
 
-    const rules = await rulesFor(["a.example/b/c", "d.example/c"], [], short);
-
-    const prefixRule = rules.find(
-      (rule) => rule.condition.requestDomains?.[0] === "a.example",
+    const rules = await rulesFor(
+      ["a.example/b/zzz", "d.example/zzz"],
+      [],
+      refuse,
     );
-    expect(prefixRule?.condition.regexFilter).toContain("(?:b|%[46]2)");
+
     expect(rules[0]?.condition).toMatchObject({
       requestDomains: ["d.example"],
-      regexFilter: "^(https?://)(?:[^/?#]*@)?([^/?#]*).*$",
+      regexFilter: "^(https?://)(?:[^/?]*@)?([^/?]*).*$",
     });
+    const own = rules.filter(
+      (rule) => rule.condition.requestDomains?.join() === "a.example",
+    );
+    // The plain path `/b`, and three blankets: encoded, empty, ambiguous.
+    expect(own.length).toBe(4);
+    expect(own.some((rule) => rule.condition.regexFilter?.includes("/b"))).toBe(
+      true,
+    );
+    expect(
+      rules.some((rule) => rule.condition.regexFilter?.includes("zzz")),
+    ).toBe(false);
   });
 
-  it("falls back to the exact host rules for an IP address with a path", async () => {
-    const rules = await rulesFor(["10.0.0.1/admin"], [], () =>
+  it("blocks an IP address with a path whole when the browser refuses its regexes", async () => {
+    const rules = await rulesFor(["10.0.0.1/admin", "[::1]/admin"], [], () =>
       Promise.resolve(false),
     );
 
@@ -137,8 +151,36 @@ describe("blockingRules", () => {
       ["10.0.0.1"],
       undefined,
       undefined,
+      undefined,
     ]);
-    expect(rules[1]?.condition.regexFilter).toContain("ffff:a00:1");
+    expect(rules[1]?.condition.regexFilter).toContain("\\[::1\\]");
+  });
+
+  it("gives each path one looser rule when the precise ones would not fit", async () => {
+    const paths = Array.from({ length: 400 }, (_, at) => `a.example/p${at}`);
+
+    const rules = await rulesFor(paths);
+
+    const regexes = rules.filter((rule) => rule.condition.regexFilter);
+    // One per path, three blankets, the trailing dots.
+    expect(regexes.length).toBe(400 + 3 + 1);
+    expect(
+      rules.find((rule) => rule.condition.regexFilter?.includes("/p7"))
+        ?.condition.regexFilter,
+    ).toContain("/p7(?:[/?;%]|$)");
+  });
+
+  it("blocks whole hosts once even the looser rules would pass Chrome's limit", async () => {
+    const paths = Array.from(
+      { length: 500 },
+      (_, at) => `10.0.${at >> 8}.${at & 255}/p${at}`,
+    );
+
+    const rules = await rulesFor(paths);
+
+    const regexes = rules.filter((rule) => rule.condition.regexFilter);
+    expect(regexes.length).toBeLessThanOrEqual(1_000);
+    expect(rules[0]?.condition.requestDomains?.length).toBeGreaterThan(0);
   });
 
   it("allows exceptions at a higher priority, and leaves out those the browser refuses", async () => {
@@ -150,17 +192,19 @@ describe("blockingRules", () => {
         "reddit.com/r/rust",
         "reddit.com/r/" + "a".repeat(300),
       ],
-      (regex) => Promise.resolve(regex.length < 1_000),
+      (regex) => Promise.resolve(regex.length <= 120),
     );
     const allowed = rules.filter((rule) => rule.action.type === "allow");
 
-    expect(allowed.map((rule) => rule.priority)).toEqual([2, 2, 2, 2]);
+    expect(allowed.map((rule) => rule.priority)).toEqual([2, 2, 2]);
     expect(allowed[0]?.condition).toEqual({
       requestDomains: ["old.reddit.com"],
       resourceTypes: ["main_frame", "sub_frame", "object"],
     });
-    // The long path's literal form fits; its encoded forms did not.
-    expect(allowed.at(-1)?.condition.regexFilter).toContain("/aaaa");
+    expect(allowed.at(-1)?.condition).toMatchObject({
+      requestDomains: ["reddit.com"],
+      isUrlFilterCaseSensitive: false,
+    });
   });
 
   it("skips an exception with an ambiguous path, which never applies", async () => {
