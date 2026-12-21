@@ -120,8 +120,11 @@ export interface WorkerApi {
       removeRuleIds?: number[];
       addRules?: DynamicRule[];
     }): Promise<void>;
-    /** Whether the browser takes a regex in a rule's `regexFilter`. */
-    isRegexSupported(options: {
+    /**
+     * Whether the browser takes a regex in a rule's `regexFilter`; a browser
+     * may lack it.
+     */
+    isRegexSupported?(options: {
       regex: string;
       isCaseSensitive?: boolean;
       requireCapturing?: boolean;

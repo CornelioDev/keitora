@@ -38,6 +38,10 @@
 //   (`[::ffff:7f00:1]`) to its IPv4 form, which the rules then judge again;
 //   the core takes both for the same host. These rules only exist while
 //   something is blocked.
+//
+// What no request reaches (a page a site's own service worker serves,
+// `history.pushState`, a fragment change) is left to the navigation listener
+// (navigation.ts), which judges each top-frame navigation like the core.
 
 import type { DynamicRule, ExistingRule, ResourceType, WorkerApi } from "./api";
 import {
@@ -120,8 +124,9 @@ const CHECK_CACHE_SIZE = 4_096;
 
 /**
  * A {@link RegexCheck} that asks the browser once per regex. A regex it
- * cannot check counts as refused, which only makes a target block more or an
- * exception exempt nothing.
+ * cannot check counts as refused (also when `isRegexSupported` is missing or
+ * throws), which only makes a target block more or an exception exempt
+ * nothing.
  */
 export function regexChecker(
   dnr: WorkerApi["declarativeNetRequest"],
@@ -134,18 +139,29 @@ export function regexChecker(
       if (answers.size >= CHECK_CACHE_SIZE) {
         answers.clear();
       }
-      answer = dnr
-        .isRegexSupported({
-          regex,
-          isCaseSensitive: false,
-          requireCapturing: capturing,
-        })
-        .then((result) => result.isSupported)
-        .catch(() => false);
+      answer = askBrowser(dnr, regex, capturing);
       answers.set(key, answer);
     }
     return answer;
   };
+}
+
+/** Asks `isRegexSupported` about `regex`; `false` if it cannot answer. */
+async function askBrowser(
+  dnr: WorkerApi["declarativeNetRequest"],
+  regex: string,
+  capturing: boolean,
+): Promise<boolean> {
+  try {
+    const result = await dnr.isRegexSupported?.({
+      regex,
+      isCaseSensitive: false,
+      requireCapturing: capturing,
+    });
+    return result?.isSupported === true;
+  } catch {
+    return false;
+  }
 }
 
 /** The usable patterns of a list, sorted by what their rules need. */

@@ -167,7 +167,7 @@ describe("blockingRules", () => {
     expect(
       rules.find((rule) => rule.condition.regexFilter?.includes("/p7"))
         ?.condition.regexFilter,
-    ).toContain("/p7(?:[/?;%]|$)");
+    ).toContain("/p7(?:[/?#;%]|$)");
   });
 
   it("blocks whole hosts once even the looser rules would pass Chrome's limit", async () => {
@@ -255,6 +255,18 @@ describe("regexChecker", () => {
       isCaseSensitive: false,
       requireCapturing: false,
     });
+  });
+
+  it("counts every regex as refused when the browser cannot check it", async () => {
+    const missing = regexChecker({} as WorkerApi["declarativeNetRequest"]);
+    const throwing = regexChecker({
+      isRegexSupported: () => {
+        throw new Error("not available");
+      },
+    } as unknown as WorkerApi["declarativeNetRequest"]);
+
+    expect(await missing("^a", true)).toBe(false);
+    expect(await throwing("^a", true)).toBe(false);
   });
 });
 

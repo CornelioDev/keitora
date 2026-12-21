@@ -12,7 +12,8 @@
 //
 // What the browser does first: it resolves `.` and `..` segments, also
 // `%2E`, before the rules see the URL, but leaves every other encoded
-// character as it is (`%73horts`, `%2F`). A path is given here normalized
+// character as it is (`%73horts`, `%2F`), and the fragment in the URL: a
+// `#` ends a path, like a `?`. A path is given here normalized
 // (patterns.ts, `normalizePath`) and without its trailing `/`.
 //
 // A target errs toward blocking: where these regexes cannot follow the core
@@ -30,22 +31,28 @@ const SEP = "(?:/|%2f|%5c)";
  * core; such a path is blocked anyway (`ENCODED_CHARACTER`) unless the
  * character is outside ASCII.
  */
-const BETWEEN = "(?:[;%][^/?]*/?|/)";
+const BETWEEN = "(?:[;%][^/?#]*/?|/)";
 
-/** Where a target's path may end: a `/`, the query, parameters, the end. */
-const END = "(?:[/?;]|%3b|$)";
+/**
+ * Where a target's path may end: a `/`, the query, the fragment, parameters,
+ * the end. The browser hands the fragment to the rules too, and it is never
+ * part of the path.
+ */
+const END = "(?:[/?#;]|%3b|$)";
 
 /** Like {@link END}, and also before any encoded character. */
-const LOOSE_END = "(?:[/?;%]|$)";
+const LOOSE_END = "(?:[/?#;%]|$)";
 
 /**
  * What may follow an encoded separator right after a target's path: anything
  * but a `..` segment, which, read with that separator as a `/`, would climb
  * out of the path again (`/shorts%2F..%2Fwatch`, which the core does not
- * block). A `..` followed by `%2…` or `%5…` counts as one, to keep this
- * short; only `%2F` and `%5C` really are.
+ * block). A `..` ends where a `/`, `%2F`, `%5C`, the query, the fragment
+ * or the end follows it; anything else, an other encoded byte included
+ * (`..%20`), makes a longer segment, which climbs nowhere. To keep this
+ * short, a `..` before `%5C` counts as going on too, which blocks more.
  */
-const NOT_CLIMBING = "(?:$|[^.]|\\.(?:$|[^.])|\\.\\.(?:[^/?%]|%[^25]))";
+const NOT_CLIMBING = "(?:\\.?(?:$|[^.])|\\.\\.(?:[^/?#%]|%[^2]|%2[^f]))";
 
 /**
  * A path with a percent-encoded unreserved character (a letter, a digit,
@@ -54,7 +61,7 @@ const NOT_CLIMBING = "(?:$|[^.]|\\.(?:$|[^.])|\\.\\.(?:[^/?%]|%[^25]))";
  * for Chrome, so the rules block every such path of the target's hosts.
  */
 export const ENCODED_CHARACTER =
-  "/[^?]*%(?:3[0-9]|[46][1-9a-f]|[57][0-9a]|2[de]|5f|7e)";
+  "/[^?#]*%(?:3[0-9]|[46][1-9a-f]|[57][0-9a]|2[de]|5f|7e)";
 
 /**
  * A path with an empty or `.` segment that the browser left: a separator
@@ -63,14 +70,14 @@ export const ENCODED_CHARACTER =
  * path may follow anywhere; the rules block every such path of the target's
  * hosts.
  */
-export const EMPTY_SEGMENT = `(?:/[^?]*)?${SEP}(?:\\.|%2e)?(?:/|%2f|%5c|;|%3b)`;
+export const EMPTY_SEGMENT = `(?:/[^?#]*)?${SEP}(?:\\.|%2e)?(?:/|%2f|%5c|;|%3b)`;
 
 /**
  * A path with a `..` the browser did not resolve, next to an encoded
  * separator or before parameters, which a lenient reading resolves: what a
  * target's {@link climbRegex} falls back to, for all of its hosts.
  */
-export const ANY_CLIMB = "/[^?]*(?:(?:%2f|%5c)\\.\\.|\\.\\.(?:;|%3b|%2f|%5c))";
+export const ANY_CLIMB = "/[^?#]*(?:(?:%2f|%5c)\\.\\.|\\.\\.(?:;|%3b|%2f|%5c))";
 
 /**
  * A path a server may read in more than one way: with a `;` or an encoded
@@ -78,7 +85,7 @@ export const ANY_CLIMB = "/[^?]*(?:(?:%2f|%5c)\\.\\.|\\.\\.(?:;|%3b|%2f|%5c))";
  * whose path is too long for {@link pathRegex} falls back to, for all of its
  * hosts, next to {@link plainPathRegex}: it blocks every such path there.
  */
-export const AMBIGUOUS_PATH = "/[^?]*(?:;|%2f|%5c|%3b)";
+export const AMBIGUOUS_PATH = "/[^?#]*(?:;|%2f|%5c|%3b)";
 
 /** Escapes the characters RE2 reads as operators. */
 export function escapeRegex(text: string): string {
@@ -141,19 +148,21 @@ export function encodedSeparatorRegex(
  * @param whole whether `segment` must end there; without, it is a prefix.
  */
 export function climbRegex(segment: string, whole: boolean): string {
-  return `/[^?]*\\.\\.(?:[;%][^/?]*)?${SEP}(?:[^?]*${SEP})?${escapeRegex(segment)}${whole ? LOOSE_END : ""}`;
+  return `/[^?#]*\\.\\.(?:[;%][^/?#]*)?${SEP}(?:[^?#]*${SEP})?${escapeRegex(segment)}${whole ? LOOSE_END : ""}`;
 }
 
 /**
  * The path `path` or a path below it, as an exception covers it: plainly,
  * and only if nothing in the path is ambiguous (no `//`, `;`, `%2F`, `%5C`
- * or `%3B`). Anything percent-encoded after `path` makes it not apply, which
- * exempts less than the core.
+ * or `%3B`), then any query and fragment. Anything percent-encoded after
+ * `path` makes it not apply, which exempts less than the core. The path `/`
+ * covers `/` alone: any path below it starts with `//`.
  *
  * @param path a normalized path that is not ambiguous itself.
  */
 export function exceptionPathRegex(path: string): string {
-  return `${escapeRegex(path)}(?:/[^/?%;]+)*/?(?:\\?.*)?$`;
+  const below = path === "/" ? "" : "(?:/[^/?#%;]+)*/?";
+  return `${escapeRegex(path)}${below}(?:[?#].*)?$`;
 }
 
 /**

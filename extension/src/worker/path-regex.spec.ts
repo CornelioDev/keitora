@@ -17,91 +17,27 @@ import {
   plainPathRegex,
   segments,
 } from "./path-regex";
-import { normalizePath } from "./patterns";
+import { isAmbiguousPath, normalizePath } from "./patterns";
+import { coversPath, lenientReadings } from "./site-matcher";
 
-// keitora-core's path comparison (crates/keitora-core/src/site.rs), ported
-// here to judge the regexes against it on paths the shared fixture does not
-// list.
-
-function isAmbiguous(path: string): boolean {
-  return /\/\/|%2f|%5c|%3b|;/.test(path);
-}
-
-function stripParameters(path: string): string {
-  let stripped = "";
-  let inParameters = false;
-  for (const char of path.replaceAll("%3b", ";")) {
-    if (char === "/") {
-      inParameters = false;
-    } else if (char === ";") {
-      inParameters = true;
-    }
-    if (!inParameters) {
-      stripped += char;
-    }
-  }
-  return stripped;
-}
-
-function resolveDotSegments(path: string): string {
-  const segments: string[] = [];
-  const parts = path.replace(/^\//, "").split("/");
-  parts.forEach((segment, at) => {
-    if (segment === "." || segment === "..") {
-      if (segment === "..") {
-        segments.pop();
-      }
-      if (at === parts.length - 1) {
-        segments.push("");
-      }
-    } else {
-      segments.push(segment);
-    }
-  });
-  return segments.map((segment) => `/${segment}`).join("");
-}
-
-function lenientReadings(path: string): string[] {
-  const readings: string[] = [];
-  for (const decode of [false, true]) {
-    for (const strip of [false, true]) {
-      for (const collapse of [false, true]) {
-        let reading = path;
-        if (decode) {
-          reading = reading.replaceAll("%2f", "/").replaceAll("%5c", "/");
-        }
-        if (strip) {
-          reading = stripParameters(reading);
-        }
-        if (collapse) {
-          reading = reading.replace(/\/+/g, "/");
-        }
-        readings.push(resolveDotSegments(reading));
-      }
-    }
-  }
-  return readings;
-}
-
-function covers(rule: string, path: string): boolean {
-  return path.startsWith(rule) && [undefined, "/"].includes(path[rule.length]);
-}
+// keitora-core's path comparison, as site-matcher.ts follows it, judges the
+// regexes on paths the shared fixture does not list.
 
 function coreTargetCovers(rule: string, url: string): boolean {
   const path = normalizePath(new URL(url).pathname);
-  return isAmbiguous(path)
-    ? lenientReadings(path).some((reading) => covers(rule, reading))
-    : covers(rule, path);
+  return isAmbiguousPath(path)
+    ? lenientReadings(path).some((reading) => coversPath(rule, reading))
+    : coversPath(rule, path);
 }
 
 function coreExceptionCovers(rule: string, url: string): boolean {
   const path = normalizePath(new URL(url).pathname);
-  return !isAmbiguous(path) && covers(rule, path);
+  return !isAmbiguousPath(path) && coversPath(rule, path);
 }
 
 /** Whether a path regex matches `url`, as a rule on its host would. */
 function matches(pathRegex: string, url: string): boolean {
-  return new RegExp(`^https?://[^/?]*${pathRegex}`, "i").test(
+  return new RegExp(`^https?://[^/?#]*${pathRegex}`, "i").test(
     new URL(url).href,
   );
 }
@@ -135,7 +71,11 @@ function corpus(): string[] {
     );
     all.push(...paths);
   }
-  return all.map((path) => `https://example.com${path}?q=/shorts`);
+  // The browser hands the query and the fragment to the rules too.
+  return all.flatMap((path) => [
+    `https://example.com${path}?q=/shorts`,
+    `https://example.com${path}#/shorts//%73`,
+  ]);
 }
 
 const URLS = corpus();
@@ -212,6 +152,25 @@ describe("the regexes of a target", () => {
     expect(blocked("/shorts%2F..%2Fwatch")).toBe(false);
     expect(blocked("/shortsfoo%2Fabc")).toBe(false);
     expect(blocked("/watch;shorts")).toBe(false);
+    expect(blocked("/shorts%2F..%20")).toBe(true);
+    expect(blocked("/shorts%5C..%2Ax")).toBe(true);
+  });
+
+  it("take the fragment for the end of the path", () => {
+    const regexes = [
+      ...preciseRegexes("/shorts"),
+      ...fallbackRegexes("/shorts"),
+      ...compactRegexes("/shorts"),
+    ];
+    const blocked = (path: string) =>
+      blocks(regexes, `https://youtube.com${path}`);
+
+    expect(blocked("/shorts#x")).toBe(true);
+    expect(blocked("/shorts#")).toBe(true);
+    expect(blocked("/watch#//")).toBe(false);
+    expect(blocked("/watch#%41")).toBe(false);
+    expect(blocked("/watch#/shorts")).toBe(false);
+    expect(blocked("/watch#..%2Fshorts")).toBe(false);
   });
 
   it("match the characters of a path, not a pattern", () => {
@@ -232,14 +191,17 @@ describe("the regexes of a target", () => {
 });
 
 describe("exceptionPathRegex", () => {
-  it.each(RULES)("exempts no path the core does not, for %j", (rule) => {
-    const regex = exceptionPathRegex(rule);
-    const extra = URLS.filter(
-      (url) => matches(regex, url) && !coreExceptionCovers(rule, url),
-    );
+  it.each([...RULES, "/"])(
+    "exempts no path the core does not, for %j",
+    (rule) => {
+      const regex = exceptionPathRegex(rule);
+      const extra = URLS.filter(
+        (url) => matches(regex, url) && !coreExceptionCovers(rule, url),
+      );
 
-    expect(extra).toEqual([]);
-  });
+      expect(extra).toEqual([]);
+    },
+  );
 
   it("exempts the path and below it, in any letter case", () => {
     const regex = exceptionPathRegex("/feed");
@@ -247,6 +209,16 @@ describe("exceptionPathRegex", () => {
     expect(matches(regex, "https://e.com/Feed/x/?a=%2F;")).toBe(true);
     expect(matches(regex, "https://e.com/feedback")).toBe(false);
     expect(matches(regex, "https://e.com/feed/%41")).toBe(false);
+    expect(matches(regex, "https://e.com/feed/x#a//%41")).toBe(true);
+  });
+
+  it("exempts the root page alone for the path `/`", () => {
+    const regex = exceptionPathRegex("/");
+
+    expect(matches(regex, "https://e.com/?x=1")).toBe(true);
+    expect(matches(regex, "https://e.com/#a")).toBe(true);
+    expect(matches(regex, "https://e.com/watch")).toBe(false);
+    expect(matches(regex, "https://e.com//shorts")).toBe(false);
   });
 });
 
