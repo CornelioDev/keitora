@@ -52,11 +52,14 @@ describe("manifest.json", () => {
   // T-4.2: the service worker talks to the native messaging host and
   // redirects blocked sites, which needs access to every http(s) host. The
   // `WithHostAccess` variant redirects only where the extension has that
-  // access.
-  it("asks only for native messaging and redirects on http(s) sites", () => {
+  // access. T-4.3: `webNavigation` shows it the navigations no request rule
+  // sees; it sends such a tab away with `tabs.update`, which needs no
+  // permission.
+  it("asks only for native messaging, navigations and redirects on http(s) sites", () => {
     expect(manifest.permissions).toEqual([
       "declarativeNetRequestWithHostAccess",
       "nativeMessaging",
+      "webNavigation",
     ]);
     expect(manifest.host_permissions).toEqual(["http://*/*", "https://*/*"]);
   });

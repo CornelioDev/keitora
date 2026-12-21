@@ -90,6 +90,31 @@ export interface ExistingRule {
   id: number;
 }
 
+/** What a `chrome.webNavigation` event tells of a navigation. */
+export interface NavigationDetails {
+  /** The tab that navigates. */
+  tabId: number;
+  /** 0 for the tab's top frame, more for a frame inside it. */
+  frameId: number;
+  /** The frame's new address, fragment included. */
+  url: string;
+}
+
+/** A filter of `chrome.webNavigation` events: addresses with these schemes. */
+export interface NavigationFilter {
+  /** Any of these; each lists the schemes it takes. */
+  url: { schemes: string[] }[];
+}
+
+/** A `chrome.webNavigation` event, reduced to adding a filtered listener. */
+export interface NavigationEvent {
+  /** Registers `listener` for the navigations `filters` lets through. */
+  addListener(
+    listener: (details: NavigationDetails) => void,
+    filters: NavigationFilter,
+  ): void;
+}
+
 /** The `chrome` APIs the worker uses. */
 export interface WorkerApi {
   /** `chrome.runtime`. */
@@ -129,5 +154,25 @@ export interface WorkerApi {
       isCaseSensitive?: boolean;
       requireCapturing?: boolean;
     }): Promise<{ isSupported: boolean; reason?: string }>;
+  };
+  /**
+   * `chrome.webNavigation`: the navigations of tabs, also those no request
+   * rule sees (`history.pushState`, a fragment, a page a site's own service
+   * worker serves).
+   */
+  webNavigation: {
+    /** A navigation is about to start. */
+    onBeforeNavigate: NavigationEvent;
+    /** A navigation committed: the tab shows the new document. */
+    onCommitted: NavigationEvent;
+    /** The page changed its address with the History API. */
+    onHistoryStateUpdated: NavigationEvent;
+    /** Only the fragment of the address changed. */
+    onReferenceFragmentUpdated: NavigationEvent;
+  };
+  /** `chrome.tabs`, which needs no permission to send a tab elsewhere. */
+  tabs: {
+    /** Sends the tab `tabId` to `url`. */
+    update(tabId: number, properties: { url: string }): Promise<unknown>;
   };
 }

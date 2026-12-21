@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 // The extension's service worker: it follows the service's session through
-// the native messaging host and keeps the browser's blocking rules equal to
-// what the session blocks.
+// the native messaging host and keeps the browser's blocking rules, and the
+// navigation listener that backs them, equal to what the session blocks.
 //
 // - Which phases block: a focus, and a break whose blocklist blocks during
 //   breaks. A paused session blocks like a running one. Idle blocks nothing.
@@ -17,6 +17,7 @@
 import type { WorkerApi } from "./api";
 import { BlockPageChannel, toBlockState } from "./block-page-channel";
 import { HostConnection } from "./connection";
+import { NavigationGuard } from "./navigation";
 import {
   type Blocklist,
   type Payload,
@@ -67,6 +68,7 @@ class Enforcer {
   private readonly page: BlockPageChannel;
   private readonly blockPageUrl: string;
   private readonly isRegexSupported: RegexCheck;
+  private readonly navigation: NavigationGuard;
 
   /** The last valid state, `null` until one arrives. */
   private state: ServiceState | null = null;
@@ -83,6 +85,7 @@ class Enforcer {
     this.blockPageUrl = api.runtime.getURL(BLOCK_PAGE_PATH);
     this.rules = new RuleSync(api.declarativeNetRequest);
     this.isRegexSupported = regexChecker(api.declarativeNetRequest);
+    this.navigation = new NavigationGuard(api, this.blockPageUrl);
     this.page = new BlockPageChannel(api.runtime);
     this.connection = new HostConnection(api.runtime, {
       connected: () => {
@@ -218,15 +221,20 @@ class Enforcer {
     return { kind: "nothing" };
   }
 
-  /** Applies what is known to the rules and to the block page. */
+  /**
+   * Applies what is known to the rules, the navigation listener and the block
+   * page.
+   */
   private enforce(): void {
     const decision = this.decide();
     if (decision.kind === "block") {
       this.rules.apply(
         blockingRules(decision.list, this.blockPageUrl, this.isRegexSupported),
       );
+      this.navigation.enforce(decision.list);
     } else if (decision.kind === "nothing") {
       this.rules.apply([]);
+      this.navigation.enforce(null);
     }
     const state = this.state;
     if (state !== null) {
