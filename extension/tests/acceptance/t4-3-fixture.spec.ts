@@ -7,12 +7,18 @@
 // by the real worker, and its URL is judged by what the browser would do with
 // a request for it under the worker's rules (support/t4-2-dnr.ts): blocked
 // means it lands on the block page, naming the request's host or a domain
-// above it (the pattern's host; see expectBlocked). The criteria are listed
+// above it (the pattern's host; see expectBlocked). Each case is also judged
+// by the worker's navigation listener, as a page that reaches the tab with
+// no request the rules see (a site's own service worker serves it): blocked
+// means the worker sends the tab to the block page. The criteria are listed
 // in t4-3-paths-exceptions.spec.ts.
 //
 //  - AC-3 every case a browser request can carry gives the fixture's
 //    decision, for a page and for a frame
 //      decides_like_the_shared_fixture (one test per case, named after it)
+//  - AC-6 the navigation listener decides every such case like the fixture
+//      sends_a_committed_page_away_like_the_shared_fixture (one test per
+//        case)
 //  - AC-3 the cases no browser request can carry are listed with the reason,
 //    and nothing else is left out
 //      leaves_out_only_the_cases_no_browser_request_can_carry
@@ -30,6 +36,8 @@ import {
   blocklist,
   expectBlocked,
   expectNotBlocked,
+  expectTabBlocked,
+  expectTabNotBlocked,
   launchBlocking,
   type ServiceTarget,
 } from "./support/t4-2-worker";
@@ -151,6 +159,27 @@ describe("the shared fixture of T-1.4", () => {
       }
       // Every rule the worker wrote was one Chrome accepts.
       expect(chrome.dnr.refused).toEqual([]);
+    },
+  );
+
+  it.each(applicable.map((fixtureCase) => [fixtureCase.name, fixtureCase]))(
+    "sends_a_committed_page_away_like_the_shared_fixture: %s",
+    async (_name, fixtureCase) => {
+      await launchBlocking(
+        chrome,
+        blocklist("work", [], {
+          targets: fixtureCase.targets,
+          exceptions: fixtureCase.exceptions,
+        }),
+      );
+
+      await chrome.navigate(fixtureCase.url);
+
+      if (fixtureCase.blocked) {
+        expectTabBlocked(chrome, fixtureCase.url);
+      } else {
+        expectTabNotBlocked(chrome, fixtureCase.url);
+      }
     },
   );
 

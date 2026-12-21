@@ -33,8 +33,13 @@
 //   - The request's URL is what the browser canonicalizes, as WHATWG's URL
 //     parser does (`new URL`): lowercase scheme and host, punycode, IPv4 in
 //     dotted decimal, IPv6 compressed, `.` and `..` segments (also `%2e`)
-//     resolved, no fragment. User info stays in it, and a trailing dot of the
-//     host stays too: `requestDomains` does not cover `reddit.com.` or
+//     resolved. The fragment stays in it, `#` included even when empty:
+//     measured in Edge 159 by the T-4.3 security review (2026-12-21),
+//     `https://youtube.com/shorts#x` and `/shorts#` loaded past a rule for
+//     `/shorts` whose regex did not take `#` as an end, and
+//     `/watch#//` was caught by one that read the fragment as path. User
+//     info stays in it, and so does a trailing dot of the host:
+//     `requestDomains` does not cover `reddit.com.` or
 //     `reddit.com..`. Nothing else in the path is decoded: an encoded letter
 //     stays encoded, as does an encoded `/`, `\` or `;`. Measured on
 //     2026-12-21 in Edge 159 with `testMatchOutcome`, which agrees with
@@ -501,9 +506,7 @@ interface Candidate {
 
 /** The request's URL as the browser hands it to the rules. */
 function canonical(url: string): URL {
-  const request = new URL(url);
-  request.hash = "";
-  return request;
+  return new URL(url);
 }
 
 /** The rules that match a request, each checked as Chrome checks it. */

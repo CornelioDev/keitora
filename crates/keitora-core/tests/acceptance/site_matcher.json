@@ -1255,6 +1255,93 @@
       "exceptions": ["old.reddit.com"],
       "url": "https://old.reddit.com/r%3Bx/rust",
       "blocked": false
+    },
+    {
+      "name": "path_target_matches_before_a_fragment",
+      "note": "The fragment is never part of the path, whatever it holds (T-4.3 security review H1: a browser hands the fragment to the extension's rules).",
+      "targets": [{ "kind": "site", "pattern": "youtube.com/shorts" }],
+      "exceptions": [],
+      "url": "https://youtube.com/shorts#x",
+      "blocked": true
+    },
+    {
+      "name": "path_target_matches_before_an_empty_fragment",
+      "targets": [{ "kind": "site", "pattern": "youtube.com/shorts" }],
+      "exceptions": [],
+      "url": "https://youtube.com/shorts#",
+      "blocked": true
+    },
+    {
+      "name": "fragment_that_looks_like_doubled_slashes_is_not_a_path",
+      "targets": [{ "kind": "site", "pattern": "youtube.com/shorts" }],
+      "exceptions": [],
+      "url": "https://youtube.com/watch#//",
+      "blocked": false
+    },
+    {
+      "name": "fragment_with_an_encoded_letter_is_not_a_path",
+      "targets": [{ "kind": "site", "pattern": "youtube.com/shorts" }],
+      "exceptions": [],
+      "url": "https://youtube.com/watch#%41",
+      "blocked": false
+    },
+    {
+      "name": "exception_path_applies_before_a_fragment",
+      "targets": [{ "kind": "site", "pattern": "youtube.com" }],
+      "exceptions": ["youtube.com/feed"],
+      "url": "https://youtube.com/feed#top",
+      "blocked": false
+    },
+    {
+      "name": "exception_path_applies_below_it_before_a_fragment",
+      "targets": [{ "kind": "site", "pattern": "youtube.com" }],
+      "exceptions": ["youtube.com/feed"],
+      "url": "https://youtube.com/feed/library#x//",
+      "blocked": false
+    },
+    {
+      "name": "exception_for_the_root_path_does_not_apply_to_doubled_slashes",
+      "note": "An exception whose path is / (written youtube.com//) covers the path / alone, and like any exception with a path it doesn't apply to an ambiguous path (T-4.3 QA review L1).",
+      "targets": [{ "kind": "site", "pattern": "youtube.com" }],
+      "exceptions": ["youtube.com//"],
+      "url": "https://youtube.com//shorts",
+      "blocked": true
+    },
+    {
+      "name": "exception_for_the_root_path_applies_to_the_root_page",
+      "targets": [{ "kind": "site", "pattern": "youtube.com" }],
+      "exceptions": ["youtube.com//"],
+      "url": "https://youtube.com/?x=1",
+      "blocked": false
+    },
+    {
+      "name": "exception_for_the_root_path_does_not_cover_other_pages",
+      "targets": [{ "kind": "site", "pattern": "youtube.com" }],
+      "exceptions": ["youtube.com//"],
+      "url": "https://youtube.com/watch",
+      "blocked": true
+    },
+    {
+      "name": "target_path_matches_before_an_encoded_slash_and_a_dot_dot_with_more_after_it",
+      "note": "Read with %2F as \"/\", the last segment is \"..%20\", which is not a dot segment, so nothing climbs out of /shorts (T-4.3 security review L1).",
+      "targets": [{ "kind": "site", "pattern": "youtube.com/shorts" }],
+      "exceptions": [],
+      "url": "https://youtube.com/shorts%2f..%20",
+      "blocked": true
+    },
+    {
+      "name": "target_path_matches_before_an_encoded_backslash_and_a_dot_dot_with_an_encoded_byte",
+      "targets": [{ "kind": "site", "pattern": "youtube.com/shorts" }],
+      "exceptions": [],
+      "url": "https://youtube.com/shorts%5C..%2Ax",
+      "blocked": true
+    },
+    {
+      "name": "target_path_does_not_match_when_an_encoded_slash_and_a_dot_dot_climb_out",
+      "targets": [{ "kind": "site", "pattern": "youtube.com/shorts" }],
+      "exceptions": [],
+      "url": "https://youtube.com/shorts%2F..%2Fwatch",
+      "blocked": false
     }
   ],
   "pattern_validation": {

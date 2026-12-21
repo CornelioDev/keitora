@@ -39,7 +39,27 @@
 //        origin; the blocklist read's backoff starts again for a newly named
 //        list (t4-3-carryovers.spec.ts).
 //
-// This file covers AC-1, AC-2 and AC-4:
+// Added in the second round (2026-12-21), after the security review found
+// pages that no request rule sees (ADR-0027 planned a navigation listener):
+//
+//   AC-6 The worker also judges every top-frame navigation it is told of
+//        (`webNavigation`: a committed page, `history.pushState`, a
+//        fragment change) with keitora-core's rules for the list it
+//        enforces, and sends a tab whose address that list blocks to the
+//        block page, naming only the host; frames stay with the rules. It
+//        does so exactly while it enforces a list with rules, keeping the
+//        last one when the service is out of reach (t4-3-navigation.spec.ts,
+//        and the fixture). The manifest adds `webNavigation` only
+//        (t4-2-manifest.spec.ts).
+//   AC-7 Round-2 fixes, pinned as fixture cases: a fragment never hides or
+//        fakes a path; an exception for the path `/` does not apply to
+//        `//…`; `..` followed by an encoded byte other than `%2F` or `%5C`
+//        does not climb out. And a browser whose
+//        `declarativeNetRequest.isRegexSupported` is missing or throws still
+//        gets the rules for whole hosts, a path target then blocking its
+//        whole host (this file).
+//
+// This file covers AC-1, AC-2, AC-4 and part of AC-7:
 //
 //  - AC-1
 //      a_path_target_blocks_its_path_and_below_and_names_only_the_host
@@ -56,6 +76,8 @@
 //      an_exception_that_is_not_text_or_too_long_exempts_nothing
 //  - AC-4
 //      applies_500_targets_and_200_exceptions_mostly_with_paths
+//  - AC-7
+//      still_blocks_when_regexes_cannot_be_checked (missing, throwing)
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -65,6 +87,7 @@ import {
   blocklist,
   expectBlocked,
   expectNotBlocked,
+  expectTabBlocked,
   launchBlocking,
   settle,
   type ServiceBlocklist,
@@ -363,4 +386,38 @@ describe("a large list", () => {
     expectBlocked(chrome, "http://[2001:db8::18]/");
     expectNotBlocked(chrome, "http://[2001:db8::19]/");
   });
+});
+
+describe("a browser that cannot check regexes", () => {
+  it.each([
+    ["missing", undefined],
+    [
+      "throwing",
+      () => {
+        throw new Error("isRegexSupported is not available");
+      },
+    ],
+  ])(
+    "still_blocks_when_regexes_cannot_be_checked (%s)",
+    async (_label, replacement) => {
+      Reflect.set(
+        chrome.api.declarativeNetRequest,
+        "isRegexSupported",
+        replacement,
+      );
+
+      await blocking(["reddit.com", "youtube.com/shorts"], {
+        exceptions: ["old.reddit.com"],
+      });
+
+      expect(chrome.dnr.refused).toEqual([]);
+      expectBlocked(chrome, "https://reddit.com/");
+      expectNotBlocked(chrome, "https://old.reddit.com/");
+      // A path the browser was not asked about counts as refused: its
+      // target blocks the whole host instead, never nothing.
+      expectBlocked(chrome, "https://youtube.com/shorts/1");
+      await chrome.navigate("https://youtube.com/shorts/1");
+      expectTabBlocked(chrome, "https://youtube.com/shorts/1");
+    },
+  );
 });
