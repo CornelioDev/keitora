@@ -35,20 +35,28 @@
 //     dotted decimal, IPv6 compressed, `.` and `..` segments (also `%2e`)
 //     resolved, no fragment. User info stays in it, and a trailing dot of the
 //     host stays too: `requestDomains` does not cover `reddit.com.` or
-//     `reddit.com..`. Chrome's own parser may unescape more of the path (such
-//     as `%73` to `s`); the fake does not, so rules that pass here also hold
-//     where the browser unescapes.
+//     `reddit.com..`. On top of WHATWG, the path's percent-encoded letters,
+//     digits, `-`, `_` and `~` are decoded (`%73horts` is `shorts`, `%5F` is
+//     `_`), as Chromium's path canonicalizer does (url_canon_path.cc marks
+//     them UNESCAPE), so a rule needs no encoded spelling of each character.
+//     An encoded `.` (outside a dot segment), `/`, `\`, `;` or any other
+//     character stays encoded, as in Chromium. (Changed for T-4.3 on
+//     2026-12-21, with the regex size below: the fake used to leave the path
+//     encoded, which demanded encoded spellings no regex of the real size
+//     fits.)
 //   - A redirect to another http(s) address is a new request, which the rules
 //     see again, as Chrome's request life cycle goes back to `onBeforeRequest`
 //     after a redirect. More than 20 redirects of one request fail the test.
 //   - `allowAllRequests` matched by a frame's own navigation also allows every
 //     request inside that frame, at that rule's priority, as in Chrome. A
 //     request can be evaluated inside a list of frames (top frame first).
-//   - Each regex is capped like Chrome caps it (2 KB of RE2 memory). The fake
-//     cannot compile RE2, so its stand-in refuses a regex longer than
-//     MAX_REGEX_LENGTH characters, which no real regex of that length fits in;
-//     a shorter one may still be too big for Chrome, which only the browser
-//     can tell (`isRegexSupported`, offered here with the same stand-in).
+//   - Each regex is capped like Chrome caps it (2 KB of compiled RE2
+//     memory). The fake cannot compile RE2, so its stand-in refuses as
+//     `memoryLimitExceeded` any regex longer than MAX_REGEX_LENGTH (120)
+//     characters, in `isRegexSupported` and in `updateDynamicRules` alike;
+//     see MAX_REGEX_LENGTH for the measurements behind that number. A shorter
+//     regex may still be too big for Chrome, which only the browser can tell,
+//     so a worker should ask `isRegexSupported` rather than count characters.
 //   - `failUpdates` makes the next updates fail as Chrome sometimes fails one
 //     (an internal error), changing nothing, and `attempts` counts them all.
 //
@@ -111,11 +119,34 @@ export const MAX_UNSAFE_DYNAMIC_RULES = 5_000;
 /** Chrome's limit on regex rules, dynamic and session together. */
 export const MAX_REGEX_RULES = 1_000;
 
-/**
- * The fake's stand-in for Chrome's 2 KB memory cap on one regex: a longer
- * `regexFilter` is refused as `memoryLimitExceeded`.
- */
-export const MAX_REGEX_LENGTH = 2_048;
+// The fake's stand-in for Chrome's 2 KB memory cap on one regex: a longer
+// `regexFilter` is refused as `memoryLimitExceeded`.
+//
+// The cap is on RE2's compiled program, not on characters, and capturing
+// groups, alternations and character classes cost far more than their
+// length suggests. Measured on 2026-12-21 in Edge 159 (headless, the built
+// extension loaded unpacked) with `declarativeNetRequest.isRegexSupported`
+// and `testMatchOutcome`, case-insensitive (case-sensitive gave the same
+// answers):
+//
+//   accepted:
+//     `^(https?://)(?:[^/?#]*@)?([^/?#]*)/shorts(?:[/?#;]|$).*$` (56 chars),
+//     the same with `|%2f|%5c|%3b` separators (68), with `shorts` spelled
+//     `(?:s|%73)(?:h|%68)…` (116), with `(?:/(?:\.|%2e){0,2})*` before
+//     `/shorts` (77); `^https?://[^/?#]*/shorts(?:[/?#;]|$)` (36);
+//     `^https?://(?:[^/?#]*@)?[^/?#]*/feed/trending(?:/[^?#]*)?(?:[?#].*)?$`
+//     (68); T-4.2's trailing-dot rule (72).
+//   refused (`memoryLimitExceeded`):
+//     the dots prefix with encoded separators and the encoded spelling of
+//     `shorts` (161); a literal path of 200 characters after the capturing
+//     prefix (249) and of 400 (447); and every path regex of T-4.3's first
+//     implementation: `a.com/x` (404), `youtube.com/shorts` (524),
+//     `reddit.com/r/all` (550), an exception's literal fallback (264).
+//
+// 120 characters sits below every refused regex and above every accepted
+// one, so a worker whose rules pass here is unlikely to see Chrome refuse
+// them; the browser stays the judge (`isRegexSupported`).
+export const MAX_REGEX_LENGTH = 120;
 
 /** How many redirects of one request the browser follows. */
 export const MAX_REDIRECTS = 20;
@@ -468,10 +499,24 @@ interface Candidate {
   rule: DnrRule;
 }
 
-/** The request's URL as the browser hands it to the rules. */
+/**
+ * The request's URL as the browser hands it to the rules: WHATWG's parse,
+ * without the fragment, and with the path's percent-encoded letters, digits,
+ * `-`, `_` and `~` decoded, as Chromium decodes them.
+ */
 function canonical(url: string): URL {
   const request = new URL(url);
   request.hash = "";
+  const path = request.pathname.replace(
+    /%([0-9A-Fa-f]{2})/g,
+    (escaped, hex: string) => {
+      const char = String.fromCharCode(Number.parseInt(hex, 16));
+      return /^[A-Za-z0-9_~-]$/.test(char) ? char : escaped;
+    },
+  );
+  if (path !== request.pathname) {
+    request.pathname = path;
+  }
   return request;
 }
 

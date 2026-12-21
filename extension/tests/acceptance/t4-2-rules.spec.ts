@@ -7,7 +7,8 @@
 // The criteria are listed in t4-2-connection.spec.ts.
 //
 //  - AC-5 one redirect per host-only site target, for main_frame and
-//    sub_frame, to the block page naming the request's host
+//    sub_frame, to the block page naming the request's host (or, since
+//    T-4.3, a domain above it: the pattern's host)
 //      redirects_a_listed_site_to_the_block_page_naming_its_host
 //      redirects_frames_as_well_as_pages_and_nothing_else
 //      covers_subdomains_by_whole_labels_only

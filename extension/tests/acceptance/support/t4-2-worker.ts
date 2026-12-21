@@ -731,16 +731,52 @@ export async function launchBlocking(
 // ---------------------------------------------------------------------------
 // Assertions on what the browser would do.
 
-/** A host without the trailing dots the matcher ignores. */
-function withoutTrailingDots(host: string): string {
-  return host.replace(/\.+$/, "");
+/**
+ * A host as the block page may name it: without the trailing dots the
+ * matcher ignores, and an IPv4-mapped IPv6 address in its IPv4 form, which
+ * the matcher takes for the same host.
+ */
+function comparableHost(host: string): string {
+  const bare = host.replace(/\.+$/, "");
+  const mapped = /^\[::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})\]$/.exec(bare);
+  if (mapped === null) {
+    return bare;
+  }
+  const high = Number.parseInt(mapped[1] ?? "", 16);
+  const low = Number.parseInt(mapped[2] ?? "", 16);
+  return [
+    Math.floor(high / 256),
+    high % 256,
+    Math.floor(low / 256),
+    low % 256,
+  ].join(".");
+}
+
+/**
+ * Whether the block page may name `shown` for a request to `requested`: the
+ * request's own host, or a domain it is a subdomain of (the host of the
+ * pattern that blocked it, as a rule that redirects to a fixed address
+ * names it), never a bare top-level domain or another site. Both are
+ * compared as `comparableHost` gives them.
+ */
+function namesTheBlockedSite(shown: string, requested: string): boolean {
+  if (shown === requested) {
+    return true;
+  }
+  const isAddress = /^[0-9.]+$/.test(shown) || shown.startsWith("[");
+  return !isAddress && shown.includes(".") && requested.endsWith(`.${shown}`);
 }
 
 /**
  * Checks that a request for `url` (inside `frames`, top first, if given)
  * lands on the extension's block page, and that the page, reading its own
- * address with `blockedHost()` (T-4.4), names the host of the request,
- * trailing dots aside.
+ * address with `blockedHost()` (T-4.4), names the host of the request or a
+ * domain above it (the blocking pattern's host), trailing dots aside.
+ *
+ * T-4.3 relaxed this from "the host of the request" (2026-12-21): Chrome
+ * refuses a regex much past 120 characters, so a worker may redirect a path
+ * target with a fixed `extensionPath` that names the pattern's host instead
+ * of a `regexSubstitution` that copies the request's.
  */
 export function expectBlocked(
   chrome: ChromeWorkerFake,
@@ -761,10 +797,12 @@ export function expectBlocked(
   expect(shown, `the block page names no host for ${verdict.to}`).not.toBe(
     null,
   );
+  const shownHost = comparableHost(new URL(`http://${shown ?? ""}/`).hostname);
+  const requestHost = comparableHost(new URL(url).hostname);
   expect(
-    withoutTrailingDots(new URL(`http://${shown ?? ""}/`).hostname),
-    verdict.to,
-  ).toBe(withoutTrailingDots(new URL(url).hostname));
+    namesTheBlockedSite(shownHost, requestHost),
+    `${verdict.to} names ${shownHost} for a request to ${requestHost}`,
+  ).toBe(true);
 }
 
 /**

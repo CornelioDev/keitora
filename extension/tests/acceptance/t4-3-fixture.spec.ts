@@ -6,8 +6,9 @@
 // `semantics` say what each case means). Each case's blocklist is enforced
 // by the real worker, and its URL is judged by what the browser would do with
 // a request for it under the worker's rules (support/t4-2-dnr.ts): blocked
-// means it lands on the block page, naming the request's host. The criteria
-// are listed in t4-3-paths-exceptions.spec.ts.
+// means it lands on the block page, naming the request's host or a domain
+// above it (the pattern's host; see expectBlocked). The criteria are listed
+// in t4-3-paths-exceptions.spec.ts.
 //
 //  - AC-3 every case a browser request can carry gives the fixture's
 //    decision, for a page and for a frame
