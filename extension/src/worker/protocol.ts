@@ -2,7 +2,7 @@
 
 // The keitora-ipc protocol as the worker speaks it through the native
 // messaging host (docs/architecture.md): `{ v: 1, id, kind, payload }`
-// envelopes, of which the worker sends three requests and reads three
+// envelopes, of which the worker sends four requests and reads three
 // answers and two events.
 //
 // The host is no more trusted than the service trusts the extension: a
@@ -23,11 +23,16 @@ export const MAX_EXCEPTIONS = 200;
 /** A message id: 1 to 64 ASCII letters, digits and `-` (keitora-ipc). */
 const ID = /^[A-Za-z0-9-]{1,64}$/;
 
-/** The requests the host forwards (T-4.1); it refuses any other. */
+/** The requests the host forwards (T-4.1, T-4.6); it refuses any other. */
 export type RequestPayload =
   | { type: "subscribe" }
   | { type: "get_state" }
-  | { type: "get_blocklist"; id: string };
+  | { type: "get_blocklist"; id: string }
+  /**
+   * The heartbeat (T-4.6): whether the extension has site access on every
+   * http and https site. The service tells the browser on its own.
+   */
+  | { type: "report_extension"; site_access: boolean };
 
 /** A request envelope, as the worker posts it on the port. */
 export interface RequestEnvelope {

@@ -77,6 +77,14 @@
     "message": "Keitora cannot read the session right now. The site stays blocked.",
     "description": "Shown on the block page instead of the countdown when there is no session to show, or the extension cannot reach Keitora."
   },
+  "blockPageIdle": {
+    "message": "No Keitora session is running, so this site isn't blocked now. Go back or open it again.",
+    "description": "Shown on the block page instead of the countdown when Keitora says no session is running, as when the page was opened from the history or the session ended after the site was blocked."
+  },
+  "blockPageUnreachable": {
+    "message": "Keitora cannot be reached right now. The site stays blocked until it can.",
+    "description": "Shown on the block page instead of the countdown when the extension cannot reach Keitora (the Keitora app or its service is not installed or not running)."
+  },
   "blockPageFooter": {
     "message": "Blocked by Keitora",
     "description": "Footer of the block page, saying which program blocked the site."

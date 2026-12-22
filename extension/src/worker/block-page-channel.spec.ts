@@ -26,7 +26,14 @@ describe("toBlockState", () => {
       asOf: 1_000,
       strict: true,
       strictEndsAt: 3_001_000,
+      paused: false,
     });
+  });
+
+  it("carries whether the session is paused", () => {
+    expect(toBlockState({ ...FOCUS, paused: true }, 1_000, true)).toMatchObject(
+      { paused: true },
+    );
   });
 
   it("reports a strict session with no session time as strict, end unknown", () => {

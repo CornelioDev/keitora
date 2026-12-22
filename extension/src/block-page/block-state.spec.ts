@@ -13,6 +13,7 @@ import {
   formatTimeOfDay,
   isFromServiceWorker,
   isStateMessage,
+  parseReason,
   parseState,
   remainingAt,
 } from "./block-state";
@@ -29,6 +30,7 @@ function state(overrides: Partial<BlockState> = {}): BlockState {
     asOf: 1_000_000,
     strict: true,
     strictEndsAt: 2_000_000,
+    paused: false,
     ...overrides,
   };
 }
@@ -273,5 +275,42 @@ describe("formatTimeOfDay", () => {
 
   it("writes nothing for a language it does not know", () => {
     expect(formatTimeOfDay(endsAt, "not a language")).toBe("");
+  });
+});
+
+describe("a paused state", () => {
+  it("is read, and a state without the field is running", () => {
+    expect(parseState({ ...state(), paused: true })?.paused).toBe(true);
+    const withoutPaused: Partial<BlockState> = state();
+    delete withoutPaused.paused;
+    expect(parseState(withoutPaused)?.paused).toBe(false);
+  });
+
+  it.each([1, "true", null])("is refused when paused is %j", (paused) => {
+    expect(parseState({ ...state(), paused })).toBe(null);
+  });
+
+  it("keeps its time left whatever the time", () => {
+    const paused = state({ paused: true, remainingMs: 60_000, asOf: 0 });
+    expect(remainingAt(paused, 45_000)).toBe(60_000);
+    expect(remainingAt({ ...paused, paused: false }, 45_000)).toBe(15_000);
+  });
+});
+
+describe("parseReason", () => {
+  it.each(["idle", "unreachable"] as const)("reads %s", (reason) => {
+    expect(parseReason({ type: BLOCK_STATE, state: null, reason })).toBe(
+      reason,
+    );
+  });
+
+  it.each([
+    ["no reason", { type: BLOCK_STATE, state: null }],
+    ["another word", { reason: "zq" }],
+    ["a number", { reason: 1 }],
+    ["not an object", "idle"],
+    ["null", null],
+  ])("is null for %s", (_label, message) => {
+    expect(parseReason(message)).toBe(null);
   });
 });

@@ -6,7 +6,9 @@
 // `{ type, state }`; the worker also pushes `{ type, state }` to the open
 // pages whenever the session changes. `state` is always present: the session
 // that is blocking, or `null` when nothing is blocking or the worker does not
-// know.
+// know. With `null`, `reason` says why when the worker can tell (T-4.6,
+// #252): `"idle"` when the service says no session is running,
+// `"unreachable"` when the worker has no state from the service.
 //
 // The worker answers only the extension's own pages, only that read, and
 // only with a state the page's own `parseState` accepts. Nothing a page sends
@@ -15,6 +17,7 @@
 import {
   BLOCK_STATE,
   type BlockState,
+  type NoStateReason,
   parseState,
 } from "../block-page/block-state";
 
@@ -27,6 +30,8 @@ export interface BlockStateMessage {
   type: typeof BLOCK_STATE;
   /** The session that is blocking, or `null`. */
   state: BlockState | null;
+  /** Why `state` is `null`, when the worker can tell; absent otherwise. */
+  reason?: NoStateReason;
 }
 
 /** The lock kind of a strict session (keitora-core's `UntilTimerEnds`). */
@@ -61,6 +66,7 @@ export function toBlockState(
       strict && state.sessionRemainingMs !== null
         ? readAt + state.sessionRemainingMs
         : null,
+    paused: state.paused,
   });
 }
 
@@ -77,6 +83,8 @@ function isRead(message: unknown): boolean {
 /** Answers the block page's reads and pushes it every change. */
 export class BlockPageChannel {
   private current: BlockState | null = null;
+  /** Until the service answers, the worker has no state from it. */
+  private reason: NoStateReason | null = "unreachable";
 
   constructor(private readonly runtime: WorkerApi["runtime"]) {
     runtime.onMessage.addListener((message, sender, sendResponse) => {
@@ -87,9 +95,13 @@ export class BlockPageChannel {
     });
   }
 
-  /** Records the state to show and pushes it to the open pages. */
-  publish(state: BlockState | null): void {
+  /**
+   * Records the state to show, or `null` with why when the worker can tell,
+   * and pushes it to the open pages.
+   */
+  publish(state: BlockState | null, reason: NoStateReason | null = null): void {
     this.current = state;
+    this.reason = state === null ? reason : null;
     try {
       // With no page open, Chrome rejects: there is no one to tell.
       this.runtime.sendMessage(this.message()).catch(() => undefined);
@@ -99,7 +111,9 @@ export class BlockPageChannel {
   }
 
   private message(): BlockStateMessage {
-    return { type: BLOCK_STATE, state: this.current };
+    return this.reason === null
+      ? { type: BLOCK_STATE, state: this.current }
+      : { type: BLOCK_STATE, state: this.current, reason: this.reason };
   }
 
   /**

@@ -41,6 +41,7 @@ function strictState(overrides: Partial<BlockState> = {}): BlockState {
     asOf: NOW,
     strict: true,
     strictEndsAt: new Date(2026, 0, 2, 14, 10, 0).getTime(),
+    paused: false,
     ...overrides,
   };
 }
