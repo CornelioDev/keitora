@@ -29,6 +29,14 @@
 //! sends. The handler binds a session to that identity (ADR-0018), and lists
 //! that user's programs for the app picker (ADR-0020).
 //!
+//! `ReportExtension`, the browser extension's heartbeat (T-4.6), goes to
+//! [`RequestHandler::report_extension`] with a [`Reporter`]: the
+//! connection's number, the client's process id
+//! (`keitora_sys::named_pipe::client_process_id`) and its identity, so that
+//! the handler can tell from the process tree which browser started the
+//! client. When a connection closes, the handler hears of it
+//! ([`RequestHandler::connection_closed`]).
+//!
 //! The server owns `Subscribe`: it answers [`Response::Subscribed`] itself
 //! and sends every event given to [`PipeServer::publish`] to the connections
 //! that subscribed. Every other valid request goes to the handler, which
@@ -54,7 +62,7 @@ use keitora_ipc::{
     Envelope, Event, FrameReader, Message, MessageId, ProtocolError, Request, Response, decode,
     encode,
 };
-use keitora_sys::named_pipe::{CLIENT_ACCESS, client_token, create_server};
+use keitora_sys::named_pipe::{CLIENT_ACCESS, client_process_id, client_token, create_server};
 use keitora_sys::security::{SecurityDescriptor, Token, current_process_sid};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, WriteHalf};
 use tokio::net::windows::named_pipe::{NamedPipeServer, PipeMode, ServerOptions};
@@ -210,6 +218,39 @@ pub trait RequestHandler: Send + Sync + 'static {
         let _ = client;
         self.handle(request)
     }
+
+    /// Handles the browser extension's heartbeat, `ReportExtension`, from
+    /// `reporter`, the pipe client as Windows identifies it; never from
+    /// [`RequestHandler::handle`]. A client the server can't identify is
+    /// answered `not_permitted` without reaching the handler. The default
+    /// refuses every report (`not_permitted`).
+    fn report_extension(&self, reporter: &Reporter, site_access: bool) -> Response {
+        let _ = (reporter, site_access);
+        Response::Error {
+            error: ProtocolError::NotPermitted,
+        }
+    }
+
+    /// The connection numbered `connection` closed. Called once per
+    /// connection that ends while the server runs, after its last request
+    /// was answered. The default does nothing.
+    fn connection_closed(&self, connection: u64) {
+        let _ = connection;
+    }
+}
+
+/// The client of a connection that sent `ReportExtension`, as Windows
+/// identifies it: never anything the client says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reporter {
+    /// The connection's number, unique while the server runs.
+    pub connection: u64,
+    /// The id of the process that opened the client end
+    /// (`keitora_sys::named_pipe::client_process_id`). It may name another
+    /// process once the client has exited, so the handler checks it.
+    pub process_id: u32,
+    /// The user and session of the client's token.
+    pub identity: ClientIdentity,
 }
 
 /// Who a pipe client is: the user and the Terminal Services session of the
@@ -649,7 +690,7 @@ async fn serve(
     let mut connection = Connection {
         number,
         outbox: Arc::clone(&outbox),
-        handler,
+        handler: Arc::clone(&handler),
         shared: Arc::clone(&shared),
         identity_handle,
     };
@@ -684,6 +725,7 @@ async fn serve(
     }
     shared.subscribers().remove(&number);
     writer.abort();
+    handler.connection_closed(number);
     drop(permit);
 }
 
@@ -725,11 +767,52 @@ impl Connection {
         sent
     }
 
+    /// The answer to `ReportExtension`: the client is identified on the
+    /// blocking pool, then the handler decides. A client that can't be
+    /// identified is answered `not_permitted`.
+    async fn report_extension(&self, site_access: bool) -> Response {
+        let handler = Arc::clone(&self.handler);
+        let identity_handle = self.identity_handle.clone();
+        let connection = self.number;
+        let handled = tokio::task::spawn_blocking(move || {
+            let reporter = identity_handle.as_deref().and_then(|pipe| {
+                let process_id = match client_process_id(pipe.as_handle()) {
+                    Ok(id) => id,
+                    Err(error) => {
+                        tracing::warn!("couldn't read a pipe client's process id: {error}");
+                        return None;
+                    }
+                };
+                let identity = ClientIdentity::of_pipe_client(pipe)?;
+                Some(Reporter {
+                    connection,
+                    process_id,
+                    identity,
+                })
+            });
+            match reporter {
+                Some(reporter) => handler.report_extension(&reporter, site_access),
+                None => Response::Error {
+                    error: ProtocolError::NotPermitted,
+                },
+            }
+        });
+        handled.await.unwrap_or_else(|_| {
+            tracing::error!("the request handler panicked");
+            Response::Error {
+                error: ProtocolError::Internal,
+            }
+        })
+    }
+
     /// The response to a decoded message, and whether it subscribes.
     async fn answer(&self, envelope: Envelope) -> (Option<Envelope>, bool) {
         let id = envelope.id().clone();
         let (response, subscribe) = match envelope.message() {
             Message::Request(Request::Subscribe) => (Response::Subscribed, true),
+            Message::Request(Request::ReportExtension { site_access }) => {
+                (self.report_extension(*site_access).await, false)
+            }
             Message::Request(request) => {
                 let handler = Arc::clone(&self.handler);
                 let request = request.clone();

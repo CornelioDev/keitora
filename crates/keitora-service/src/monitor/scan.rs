@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! One scan of the running processes: find the session owner's processes
-//! that the published blocklist blocks, and end them. See the [parent
+//! that the published blocklist blocks, and the browsers whose extension
+//! isn't active while it blocks a website, and end them. See the [parent
 //! module](super) for the rules each step follows.
 
 use std::cell::{Cell, RefCell};
@@ -12,7 +13,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use keitora_core::app::ProtectedProcesses;
-use keitora_core::model::Blocklist;
+use keitora_core::clock::MonotonicInstant;
+use keitora_core::model::{Blocklist, Target};
+use keitora_ipc::Browser;
 use keitora_sys::file_system::{drive_type, open_without_reparse};
 use keitora_sys::process::{ProcessAccess, ProcessHandle, current_process_id, process_ids};
 use keitora_sys::security::Token;
@@ -22,6 +25,7 @@ use super::Owner;
 use super::recorder::{BlockRecord, RecordSender};
 use super::rules::{Decision, Rules};
 use crate::engine::{Enforcement, ServiceEngine};
+use crate::extension::{Extensions, display_name};
 use crate::pipe::ClientIdentity;
 
 /// The file names of Keitora's executables, next to the service's own:
@@ -106,6 +110,31 @@ enum Next {
 /// process once the first one ends.
 type ProcessKey = (u32, u64);
 
+/// Which browsers a scan ends, when the session blocks a website: those
+/// whose extension hasn't been active for the whole grace, read once at
+/// the start of the scan.
+#[derive(Debug)]
+struct BrowserCheck<'a> {
+    /// The browsers' names and the grace.
+    extensions: &'a Extensions,
+    /// When the scan started, by the service's clock.
+    now: MonotonicInstant,
+    /// Whether each browser, in the order of [`Browser::ALL`], has been
+    /// without an active extension for at least the grace.
+    overdue: [bool; 2],
+}
+
+impl BrowserCheck<'_> {
+    /// Whether `browser` has been without an active extension for at least
+    /// the grace.
+    fn is_overdue(&self, browser: Browser) -> bool {
+        Browser::ALL
+            .iter()
+            .zip(self.overdue)
+            .any(|(&candidate, overdue)| candidate == browser && overdue)
+    }
+}
+
 /// The monitor's state between scans. It lives on the monitor's thread.
 #[derive(Debug)]
 pub(super) struct Scanner {
@@ -129,6 +158,16 @@ pub(super) struct Scanner {
     /// opened on disk once, not on every scan. Pruned to the running
     /// processes after each scan, and emptied while nothing is blocked.
     long_forms: RefCell<HashMap<ProcessKey, Option<String>>>,
+    /// The browsers' extension statuses, when the monitor ends browsers
+    /// without an active extension during a session that blocks a website
+    /// (T-4.6); `None` to leave browsers alone.
+    extensions: Option<Arc<Extensions>>,
+    /// When each browser process was first seen by a scan while browsers
+    /// could be ended, by id and creation time: one is ended only once it
+    /// has been seen running for the whole grace. Pruned to the running
+    /// processes after each scan, and emptied while browsers can't be
+    /// ended.
+    first_seen: RefCell<HashMap<ProcessKey, MonotonicInstant>>,
     /// Where blocks go to be recorded.
     records: RecordSender,
     /// Failures already logged, so that a scan every 500 ms doesn't repeat
@@ -153,8 +192,15 @@ struct Logged {
 
 impl Scanner {
     /// A scanner that enforces what `engine` publishes on `owner`'s
-    /// processes, and sends blocks to `records`.
-    pub(super) fn new(engine: Arc<ServiceEngine>, owner: Owner, records: RecordSender) -> Self {
+    /// processes, and sends blocks to `records`. With `extensions`, it
+    /// also ends the browsers whose extension isn't active during a session
+    /// that blocks a website.
+    pub(super) fn new(
+        engine: Arc<ServiceEngine>,
+        owner: Owner,
+        records: RecordSender,
+        extensions: Option<Arc<Extensions>>,
+    ) -> Self {
         Self {
             engine,
             owner,
@@ -163,6 +209,8 @@ impl Scanner {
             protected: None,
             rules: None,
             long_forms: RefCell::default(),
+            extensions,
+            first_seen: RefCell::default(),
             records,
             logged: Logged::default(),
         }
@@ -175,25 +223,58 @@ impl Scanner {
         self.long_forms.get_mut().clear();
     }
 
+    /// What to check of the browsers in a scan that enforces `blocklist`:
+    /// `None` unless the scanner ends browsers and the blocklist has a
+    /// website.
+    fn browser_check(&self, blocklist: &Blocklist) -> Option<BrowserCheck<'_>> {
+        let extensions = self.extensions.as_deref()?;
+        let blocks_a_site = blocklist
+            .targets
+            .iter()
+            .any(|target| matches!(target, Target::Site { .. }));
+        if !blocks_a_site {
+            return None;
+        }
+        let now = self.engine.clock().monotonic();
+        let grace = extensions.settings().grace();
+        let overdue = Browser::ALL.map(|browser| {
+            extensions
+                .inactive_since(browser)
+                .is_some_and(|since| now.saturating_duration_since(since) >= grace)
+        });
+        Some(BrowserCheck {
+            extensions,
+            now,
+            overdue,
+        })
+    }
+
     /// One scan: reads what to enforce now, and if any program can be
     /// blocked, looks at every running process once.
     pub(super) fn scan(&mut self) {
         let enforcement = self.engine.enforcement();
         let Some(blocking) = enforcement.blocking_at(self.engine.clock()) else {
             self.long_forms.get_mut().clear();
+            self.first_seen.get_mut().clear();
             return;
         };
         let Some(candidates) = self.resolve_owner(blocking.owner()) else {
+            self.first_seen.get_mut().clear();
             return;
         };
         if !self.update_rules(blocking.blocklist()) {
             return;
         }
+        let browsers = self.browser_check(blocking.blocklist());
+        if browsers.is_none() {
+            self.first_seen.borrow_mut().clear();
+        }
         let Some((_, rules)) = &self.rules else {
             return;
         };
-        if rules.blocks_nothing() {
-            // A list of sites only: no path is read, no file opened.
+        if rules.blocks_nothing() && browsers.is_none() {
+            // No app to block and no browser to end: no path is read, no
+            // file opened.
             self.long_forms.borrow_mut().clear();
             return;
         }
@@ -216,7 +297,7 @@ impl Scanner {
             // One process that makes a call panic is skipped; the others
             // are still looked at.
             let looked = catch_unwind(AssertUnwindSafe(|| {
-                self.enforce_on(id, rules, &candidates, &enforcement)
+                self.enforce_on(id, rules, browsers.as_ref(), &candidates, &enforcement)
             }));
             match looked {
                 Ok(Next::Continue) => {}
@@ -232,6 +313,9 @@ impl Scanner {
         }
         let running: HashSet<u32> = ids.into_iter().collect();
         self.long_forms
+            .borrow_mut()
+            .retain(|(id, _), _| running.contains(id));
+        self.first_seen
             .borrow_mut()
             .retain(|(id, _), _| running.contains(id));
     }
@@ -303,12 +387,13 @@ impl Scanner {
     }
 
     /// Looks at the process `id`, and ends it if it is `owner`'s and the
-    /// rules block it. Any failure to learn something leaves the process
-    /// alone.
+    /// rules block it, or if it is a browser that `browsers` says to end.
+    /// Any failure to learn something leaves the process alone.
     fn enforce_on(
         &self,
         id: u32,
         rules: &Rules,
+        browsers: Option<&BrowserCheck<'_>>,
         candidates: &Candidates,
         enforcement: &Arc<Enforcement>,
     ) -> Next {
@@ -328,8 +413,17 @@ impl Scanner {
         };
         let short = image.to_string_lossy();
         let long = self.long_form(&process, id, &short);
-        let Decision::Blocked(target) = rules.decide(&short, long.as_deref()) else {
-            return Next::Continue;
+        let target = match rules.decide(&short, long.as_deref()) {
+            Decision::Blocked(target) => target,
+            Decision::Protected => return Next::Continue,
+            Decision::Allowed => {
+                let Some(browser) = browsers.and_then(|check| {
+                    self.browser_to_end(check, &process, id, &short, long.as_deref())
+                }) else {
+                    return Next::Continue;
+                };
+                display_name(browser).to_owned()
+            }
         };
         // A protected (PPL) process is never ended, and one whose protection
         // can't be read counts as protected.
@@ -357,6 +451,37 @@ impl Scanner {
             target,
         });
         Next::Continue
+    }
+
+    /// The browser that `process` (`id`), whose image path is `short`, and
+    /// `long` once expanded, is the executable of (by file name, in any
+    /// folder), if `check` says to end it now: the browser has
+    /// been without an active extension for the whole grace, and the
+    /// process has been seen running for the whole grace. A browser process
+    /// is noted when first seen, whatever its extension's status, so that
+    /// the grace counts from then.
+    fn browser_to_end(
+        &self,
+        check: &BrowserCheck<'_>,
+        process: &ProcessHandle,
+        id: u32,
+        short: &str,
+        long: Option<&str>,
+    ) -> Option<Browser> {
+        let settings = check.extensions.settings();
+        let browser = [Some(short), long].into_iter().flatten().find_map(|path| {
+            let file_name = path.rsplit(['\\', '/']).next()?;
+            settings.browser_of_exe(file_name)
+        })?;
+        let created = process.creation_time().ok()?;
+        let first_seen = *self
+            .first_seen
+            .borrow_mut()
+            .entry((id, created))
+            .or_insert(check.now);
+        let grace = settings.grace();
+        let seen_long_enough = check.now.saturating_duration_since(first_seen) >= grace;
+        (check.is_overdue(browser) && seen_long_enough).then_some(browser)
     }
 
     /// The long form of the image path of `process` (`id`), whose Win32

@@ -17,6 +17,9 @@
 //! [`engine`] runs sessions on `keitora-core`'s pomodoro engine and keeps
 //! them in the store, clients reach it over the named pipe served by
 //! [`pipe`], and the [`monitor`] ends the programs its session blocks.
+//! The browser extension's heartbeat ([`extension`]) tells which browsers
+//! have an active extension; the monitor treats one that hasn't, during a
+//! session that blocks a website, as a blocked app.
 //!
 //! This crate contains no `unsafe` code: Win32 calls go through the safe
 //! wrappers of `keitora-sys` (ADR-0012).
@@ -33,6 +36,7 @@ pub mod clock;
 pub mod console;
 pub mod data_dir;
 pub mod engine;
+pub mod extension;
 pub mod logging;
 pub mod monitor;
 pub mod pipe;

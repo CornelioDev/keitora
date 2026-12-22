@@ -30,12 +30,19 @@
 //!    it: the same pipe server goes on, so the name is never free.
 //! 3. It starts the [`ProcessMonitor`] on the engine, for the [`Owner`] its
 //!    mode gives: whoever started the session in service mode, its own
-//!    user under `--console`. If the monitor can't start, it tries again
-//!    every tick.
+//!    user under `--console`, with the browser extensions' statuses
+//!    ([`Extensions`], T-4.6), so that it also ends a browser without an
+//!    active extension during a session that blocks a website. If the
+//!    monitor can't start, it tries again every tick.
 //! 4. It calls [`ServiceEngine::tick`] every [`TICK_INTERVAL`] until it is
 //!    told to stop; a tick that panics is logged, and the next one runs.
 //!    Each tick also checks that the monitor's scans still finish
-//!    ([`ProcessMonitor::check_progress`]).
+//!    ([`ProcessMonitor::check_progress`]), and lets the extensions'
+//!    reports expire ([`Extensions::expire`]).
+//!
+//! The extensions' statuses don't depend on the engine: `report_extension`
+//! and `get_extension_status` are answered from the start, also while the
+//! engine can't start.
 //! 5. When told to stop, it closes the pipe, stops the monitor and saves a
 //!    last checkpoint.
 //!
@@ -57,8 +64,9 @@ use keitora_sys::console::StopKey;
 use crate::clock::SystemClock;
 use crate::engine::{self, EngineStartError, EventSink, OwnerTrust, ServiceEngine};
 use crate::error_chain;
+use crate::extension::{ExtensionSettings, Extensions, identify};
 use crate::monitor::{Owner, ProcessMonitor};
-use crate::pipe::{ClientIdentity, PIPE_NAME, PipeServer, RequestHandler};
+use crate::pipe::{ClientIdentity, PIPE_NAME, PipeServer, Reporter, RequestHandler};
 use crate::store::{Distrust, Stage, Store, check_store_files};
 
 /// How often the engine is ticked.
@@ -107,7 +115,8 @@ impl fmt::Display for StopReason {
 ///
 /// The process monitor ends `owner`'s blocked processes; with no `owner`,
 /// as when console mode can't read its own user, it doesn't run, and
-/// nothing is ended.
+/// nothing is ended. `extension` says which programs are the browsers and
+/// the heartbeat's times: the defaults in service mode.
 ///
 /// With no `data_dir`, as when `%ProgramData%` isn't set, there is never an
 /// engine: the pipe answers every request with the `internal` error (see
@@ -118,6 +127,7 @@ pub fn run(
     stop: &Receiver<StopReason>,
     data_dir: Option<&Path>,
     owner: Option<Owner>,
+    extension: &ExtensionSettings,
 ) -> StopReason {
     run_on(
         PIPE_NAME,
@@ -125,6 +135,7 @@ pub fn run(
         stop,
         data_dir,
         owner.as_ref(),
+        extension,
     )
 }
 
@@ -136,6 +147,7 @@ fn run_on(
     stop: &Receiver<StopReason>,
     data_dir: Option<&Path>,
     owner: Option<&Owner>,
+    extension: &ExtensionSettings,
 ) -> StopReason {
     tracing::info!("running");
     if data_dir.is_none() {
@@ -153,6 +165,15 @@ fn run_on(
         handler.attempt_failed();
     }
     let events = Arc::new(PipeEvents::default());
+    let extensions = Arc::new(Extensions::new(
+        extension.clone(),
+        Arc::clone(&clock),
+        Arc::<PipeEvents>::clone(&events),
+    ));
+    let served: Arc<dyn RequestHandler> = Arc::new(ServiceHandler {
+        engine: Arc::clone(handler),
+        extensions: Arc::clone(&extensions),
+    });
     let mut pipe_retry = Retry::default();
     let mut store_retry = Retry::default();
     let mut engine: Option<Arc<ServiceEngine>> = None;
@@ -161,7 +182,7 @@ fn run_on(
     let reason = loop {
         // The pipe first, so that its name is held while the store opens.
         if !events.is_serving() && pipe_retry.is_due() {
-            if events.serve(pipe_name, handler, pipe_retry.failures) {
+            if events.serve(pipe_name, &served, pipe_retry.failures) {
                 pipe_retry.succeeded();
             } else {
                 pipe_retry.failed(PIPE_RETRY);
@@ -206,7 +227,7 @@ fn run_on(
             if monitor.is_none()
                 && let Some(owner) = owner
             {
-                monitor = start_monitor(engine, owner, &mut monitor_failed);
+                monitor = start_monitor(engine, owner, &extensions, &mut monitor_failed);
             }
             if catch_unwind(AssertUnwindSafe(|| engine.tick())).is_err() {
                 tracing::error!("a tick of the engine panicked; the next one runs as usual");
@@ -214,6 +235,9 @@ fn run_on(
             if let Some(monitor) = monitor.as_mut() {
                 monitor.check_progress();
             }
+        }
+        if catch_unwind(AssertUnwindSafe(|| extensions.expire())).is_err() {
+            tracing::error!("expiring the extensions' reports panicked");
         }
         match stop.recv_timeout(TICK_INTERVAL) {
             Ok(reason) => break reason,
@@ -322,15 +346,21 @@ fn owner_trust(files: Result<(), Distrust>, owner: Option<&Owner>) -> Result<Own
     }
 }
 
-/// Starts the process monitor on `engine` for `owner`, or returns `None` if
-/// it can't. `failed` says whether the attempt before failed too, so that
-/// only the first failure of a row is logged as an error.
+/// Starts the process monitor on `engine` for `owner`, with the browsers'
+/// `extensions`, or returns `None` if it can't. `failed` says whether the
+/// attempt before failed too, so that only the first failure of a row is
+/// logged as an error.
 fn start_monitor(
     engine: &Arc<ServiceEngine>,
     owner: &Owner,
+    extensions: &Arc<Extensions>,
     failed: &mut bool,
 ) -> Option<ProcessMonitor> {
-    match ProcessMonitor::start(Arc::clone(engine), owner.clone()) {
+    match ProcessMonitor::start_with_extensions(
+        Arc::clone(engine),
+        owner.clone(),
+        Arc::clone(extensions),
+    ) {
         Ok(monitor) => {
             *failed = false;
             Some(monitor)
@@ -508,6 +538,60 @@ impl RequestHandler for EngineSlot {
     }
 }
 
+/// What the pipe serves: the extensions' heartbeat and statuses, which need
+/// no engine, and every other request through the [`EngineSlot`].
+#[derive(Debug)]
+struct ServiceHandler {
+    /// The engine, once it exists.
+    engine: Arc<EngineSlot>,
+    /// The browsers' extension statuses.
+    extensions: Arc<Extensions>,
+}
+
+impl ServiceHandler {
+    /// The answer to `request` if it is about the extensions.
+    fn extension_answer(&self, request: &Request) -> Option<Response> {
+        matches!(request, Request::GetExtensionStatus).then(|| Response::ExtensionStatus {
+            browsers: self.extensions.statuses(),
+        })
+    }
+}
+
+impl RequestHandler for ServiceHandler {
+    fn handle(&self, request: Request) -> Response {
+        self.extension_answer(&request)
+            .unwrap_or_else(|| self.engine.handle(request))
+    }
+
+    fn handle_from(&self, client: Option<&ClientIdentity>, request: Request) -> Response {
+        self.extension_answer(&request)
+            .unwrap_or_else(|| self.engine.handle_from(client, request))
+    }
+
+    /// Accepts the report only from a client that a supported browser
+    /// started, by the process tree ([`identify`]); anything the client
+    /// says about the browser plays no part.
+    fn report_extension(&self, reporter: &Reporter, site_access: bool) -> Response {
+        match identify(reporter, self.extensions.settings()) {
+            Some(browser) => {
+                self.extensions
+                    .report(reporter.connection, browser, site_access);
+                Response::Ok
+            }
+            None => {
+                tracing::debug!("refused an extension report from a client no browser started");
+                Response::Error {
+                    error: ProtocolError::NotPermitted,
+                }
+            }
+        }
+    }
+
+    fn connection_closed(&self, connection: u64) {
+        self.extensions.disconnected(connection);
+    }
+}
+
 /// Sends the engine's events to the subscribers of the pipe server, while
 /// one runs; events published while none does reach no one.
 #[derive(Debug, Default)]
@@ -531,9 +615,8 @@ impl PipeEvents {
     /// Starts serving `handler` on `pipe_name`. Returns whether it could.
     /// `failures` is how many attempts in a row failed before, so that only
     /// the first failure of a row is logged as a warning.
-    fn serve(&self, pipe_name: &str, handler: &Arc<EngineSlot>, failures: u32) -> bool {
-        let handler: Arc<dyn RequestHandler> = Arc::<EngineSlot>::clone(handler);
-        match PipeServer::start(pipe_name, handler) {
+    fn serve(&self, pipe_name: &str, handler: &Arc<dyn RequestHandler>, failures: u32) -> bool {
+        match PipeServer::start(pipe_name, Arc::clone(handler)) {
             Ok(server) => {
                 *self.server() = Some(server);
                 tracing::info!("serving clients on the pipe");
@@ -608,7 +691,8 @@ mod tests {
                 &Arc::new(EngineSlot::default()),
                 &receiver,
                 None,
-                None
+                None,
+                &ExtensionSettings::default()
             ),
             StopReason::StdinClosed
         );
@@ -624,7 +708,8 @@ mod tests {
                 &Arc::new(EngineSlot::default()),
                 &receiver,
                 None,
-                None
+                None,
+                &ExtensionSettings::default()
             ),
             StopReason::NoStopSource
         );
@@ -944,6 +1029,7 @@ mod tests {
                     &receiver,
                     Some(data_dir),
                     None,
+                    &ExtensionSettings::default(),
                 )
             });
             // The first attempt fails: the request waits for it, then gets

@@ -98,6 +98,7 @@ use std::time::Duration;
 use keitora_sys::security::Token;
 
 use crate::engine::ServiceEngine;
+use crate::extension::Extensions;
 
 mod recorder;
 mod rules;
@@ -224,14 +225,44 @@ impl ProcessMonitor {
     /// what `engine` publishes on `owner`'s processes, until
     /// [`ProcessMonitor::shutdown`]. The first scan runs at once.
     ///
+    /// It leaves browsers alone whatever their extension's status; the
+    /// service uses [`ProcessMonitor::start_with_extensions`].
+    ///
     /// # Errors
     ///
     /// [`MonitorError::Spawn`] if a thread can't be started; nothing runs
     /// then.
     pub fn start(engine: Arc<ServiceEngine>, owner: Owner) -> Result<Self, MonitorError> {
+        Self::start_scanner(engine, owner, None)
+    }
+
+    /// Like [`ProcessMonitor::start`], and also ends, during a session that
+    /// blocks a website, the browsers whose extension `extensions` hasn't
+    /// seen active for its whole grace (T-4.6; see the [module
+    /// documentation](self)).
+    ///
+    /// # Errors
+    ///
+    /// [`MonitorError::Spawn`] if a thread can't be started; nothing runs
+    /// then.
+    pub fn start_with_extensions(
+        engine: Arc<ServiceEngine>,
+        owner: Owner,
+        extensions: Arc<Extensions>,
+    ) -> Result<Self, MonitorError> {
+        Self::start_scanner(engine, owner, Some(extensions))
+    }
+
+    /// Starts the threads, with browsers checked through `extensions` if
+    /// given.
+    fn start_scanner(
+        engine: Arc<ServiceEngine>,
+        owner: Owner,
+        extensions: Option<Arc<Extensions>>,
+    ) -> Result<Self, MonitorError> {
         let (records, recorder) =
             recorder::start(Arc::clone(&engine)).map_err(MonitorError::Spawn)?;
-        let scanner = Scanner::new(engine, owner, records);
+        let scanner = Scanner::new(engine, owner, records, extensions);
         let (stop, stopped) = mpsc::channel();
         let scans = Arc::new(AtomicU64::new(0));
         let counter = Arc::clone(&scans);

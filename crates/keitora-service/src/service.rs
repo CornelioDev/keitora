@@ -31,6 +31,7 @@ use windows_service::service_control_handler::{self, ServiceControlHandlerResult
 use windows_service::{define_windows_service, service_dispatcher};
 
 use crate::data_dir::{default_data_dir, logs_dir};
+use crate::extension::ExtensionSettings;
 use crate::monitor::Owner;
 use crate::runtime::{self, StopReason};
 use crate::{error_chain, logging};
@@ -121,7 +122,12 @@ fn run_service(data_dir: Option<&Path>) -> windows_service::Result<()> {
     ))?;
     // Installed, the service runs as `SYSTEM` and ends only the processes of
     // the user who started the session, in every Windows session of theirs.
-    runtime::run(&stop_requests, data_dir, Some(Owner::InteractiveUser));
+    runtime::run(
+        &stop_requests,
+        data_dir,
+        Some(Owner::InteractiveUser),
+        &ExtensionSettings::default(),
+    );
     status.set_service_status(service_status(
         ServiceState::Stopped,
         ServiceExitCode::Win32(0),
