@@ -41,7 +41,8 @@
 //      a_failing_tab_query_leaves_the_worker_enforcing
 //      a_tab_query_that_throws_leaves_the_worker_enforcing
 //
-// AC-5, the block page address, is in t4-5-block-page-address.spec.ts.
+// AC-5, the block page address, is in t4-5-block-page-address.spec.ts, and
+// AC-6, the repeated sweeps, in t4-5-resweep.spec.ts.
 
 import { readFileSync } from "node:fs";
 
@@ -63,6 +64,7 @@ import {
   persistedRule,
   sessionState,
   settle,
+  watchForEscapes,
 } from "./support/t4-2-worker";
 import { applicable } from "./support/t4-3-fixture";
 
@@ -104,30 +106,6 @@ function expectMixedTabsSentAway(): void {
   expectTabNotBlocked(chrome, "https://youtube.com/watch?v=1", 4);
   expectTabNotBlocked(chrome, "https://mail.google.com/mail/u/0/", 5);
   expectTabNotBlocked(chrome, "https://news.example/", 6);
-}
-
-/**
- * Collects what escapes the worker without being handled until `stop` is
- * called: rejected promises nobody caught and exceptions thrown from a
- * callback. Leaves real time running for a moment first, so that Node
- * reports them.
- */
-function watchForEscapes(): { stop: () => Promise<unknown[]> } {
-  const escaped: unknown[] = [];
-  const record = (reason: unknown): void => {
-    escaped.push(reason);
-  };
-  process.on("unhandledRejection", record);
-  process.on("uncaughtException", record);
-  return {
-    stop: async () => {
-      vi.useRealTimers();
-      await new Promise((resolve) => setTimeout(resolve, 10));
-      process.off("unhandledRejection", record);
-      process.off("uncaughtException", record);
-      return escaped;
-    },
-  };
 }
 
 describe("when the worker starts enforcing a list", () => {

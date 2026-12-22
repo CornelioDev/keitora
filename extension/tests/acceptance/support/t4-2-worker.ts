@@ -52,6 +52,16 @@
 //     recorded in `tabUpdates`. A tab `openTab` opened shows the new address
 //     once the navigation `tabs.update` starts commits.
 //
+// Added for T-4.5's repeated sweeps (security review, H1, M1 and L1):
+//
+//   `refuseToLeave(tabId, times)`: the tab's next `times` updates resolve,
+//     and are recorded in `tabUpdates`, but the tab stays where it is and no
+//     navigation event fires, as when the page's `beforeunload` prompt makes
+//     the user stay (confirmed in Edge).
+//   `rejectUpdates(tabId, times)`: the tab's next `times` updates reject
+//     with Chrome's "Tabs cannot be edited right now (user may be dragging a
+//     tab)." (or set `lastError`), and are not recorded in `tabUpdates`.
+//
 // Tests drive navigations with `navigate` (below): a committed navigation
 // fires onBeforeNavigate, then onCommitted unless the worker already sent the
 // tab elsewhere; it involves no `declarativeNetRequest` request, as when a
@@ -762,6 +772,10 @@ export class ChromeWorkerFake {
   readonly closeAfterQuery = new Set<number>();
   /** Tabs that have been closed. */
   readonly closedTabs = new Set<number>();
+  /** How many more updates each tab resolves without leaving its page. */
+  private readonly staying = new Map<number, number>();
+  /** How many more updates of each tab reject. */
+  private readonly rejecting = new Map<number, number>();
 
   readonly api: {
     runtime: {
@@ -856,6 +870,32 @@ export class ChromeWorkerFake {
       this.openTabs.splice(at, 1);
     }
     this.closedTabs.add(id);
+  }
+
+  /**
+   * The tab's next `times` updates resolve but leave it where it is, as when
+   * its page's `beforeunload` prompt makes the user stay.
+   */
+  refuseToLeave(tabId: number, times = 1): void {
+    this.staying.set(tabId, times);
+  }
+
+  /**
+   * The tab's next `times` updates reject, as when the user is dragging a
+   * tab.
+   */
+  rejectUpdates(tabId: number, times = 1): void {
+    this.rejecting.set(tabId, times);
+  }
+
+  /** Takes one from `tabId`'s count in `counts`; whether there was one. */
+  private static takeOne(counts: Map<number, number>, tabId: number): boolean {
+    const left = counts.get(tabId) ?? 0;
+    if (left <= 0) {
+      return false;
+    }
+    counts.set(tabId, left - 1);
+    return true;
   }
 
   private queryTabs(
@@ -965,21 +1005,37 @@ export class ChromeWorkerFake {
     if (typeof url !== "string") {
       throw new Error("tabs.update without a url is not one the tests use");
     }
-    if (this.closedTabs.has(tabId)) {
-      const gone = `No tab with id: ${tabId}.`;
+    const refusal = this.closedTabs.has(tabId)
+      ? `No tab with id: ${tabId}.`
+      : ChromeWorkerFake.takeOne(this.rejecting, tabId)
+        ? "Tabs cannot be edited right now (user may be dragging a tab)."
+        : undefined;
+    if (refusal !== undefined) {
       if (callback !== undefined) {
         void Promise.resolve().then(() => {
-          this.lastError = { message: gone };
+          this.lastError = { message: refusal };
           callback(undefined);
           this.lastError = undefined;
         });
         return undefined;
       }
-      return Promise.reject(new Error(gone));
+      return Promise.reject(new Error(refusal));
     }
     this.tabUpdates.push({ tabId, url });
     if (this.tabUpdates.length > 50) {
       throw new Error(`more than 50 tab updates: ${JSON.stringify(url)}`);
+    }
+    if (ChromeWorkerFake.takeOne(this.staying, tabId)) {
+      // The page keeps the tab: the update resolves, and nothing navigates.
+      const current = this.openTabs.find((entry) => entry.id === tabId);
+      const kept = { id: tabId, url: current?.url ?? url };
+      if (callback !== undefined) {
+        void Promise.resolve().then(() => {
+          callback({ ...kept });
+        });
+        return undefined;
+      }
+      return Promise.resolve({ ...kept });
     }
     this.sentAway.add(tabId);
     const tab = { id: tabId, url };
@@ -1251,4 +1307,31 @@ export function expectTabNotBlocked(
   tabId = 1,
 ): void {
   expect(chrome.tabSentTo(tabId), `tab ${tabId} at ${url}`).toEqual([]);
+}
+
+// ---------------------------------------------------------------------------
+// Failures that escape the worker.
+
+/**
+ * Collects what escapes the worker without being handled until `stop` is
+ * called: rejected promises nobody caught and exceptions thrown from a
+ * callback. Leaves real time running for a moment first, so that Node
+ * reports them.
+ */
+export function watchForEscapes(): { stop: () => Promise<unknown[]> } {
+  const escaped: unknown[] = [];
+  const record = (reason: unknown): void => {
+    escaped.push(reason);
+  };
+  process.on("unhandledRejection", record);
+  process.on("uncaughtException", record);
+  return {
+    stop: async () => {
+      vi.useRealTimers();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      process.off("unhandledRejection", record);
+      process.off("uncaughtException", record);
+      return escaped;
+    },
+  };
 }
