@@ -3,7 +3,7 @@
 <!--
   The Settings screen (docs/ui-stack.md, "MVP screens", 7; mockup
   docs/assets/mockups/07-settings.png): the Timer and Behavior cards on the
-  left, the Blocking service card on the right.
+  left, the Browser extension and Blocking service cards on the right.
 
   Timer: the default preset, read with `get_settings`, in four number
   fields. Save checks each one against the service's ranges
@@ -22,6 +22,10 @@
   notifications through useNotifications. Strict by default only turns the Timer page's strict switch on:
   a strict start is still confirmed there.
 
+  Browser extension: one row per supported browser with its extension's
+  status (useExtensionStatus, T-4.6), and what happens to a browser
+  without it during a focus.
+
   Blocking service: whether the service answers (useServiceStatus).
 
   Select triggers: what a trigger shows goes inside `SelectValue`, as on
@@ -29,10 +33,12 @@
   list is placed outside the window.
 -->
 <script setup lang="ts">
+import { GlobeIcon } from "@lucide/vue";
 import { useForm } from "vee-validate";
 import { computed, ref, useId, watch } from "vue";
 import { useI18n } from "vue-i18n";
 
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import {
@@ -52,6 +58,11 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
+import {
+  EXTENSION_STATUS_KEY,
+  useExtensionStatus,
+  type ShownExtensionState,
+} from "@/composables/useExtensionStatus";
 import { useLaunchAtLogin } from "@/composables/useLaunchAtLogin";
 import {
   SERVICE_STATUS_DOT,
@@ -84,6 +95,7 @@ const {
 } = useSettings();
 const preferences = usePreferencesStore();
 const serviceStatus = useServiceStatus();
+const extensionRows = useExtensionStatus();
 const {
   enabled: launchAtLogin,
   failure: launchAtLoginFailure,
@@ -100,6 +112,20 @@ const ids = {
   strictDescription: useId(),
   languageLabel: useId(),
   themeLabel: useId(),
+};
+
+// --- Browser extension ---------------------------------------------------------
+
+/**
+ * The badge of each extension status: the break color while it is active,
+ * strict's while site access is withheld and the primary red while it is
+ * inactive, in their text shades so that they keep a 4.5:1 contrast.
+ */
+const EXTENSION_BADGE: Readonly<Record<ShownExtensionState, string>> = {
+  active: "bg-break/10 text-break-text",
+  no_site_access: "bg-strict/10 text-strict-text",
+  inactive: "bg-primary/10 text-primary-text",
+  unknown: "bg-muted text-foreground/65",
 };
 
 // --- Timer -------------------------------------------------------------------
@@ -472,26 +498,61 @@ function onThemeChosen(value: unknown): void {
         </Card>
       </div>
 
-      <Card class="px-2 py-6">
-        <CardHeader>
-          <h2 class="font-heading text-lg font-semibold">
-            {{ t("settings.service.title") }}
-          </h2>
-        </CardHeader>
-        <CardContent class="flex flex-col gap-1">
-          <p class="text-muted-foreground">
-            {{ t("settings.service.status") }}
-          </p>
-          <p class="flex items-center gap-2 text-base">
-            <span
-              class="size-2 shrink-0 rounded-full"
-              :class="SERVICE_STATUS_DOT[serviceStatus]"
-              aria-hidden="true"
-            />
-            <span>{{ t(`settings.service.${serviceStatus}`) }}</span>
-          </p>
-        </CardContent>
-      </Card>
+      <div class="flex flex-col gap-6">
+        <Card class="px-2 py-6">
+          <CardHeader>
+            <h2 class="font-heading text-lg font-semibold">
+              {{ t("settings.browsers.title") }}
+            </h2>
+          </CardHeader>
+          <CardContent class="flex flex-col gap-4">
+            <ul class="divide-border flex flex-col divide-y" aria-live="polite">
+              <template v-for="row in extensionRows" :key="row.browser">
+                <li
+                  class="flex items-center justify-between gap-4 py-3 first:pt-0 last:pb-0"
+                >
+                  <span class="flex min-w-0 items-center gap-3 text-base">
+                    <GlobeIcon
+                      class="text-muted-foreground size-5 shrink-0"
+                      aria-hidden="true"
+                    />
+                    <span>{{ t(`extension.browsers.${row.browser}`) }}</span>
+                  </span>
+                  <Badge class="shrink-0" :class="EXTENSION_BADGE[row.status]">
+                    {{
+                      t(`extension.status.${EXTENSION_STATUS_KEY[row.status]}`)
+                    }}
+                  </Badge>
+                </li>
+              </template>
+            </ul>
+            <p class="text-muted-foreground">
+              {{ t("settings.browsers.description") }}
+            </p>
+          </CardContent>
+        </Card>
+
+        <Card class="px-2 py-6">
+          <CardHeader>
+            <h2 class="font-heading text-lg font-semibold">
+              {{ t("settings.service.title") }}
+            </h2>
+          </CardHeader>
+          <CardContent class="flex flex-col gap-1">
+            <p class="text-muted-foreground">
+              {{ t("settings.service.status") }}
+            </p>
+            <p class="flex items-center gap-2 text-base">
+              <span
+                class="size-2 shrink-0 rounded-full"
+                :class="SERVICE_STATUS_DOT[serviceStatus]"
+                aria-hidden="true"
+              />
+              <span>{{ t(`settings.service.${serviceStatus}`) }}</span>
+            </p>
+          </CardContent>
+        </Card>
+      </div>
     </div>
   </div>
 </template>
