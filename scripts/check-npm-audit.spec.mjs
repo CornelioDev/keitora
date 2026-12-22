@@ -82,6 +82,14 @@ function repliedAdvisories(...advisories) {
 // fake registry, so they don't depend on what the real one says about the lockfiles.
 const MINIMATCH_ADVISORY = "GHSA-g3hv-75wg-m249";
 const GLOB_ADVISORY = "GHSA-3g3m-2fjr-6pw4";
+const DOMUTILS_ADVISORIES = [
+  "GHSA-42h4-gpjh-8xhf",
+  "GHSA-67qx-9g9r-35qr",
+  "GHSA-qx47-vpjg-465w",
+  "GHSA-f3vc-4w2g-4762",
+  "GHSA-5pwf-qwq7-cwxj",
+  "GHSA-pvqx-4ghw-x6gp",
+];
 
 const CLEAN = { status: 0, stdout: report() };
 const FOUND = { status: 1, stdout: report(1) };
@@ -312,7 +320,7 @@ test("the ignored advisories are exactly the ones the maintainer accepted", () =
     const file = new URL(`../${directory}/pnpm-workspace.yaml`, import.meta.url);
     return [...readFileSync(file, "utf8").matchAll(/^\s*- (GHSA-\S+)/gm)].map((match) => match[1]);
   };
-  assert.deepEqual(ignoredIn("apps/desktop"), [MINIMATCH_ADVISORY, GLOB_ADVISORY]);
+  assert.deepEqual(ignoredIn("apps/desktop"), [MINIMATCH_ADVISORY, GLOB_ADVISORY, ...DOMUTILS_ADVISORIES]);
   assert.deepEqual(ignoredIn("extension"), [MINIMATCH_ADVISORY]);
 });
 
