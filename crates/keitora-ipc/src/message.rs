@@ -14,8 +14,8 @@ use serde::Serialize;
 
 use crate::error::ProtocolError;
 use crate::types::{
-    BlockEvent, BlocklistSummary, HistoryEntry, HistoryRange, InstalledApp, MessageId, Outcome,
-    PageRequest, SessionState, Settings, ValidatedBlocklist,
+    BlockEvent, BlocklistSummary, BrowserStatus, HistoryEntry, HistoryRange, InstalledApp,
+    MessageId, Outcome, PageRequest, SessionState, Settings, ValidatedBlocklist,
 };
 
 /// The version of the protocol this crate speaks, sent as `v` in every frame.
@@ -143,6 +143,17 @@ pub enum Request {
     },
     /// Asks to receive the events of this connection.
     Subscribe,
+    /// The browser extension's heartbeat: whether it has site access on
+    /// every http and https site. The service tells which browser sent it
+    /// from the pipe client's process tree, never from the message, and
+    /// refuses it (`NotPermitted`) from a client no supported browser
+    /// started.
+    ReportExtension {
+        /// Whether the extension may act on every http and https site.
+        site_access: bool,
+    },
+    /// The extension status of each supported browser.
+    GetExtensionStatus,
 }
 
 /// What the service answers to a request.
@@ -197,6 +208,11 @@ pub enum Response {
         /// Where the next page starts; `None` after the last.
         next_offset: Option<u32>,
     },
+    /// The extension status of each supported browser, Chrome then Edge.
+    ExtensionStatus {
+        /// One entry per browser.
+        browsers: Vec<BrowserStatus>,
+    },
     /// The request failed.
     Error {
         /// Why.
@@ -229,5 +245,10 @@ pub enum Event {
     SessionEnded {
         /// How.
         outcome: Outcome,
+    },
+    /// The extension status of a browser changed.
+    ExtensionStatusChanged {
+        /// The status of each supported browser, Chrome then Edge.
+        browsers: Vec<BrowserStatus>,
     },
 }
