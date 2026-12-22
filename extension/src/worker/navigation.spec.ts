@@ -5,15 +5,23 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { NavigationDetails, NavigationFilter, WorkerApi } from "./api";
-import { NavigationGuard } from "./navigation";
+import type {
+  NavigationDetails,
+  NavigationFilter,
+  Tab,
+  WorkerApi,
+} from "./api";
+import { NavigationGuard, blockPageAddress } from "./navigation";
 
 const PAGE = "chrome-extension://abc/block-page/index.html";
 
 type Listener = (details: NavigationDetails) => void;
 
 /** A `webNavigation` and `tabs` that record what the listener does. */
-function fakeApi(update: WorkerApi["tabs"]["update"]) {
+function fakeApi(
+  update: WorkerApi["tabs"]["update"],
+  query: WorkerApi["tabs"]["query"] = () => Promise.resolve([]),
+) {
   const listeners: Listener[] = [];
   const filters: NavigationFilter[] = [];
   const event = {
@@ -29,7 +37,7 @@ function fakeApi(update: WorkerApi["tabs"]["update"]) {
       onHistoryStateUpdated: event,
       onReferenceFragmentUpdated: event,
     },
-    tabs: { update },
+    tabs: { query, update },
   };
   /** One navigation, as onHistoryStateUpdated (the third event) tells it. */
   const fire = (url: string, frameId = 0) => {
@@ -64,7 +72,7 @@ describe("NavigationGuard", () => {
     fire("chrome-extension://abc/x");
 
     expect(update.mock.calls).toEqual([
-      [7, { url: `${PAGE}?url=https%3A%2F%2Fold.reddit.com%3A444` }],
+      [7, { url: `${PAGE}?url=https://old.reddit.com:444` }],
     ]);
   });
 
@@ -97,5 +105,106 @@ describe("NavigationGuard", () => {
     await Promise.resolve();
 
     expect(warn).toHaveBeenCalledTimes(2);
+  });
+
+  it("sweeps open tabs only when it is handed another list", async () => {
+    const update = vi.fn(() => Promise.resolve());
+    const query = vi.fn(() =>
+      Promise.resolve<Tab[]>([{ id: 1, url: "https://reddit.com/" }]),
+    );
+    const { api } = fakeApi(update, query);
+    const guard = new NavigationGuard(api, PAGE);
+    const list = { sitePatterns: ["reddit.com"], exceptions: [] };
+
+    guard.enforce(null);
+    guard.enforce(list);
+    guard.enforce(list);
+    await vi.waitFor(() => {
+      expect(update).toHaveBeenCalledOnce();
+    });
+
+    expect(query.mock.calls).toEqual([[{}]]);
+    expect(update.mock.calls).toEqual([
+      [1, { url: `${PAGE}?url=https://reddit.com` }],
+    ]);
+  });
+
+  it("skips tabs with no id or no address", async () => {
+    const update = vi.fn(() => Promise.resolve());
+    const tabs: Tab[] = [
+      { url: "https://reddit.com/" },
+      { id: 2 },
+      { id: 3, url: "https://reddit.com/x" },
+    ];
+    const { api } = fakeApi(update, () => Promise.resolve(tabs));
+
+    new NavigationGuard(api, PAGE).enforce({
+      sitePatterns: ["reddit.com"],
+      exceptions: [],
+    });
+    await vi.waitFor(() => {
+      expect(update).toHaveBeenCalledOnce();
+    });
+
+    expect(update.mock.calls).toEqual([
+      [3, { url: `${PAGE}?url=https://reddit.com` }],
+    ]);
+  });
+
+  it("drops a sweep a newer list overtakes", async () => {
+    const update = vi.fn(() => Promise.resolve());
+    const answers: ((tabs: Tab[]) => void)[] = [];
+    const { api } = fakeApi(
+      update,
+      () =>
+        new Promise<Tab[]>((resolve) => {
+          answers.push(resolve);
+        }),
+    );
+    const guard = new NavigationGuard(api, PAGE);
+    const list = { sitePatterns: ["reddit.com"], exceptions: [] };
+    const tabs = [{ id: 1, url: "https://reddit.com/" }];
+
+    // The same list again after a pause in blocking: two sweeps start, and
+    // only the second may act, or the tab would be sent away twice.
+    guard.enforce(list);
+    guard.enforce(null);
+    guard.enforce(list);
+    for (const answer of answers) {
+      answer(tabs);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(answers).toHaveLength(2);
+    expect(update).toHaveBeenCalledOnce();
+  });
+
+  it("survives a tab query that rejects or throws", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const list = { sitePatterns: ["reddit.com"], exceptions: [] };
+    const update = () => Promise.resolve();
+    const rejecting = fakeApi(update, () => Promise.reject(new Error("no")));
+    const throwing = fakeApi(update, () => {
+      throw new Error("no");
+    });
+
+    expect(() => {
+      new NavigationGuard(rejecting.api, PAGE).enforce(list);
+      new NavigationGuard(throwing.api, PAGE).enforce(list);
+    }).not.toThrow();
+    await vi.waitFor(() => {
+      expect(warn).toHaveBeenCalledTimes(2);
+    });
+  });
+});
+
+describe("blockPageAddress", () => {
+  it("names scheme and host with port, as the request rules redirect", () => {
+    expect(blockPageAddress(PAGE, new URL("http://u:p@[::1]:8080/a?b#c"))).toBe(
+      `${PAGE}?url=http://[::1]:8080`,
+    );
+    expect(blockPageAddress(PAGE, new URL("https://Bücher.example:443/"))).toBe(
+      `${PAGE}?url=https://xn--bcher-kva.example`,
+    );
   });
 });
