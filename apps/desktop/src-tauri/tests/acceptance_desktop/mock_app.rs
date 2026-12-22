@@ -30,6 +30,7 @@ use std::time::Duration;
 
 use keitora_desktop_lib::{ClientConfig, ServerIdentity, configure};
 use serde_json::Value;
+use tauri::Listener as _;
 use tauri::ipc::{CallbackFn, InvokeBody};
 use tauri::test::{
     INVOKE_KEY, MockRuntime, get_ipc_response, mock_builder, mock_context, noop_assets,
@@ -61,9 +62,32 @@ impl MockApp {
     /// Builds `builder` on the mock runtime and runs its setup, as the real
     /// event loop does when it starts, then opens the main window.
     pub(crate) fn start(builder: Builder<MockRuntime>) -> Self {
-        let mut app = builder
+        let app = builder
             .build(mock_context(noop_assets()))
             .expect("the app builds");
+        Self::run_setup(app)
+    }
+
+    /// Like [`MockApp::start`], listening to the app's event `event` before
+    /// its setup runs, so that nothing emitted from then on is missed: the
+    /// receiver gets each one's payload, as JSON.
+    pub(crate) fn start_listening(
+        builder: Builder<MockRuntime>,
+        event: &str,
+    ) -> (Self, mpsc::Receiver<Value>) {
+        let app = builder
+            .build(mock_context(noop_assets()))
+            .expect("the app builds");
+        let (sender, payloads) = mpsc::channel();
+        app.listen_any(event.to_owned(), move |emitted| {
+            let payload: Value =
+                serde_json::from_str(emitted.payload()).expect("an event's payload is JSON");
+            let _ = sender.send(payload);
+        });
+        (Self::run_setup(app), payloads)
+    }
+
+    fn run_setup(mut app: App<MockRuntime>) -> Self {
         #[expect(
             deprecated,
             reason = "the mock runtime's only way to run the app's setup without blocking"

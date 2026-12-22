@@ -372,6 +372,24 @@ export function mainArea(shell: Shell): HTMLElement {
   return main as HTMLElement;
 }
 
+/**
+ * The sidebar: the outermost element around the navigation that doesn't
+ * contain `<main>` (T-3.9; shared with T-4.6's extension status).
+ */
+export function sidebarOf(shell: Shell): HTMLElement {
+  const main = mainArea(shell);
+  let element = shell.host.querySelector("nav") as HTMLElement | null;
+  expect(element, "the shell has a navigation").not.toBeNull();
+  while (
+    element?.parentElement !== null &&
+    element?.parentElement !== undefined &&
+    !element.parentElement.contains(main)
+  ) {
+    element = element.parentElement;
+  }
+  return element as HTMLElement;
+}
+
 /** The name a screen shows as the heading of the main area (MVP mockups). */
 export function mainHeading(shell: Shell): string {
   const headings = mainArea(shell).querySelectorAll("h1");

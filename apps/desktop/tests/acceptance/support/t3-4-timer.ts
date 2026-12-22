@@ -148,7 +148,8 @@ export interface ServiceSetup {
  * succeeds; a test that needs it to fail or wait registers its own handler.
  * The history and the block events are empty (the idle Timer page shows
  * today's totals since T-3.10). Launch at login (T-3.13, a local command
- * that never reaches the service) reads off, and changing it succeeds.
+ * that never reaches the service) reads off, and changing it succeeds. No
+ * browser's extension is active (T-4.6's `get_extension_status`).
  */
 export function serveService(setup: ServiceSetup = {}): void {
   const state = setup.state ?? IDLE_STATE;
@@ -162,6 +163,10 @@ export function serveService(setup: ServiceSetup = {}): void {
   tauri.on("getblockevents", () => ({ items: [], next_offset: null }));
   tauri.on("getlaunchatlogin", () => false);
   tauri.on("setlaunchatlogin", () => null);
+  tauri.on("getextensionstatus", () => [
+    { browser: "chrome", status: "inactive" },
+    { browser: "edge", status: "inactive" },
+  ]);
 }
 
 /** Lets the page load what it asked the service for. */

@@ -74,6 +74,7 @@ import {
   mainHeading,
   mountShell,
   setPrefersDark,
+  sidebarOf,
   type Shell,
 } from "./support/t3-3-shell";
 import {
@@ -293,19 +294,9 @@ function picked(shell: Shell, group: RegExp): string {
     .join(" ");
 }
 
-/** The sidebar: the outermost element around the nav without <main>. */
+/** The sidebar's readable text. */
 function sidebarText(shell: Shell): string {
-  const main = mainArea(shell);
-  let element = shell.host.querySelector("nav") as HTMLElement | null;
-  expect(element, "the shell has a navigation").not.toBeNull();
-  while (
-    element?.parentElement !== null &&
-    element?.parentElement !== undefined &&
-    !element.parentElement.contains(main)
-  ) {
-    element = element.parentElement;
-  }
-  return readableText(element as HTMLElement);
+  return readableText(sidebarOf(shell));
 }
 
 function isDark(): boolean {
