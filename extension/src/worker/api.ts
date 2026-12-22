@@ -115,6 +115,18 @@ export interface NavigationEvent {
   ): void;
 }
 
+/**
+ * A tab, as `chrome.tabs.query` tells of it: only what the worker reads.
+ * Without the `tabs` permission, Chrome gives a tab's `url` only where the
+ * extension has host access to its page.
+ */
+export interface Tab {
+  /** The tab's id; absent for a tab that is not a browser tab. */
+  id?: number | undefined;
+  /** Its top frame's address, where the extension may read it. */
+  url?: string | undefined;
+}
+
 /** The `chrome` APIs the worker uses. */
 export interface WorkerApi {
   /** `chrome.runtime`. */
@@ -170,8 +182,13 @@ export interface WorkerApi {
     /** Only the fragment of the address changed. */
     onReferenceFragmentUpdated: NavigationEvent;
   };
-  /** `chrome.tabs`, which needs no permission to send a tab elsewhere. */
+  /**
+   * `chrome.tabs`, which needs no permission to list tabs or send one
+   * elsewhere; host access shows the addresses of http(s) pages.
+   */
   tabs: {
+    /** Every tab open in every window: `queryInfo` is always `{}`. */
+    query(queryInfo: Record<string, never>): Promise<Tab[]>;
     /** Sends the tab `tabId` to `url`. */
     update(tabId: number, properties: { url: string }): Promise<unknown>;
   };

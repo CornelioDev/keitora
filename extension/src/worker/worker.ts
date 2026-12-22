@@ -13,6 +13,10 @@
 //   blocklist say what to block, the rules in place stay, including those a
 //   previous run left. An error, an invalid answer, the host leaving or no
 //   answer in 20 s changes nothing.
+// - Each time it starts enforcing a list (a session or a blocking break
+//   starts, the list changes or is read again, the worker starts again in a
+//   session), the navigation listener also sends the open tabs that list
+//   blocks to the block page.
 
 import type { WorkerApi } from "./api";
 import { BlockPageChannel, toBlockState } from "./block-page-channel";
