@@ -68,6 +68,11 @@ overrides:
   mocha>glob: ^14.0.6
   mocha>minimatch: ^11.0.8
   readdir-glob>minimatch: ^11.0.8
+  # cheerio 1.2 (through webdriverio, the latest) and its parse5 adapters ask for
+  # parse5 ^7 (GHSA-wp8c-jm64-5g84, fixed in 8.1.1). parse5 8 keeps the same
+  # `parse`, `parseFragment` and `serializeOuter`, as an ES module, which
+  # Node.js 22 can `require`; as above, the tests never call `getHTML`.
+  parse5@<8.1.1: ^8.1.1
   css-select>css-what: ^8.1.0
   cheerio-select>css-what: ^8.1.0
 
