@@ -9,11 +9,16 @@
 // frame, a state or a blocklist that does not read exactly as expected is
 // refused here, and the worker then changes nothing (it fails closed).
 
+import { MAX_PATTERN_BYTES } from "./patterns";
+
 /** The protocol version the worker speaks. */
 export const PROTOCOL_VERSION = 1;
 
 /** keitora-core's `MAX_TARGETS`: a blocklist with more is refused whole. */
 export const MAX_TARGETS = 500;
+
+/** keitora-core's `MAX_EXCEPTIONS`: a blocklist with more is refused whole. */
+export const MAX_EXCEPTIONS = 200;
 
 /** A message id: 1 to 64 ASCII letters, digits and `-` (keitora-ipc). */
 const ID = /^[A-Za-z0-9-]{1,64}$/;
@@ -73,6 +78,8 @@ export interface Blocklist {
   id: string;
   /** The patterns of its site targets, unchecked; app targets are left out. */
   sitePatterns: string[];
+  /** Its exceptions: text of at most 512 bytes, otherwise unchecked. */
+  exceptions: string[];
   /** Whether it also blocks during breaks. */
   blockDuringBreaks: boolean;
 }
@@ -208,17 +215,21 @@ export function parseServiceState(value: unknown): ServiceState | null {
 /**
  * Reads the blocklist `id` from the `blocklist` of a `get_blocklist` answer,
  * or returns `null` if it is not that list or does not read as one: targets
- * that are not a list or more than {@link MAX_TARGETS}, or a
- * `block_during_breaks` that is not a boolean. A target that is not a site
- * with a text pattern (an app, say) is left out; its pattern is checked
- * later, one at a time.
+ * that are not a list or more than {@link MAX_TARGETS}, exceptions that are
+ * not a list or more than {@link MAX_EXCEPTIONS}, or a `block_during_breaks`
+ * that is not a boolean. A target that is not a site with a text pattern (an
+ * app, say) is left out, and so is an exception that is not text or is
+ * longer than the core allows; patterns are checked later, one at a time.
  */
 export function parseBlocklist(value: unknown, id: string): Blocklist | null {
   if (!isRecord(value) || value.id !== id) {
     return null;
   }
-  const { targets, block_during_breaks } = value;
+  const { targets, exceptions, block_during_breaks } = value;
   if (!Array.isArray(targets) || targets.length > MAX_TARGETS) {
+    return null;
+  }
+  if (!Array.isArray(exceptions) || exceptions.length > MAX_EXCEPTIONS) {
     return null;
   }
   if (typeof block_during_breaks !== "boolean") {
@@ -234,5 +245,16 @@ export function parseBlocklist(value: unknown, id: string): Blocklist | null {
       sitePatterns.push(target.pattern);
     }
   }
-  return { id, sitePatterns, blockDuringBreaks: block_during_breaks };
+  const encoder = new TextEncoder();
+  const usableExceptions = (exceptions as unknown[]).filter(
+    (exception): exception is string =>
+      typeof exception === "string" &&
+      encoder.encode(exception).length <= MAX_PATTERN_BYTES,
+  );
+  return {
+    id,
+    sitePatterns,
+    exceptions: usableExceptions,
+    blockDuringBreaks: block_during_breaks,
+  };
 }

@@ -28,6 +28,43 @@
 //     `priority` wins (default 1); at the same priority, allow beats block,
 //     which beats redirect.
 //
+// Added for T-4.3 (path rules and exceptions):
+//
+//   - The request's URL is what the browser canonicalizes, as WHATWG's URL
+//     parser does (`new URL`): lowercase scheme and host, punycode, IPv4 in
+//     dotted decimal, IPv6 compressed, `.` and `..` segments (also `%2e`)
+//     resolved. The fragment stays in it, `#` included even when empty:
+//     measured in Edge 159 by the T-4.3 security review (2026-12-21),
+//     `https://youtube.com/shorts#x` and `/shorts#` loaded past a rule for
+//     `/shorts` whose regex did not take `#` as an end, and
+//     `/watch#//` was caught by one that read the fragment as path. User
+//     info stays in it, and so does a trailing dot of the host:
+//     `requestDomains` does not cover `reddit.com.` or
+//     `reddit.com..`. Nothing else in the path is decoded: an encoded letter
+//     stays encoded, as does an encoded `/`, `\` or `;`. Measured on
+//     2026-12-21 in Edge 159 with `testMatchOutcome`, which agrees with
+//     WHATWG on each: `https://youtube.com/%73horts`, `/%53HORTS` and
+//     `/sh%6Frts/x` stay encoded and do not match
+//     `^https://youtube\.com/shorts(?:[/?#;]|$)`, while `/shorts` does;
+//     `https://example.com/a%2Fb` stays encoded and matches `a%2fb` (a
+//     case-insensitive regex); `/x/./y`, `/x/%2e/y`, `/x/z/../y` and
+//     `/x/z/%2e%2e/y` all reach the rules as `/x/y`.
+//   - A redirect to another http(s) address is a new request, which the rules
+//     see again, as Chrome's request life cycle goes back to `onBeforeRequest`
+//     after a redirect. More than 20 redirects of one request fail the test.
+//   - `allowAllRequests` matched by a frame's own navigation also allows every
+//     request inside that frame, at that rule's priority, as in Chrome. A
+//     request can be evaluated inside a list of frames (top frame first).
+//   - Each regex is capped like Chrome caps it (2 KB of compiled RE2
+//     memory). The fake cannot compile RE2, so its stand-in refuses as
+//     `memoryLimitExceeded` any regex longer than MAX_REGEX_LENGTH (120)
+//     characters, in `isRegexSupported` and in `updateDynamicRules` alike;
+//     see MAX_REGEX_LENGTH for the measurements behind that number. A shorter
+//     regex may still be too big for Chrome, which only the browser can tell,
+//     so a worker should ask `isRegexSupported` rather than count characters.
+//   - `failUpdates` makes the next updates fail as Chrome sometimes fails one
+//     (an internal error), changing nothing, and `attempts` counts them all.
+//
 // Any other condition field or action makes the evaluator throw, so that a
 // rule it cannot judge fails a test loudly instead of passing it by accident.
 // Updates are atomic and checked like Chrome checks them: an invalid rule, a
@@ -87,6 +124,41 @@ export const MAX_UNSAFE_DYNAMIC_RULES = 5_000;
 /** Chrome's limit on regex rules, dynamic and session together. */
 export const MAX_REGEX_RULES = 1_000;
 
+// The fake's stand-in for Chrome's 2 KB memory cap on one regex: a longer
+// `regexFilter` is refused as `memoryLimitExceeded`.
+//
+// The cap is on RE2's compiled program, not on characters, and capturing
+// groups, alternations and character classes cost far more than their
+// length suggests. Measured on 2026-12-21 in Edge 159 (headless, the built
+// extension loaded unpacked) with `declarativeNetRequest.isRegexSupported`
+// and `testMatchOutcome`, case-insensitive (case-sensitive gave the same
+// answers):
+//
+//   accepted:
+//     `^(https?://)(?:[^/?#]*@)?([^/?#]*)/shorts(?:[/?#;]|$).*$` (56 chars),
+//     the same with `|%2f|%5c|%3b` separators (68), with `shorts` spelled
+//     `(?:s|%73)(?:h|%68)…` (116), with `(?:/(?:\.|%2e){0,2})*` before
+//     `/shorts` (77); `^https?://[^/?#]*/shorts(?:[/?#;]|$)` (36);
+//     `^https?://(?:[^/?#]*@)?[^/?#]*/feed/trending(?:/[^?#]*)?(?:[?#].*)?$`
+//     (68); T-4.2's trailing-dot rule (72).
+//   refused (`memoryLimitExceeded`):
+//     the dots prefix with encoded separators and the encoded spelling of
+//     `shorts` (161); a literal path of 200 characters after the capturing
+//     prefix (249) and of 400 (447); and every path regex of T-4.3's first
+//     implementation: `a.com/x` (404), `youtube.com/shorts` (524),
+//     `reddit.com/r/all` (550), an exception's literal fallback (264).
+//
+// 120 characters sits below every refused regex and above every accepted
+// one, so a worker whose rules pass here is unlikely to see Chrome refuse
+// them; the browser stays the judge (`isRegexSupported`).
+export const MAX_REGEX_LENGTH = 120;
+
+/** How many redirects of one request the browser follows. */
+export const MAX_REDIRECTS = 20;
+
+/** What Chrome says when an update fails for a reason of its own. */
+export const INTERNAL_ERROR = "Internal error.";
+
 const ACTIONS = ["allow", "allowAllRequests", "block", "redirect"] as const;
 
 const CONDITION_KEYS = new Set([
@@ -137,6 +209,22 @@ function stringList(value: unknown, field: string): string[] | undefined {
 
 function regexOf(source: string, caseSensitive: boolean): RegExp {
   return new RegExp(source, caseSensitive ? "" : "i");
+}
+
+/** Why Chrome would refuse a regex, or `undefined` if it takes it. */
+function regexProblem(
+  source: string,
+): "syntaxError" | "memoryLimitExceeded" | undefined {
+  if (/\(\?<?[=!]|\\[1-9]/.test(source)) {
+    // RE2 has no lookaround or back-reference.
+    return "syntaxError";
+  }
+  try {
+    regexOf(source, true);
+  } catch {
+    return "syntaxError";
+  }
+  return source.length > MAX_REGEX_LENGTH ? "memoryLimitExceeded" : undefined;
 }
 
 /** Checks one rule as Chrome does before accepting it. */
@@ -194,12 +282,17 @@ export function checkRule(rule: DnrRule): void {
     if (!isAscii(regexFilter)) {
       throw new Error(`rule ${rule.id}: regexFilter must be ASCII`);
     }
-    if (/\(\?<?[=!]|\\[1-9]/.test(regexFilter)) {
+    const problem = regexProblem(regexFilter);
+    if (problem === "syntaxError") {
       throw new Error(
-        `rule ${rule.id}: RE2 has no lookaround or back-reference`,
+        `rule ${rule.id}: not a regex RE2 accepts (no lookaround or back-reference)`,
       );
     }
-    regexOf(regexFilter, true);
+    if (problem === "memoryLimitExceeded") {
+      throw new Error(
+        `rule ${rule.id}: regexFilter of ${regexFilter.length} characters exceeds the memory limit`,
+      );
+    }
   }
   for (const field of ["requestDomains", "excludedRequestDomains"]) {
     for (const domain of stringList(condition[field], field) ?? []) {
@@ -349,9 +442,13 @@ function conditionMatches(
   }
 
   if (typeof condition.urlFilter === "string") {
-    // The URLs given to the evaluator carry no user info, so the host starts
-    // right after `scheme://`.
-    const hostStart = url.protocol.length + 2;
+    // The host starts after `scheme://` and any user info, whose own `@` the
+    // URL parser has percent-encoded.
+    const authorityStart = url.protocol.length + 2;
+    const hostStart =
+      url.username === "" && url.password === ""
+        ? authorityStart
+        : href.indexOf("@", authorityStart) + 1;
     const hostEnd = hostStart + url.host.length;
     if (
       !urlFilterMatches(
@@ -401,40 +498,83 @@ const ACTION_RANK: Record<string, number> = {
   redirect: 3,
 };
 
-/**
- * What the browser does with a request for `url` of type `type` under
- * `rules`. The URL is canonicalized first, as the browser canonicalizes a
- * request's URL (lowercase host, punycode, no fragment); it must carry no user
- * info.
- */
-export function evaluate(
+/** A rule that matches a request, with the priority it competes at. */
+interface Candidate {
+  priority: number;
+  rule: DnrRule;
+}
+
+/** The request's URL as the browser hands it to the rules. */
+function canonical(url: string): URL {
+  return new URL(url);
+}
+
+/** The rules that match a request, each checked as Chrome checks it. */
+function candidates(
   rules: readonly DnrRule[],
-  url: string,
+  request: URL,
   type: ResourceType,
-  extensionId: string,
-): Verdict {
-  const request = new URL(url);
-  request.hash = "";
-  const matching = rules.filter((rule) => {
-    checkRule(rule);
-    return conditionMatches(rule.condition, request, type);
-  });
-  if (matching.length === 0) {
-    return { kind: "none" };
-  }
-  const [winner] = [...matching].sort((a, b) => {
-    const byPriority = (b.priority ?? 1) - (a.priority ?? 1);
+): Candidate[] {
+  return rules
+    .filter((rule) => {
+      checkRule(rule);
+      return conditionMatches(rule.condition, request, type);
+    })
+    .map((rule) => ({ priority: rule.priority ?? 1, rule }));
+}
+
+/** The candidate Chrome applies: highest priority, then allow first. */
+function strongest(all: readonly Candidate[]): Candidate | undefined {
+  return [...all].sort((a, b) => {
+    const byPriority = b.priority - a.priority;
     if (byPriority !== 0) {
       return byPriority;
     }
     return (
-      (ACTION_RANK[a.action.type] ?? 9) - (ACTION_RANK[b.action.type] ?? 9)
+      (ACTION_RANK[a.rule.action.type] ?? 9) -
+      (ACTION_RANK[b.rule.action.type] ?? 9)
     );
+  })[0];
+}
+
+/**
+ * The `allowAllRequests` rules that the frames around a request pass on to
+ * it: each frame's own navigation (`main_frame` for the top one) is matched
+ * against the rules, and one that `allowAllRequests` wins allows everything
+ * inside that frame at its priority.
+ */
+function inherited(
+  rules: readonly DnrRule[],
+  frames: readonly string[],
+): Candidate[] {
+  const carried: Candidate[] = [];
+  frames.forEach((frame, depth) => {
+    const type: ResourceType = depth === 0 ? "main_frame" : "sub_frame";
+    const winner = strongest([
+      ...candidates(rules, canonical(frame), type),
+      ...carried,
+    ]);
+    if (winner?.rule.action.type === "allowAllRequests") {
+      carried.push(winner);
+    }
   });
+  return carried;
+}
+
+/** What the browser does with one request, before following redirects. */
+function evaluateOnce(
+  rules: readonly DnrRule[],
+  url: string,
+  type: ResourceType,
+  extensionId: string,
+  carried: readonly Candidate[],
+): Verdict {
+  const request = canonical(url);
+  const winner = strongest([...candidates(rules, request, type), ...carried]);
   if (winner === undefined) {
     return { kind: "none" };
   }
-  switch (winner.action.type) {
+  switch (winner.rule.action.type) {
     case "allow":
     case "allowAllRequests":
       return { kind: "allow" };
@@ -443,9 +583,41 @@ export function evaluate(
     default:
       return {
         kind: "redirect",
-        to: redirectTarget(winner, request, extensionId),
+        to: redirectTarget(winner.rule, request, extensionId),
       };
   }
+}
+
+/**
+ * What the browser does with a request for `url` of type `type` under
+ * `rules`, made inside `frames` (the addresses of the frames around it, top
+ * frame first; none for a top-level navigation). The URL is canonicalized
+ * first, as the browser canonicalizes a request's URL. A redirect to another
+ * http(s) address is followed, as the browser follows it, so the verdict is
+ * where the request ends: `none` or `allow` mean the person reaches the last
+ * address, a redirect elsewhere (the block page) is where they land.
+ */
+export function evaluate(
+  rules: readonly DnrRule[],
+  url: string,
+  type: ResourceType,
+  extensionId: string,
+  frames: readonly string[] = [],
+): Verdict {
+  const carried = inherited(rules, frames);
+  let current = url;
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
+    const verdict = evaluateOnce(rules, current, type, extensionId, carried);
+    if (verdict.kind !== "redirect") {
+      return verdict;
+    }
+    const next = new URL(verdict.to);
+    if (next.protocol !== "http:" && next.protocol !== "https:") {
+      return verdict;
+    }
+    current = verdict.to;
+  }
+  throw new Error(`more than ${MAX_REDIRECTS} redirects for ${url}`);
 }
 
 /**
@@ -457,11 +629,24 @@ export function evaluate(
 export class DnrFake {
   /** The rule sets committed by each successful update, in order. */
   readonly history: DnrRule[][] = [];
-  /** Why each refused update was refused. */
+  /** Why each refused update was refused (not counting `failUpdates`). */
   readonly refused: string[] = [];
+  /** How many of the next updates fail with {@link INTERNAL_ERROR}. */
+  failUpdates = 0;
+  /** How many times `updateDynamicRules` was called, failed or not. */
+  attempts = 0;
 
   readonly api: {
     MAX_NUMBER_OF_REGEX_RULES: number;
+    MAX_NUMBER_OF_DYNAMIC_RULES: number;
+    isRegexSupported(
+      options: {
+        regex: string;
+        isCaseSensitive?: boolean;
+        requireCapturing?: boolean;
+      },
+      callback?: (result: { isSupported: boolean; reason?: string }) => void,
+    ): Promise<{ isSupported: boolean; reason?: string }>;
     getDynamicRules(
       filter?: unknown,
       callback?: (rules: DnrRule[]) => void,
@@ -480,6 +665,20 @@ export class DnrFake {
   ) {
     this.api = {
       MAX_NUMBER_OF_REGEX_RULES: MAX_REGEX_RULES,
+      MAX_NUMBER_OF_DYNAMIC_RULES: MAX_UNSAFE_DYNAMIC_RULES,
+      isRegexSupported: (options, callback) => {
+        const reason = regexProblem(options.regex);
+        const result =
+          reason === undefined
+            ? { isSupported: true }
+            : { isSupported: false, reason };
+        if (callback !== undefined) {
+          void Promise.resolve().then(() => {
+            callback({ ...result });
+          });
+        }
+        return Promise.resolve({ ...result });
+      },
       getDynamicRules: (filter, callback) => {
         const cb = typeof filter === "function" ? filter : callback;
         const ids =
@@ -515,9 +714,16 @@ export class DnrFake {
     return structuredClone(this.rules);
   }
 
-  /** What the browser does now with a request for `url`. */
-  verdict(url: string, type: ResourceType = "main_frame"): Verdict {
-    return evaluate(this.rules, url, type, this.extensionId);
+  /**
+   * What the browser does now with a request for `url`, made inside
+   * `frames` (top frame first) if given.
+   */
+  verdict(
+    url: string,
+    type: ResourceType = "main_frame",
+    frames: readonly string[] = [],
+  ): Verdict {
+    return evaluate(this.rules, url, type, this.extensionId, frames);
   }
 
   /** What the browser did with a request under an earlier rule set. */
@@ -531,11 +737,17 @@ export class DnrFake {
 
   private update(options: DnrUpdate, callback?: () => void): Promise<void> {
     let failure: string | undefined;
-    try {
-      this.apply(options);
-    } catch (error) {
-      failure = error instanceof Error ? error.message : String(error);
-      this.refused.push(failure);
+    this.attempts += 1;
+    if (this.failUpdates > 0) {
+      this.failUpdates -= 1;
+      failure = INTERNAL_ERROR;
+    } else {
+      try {
+        this.apply(options);
+      } catch (error) {
+        failure = error instanceof Error ? error.message : String(error);
+        this.refused.push(failure);
+      }
     }
     if (callback !== undefined) {
       void Promise.resolve().then(() => {

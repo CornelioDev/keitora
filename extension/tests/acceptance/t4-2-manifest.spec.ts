@@ -7,7 +7,7 @@
 // web page or another extension reach the worker. The criteria of T-4.2 are
 // listed in t4-2-connection.spec.ts.
 //
-//  - AC-1 manifest permissions are pinned
+//  - AC-1 manifest permissions are pinned (T-4.3 adds `webNavigation`)
 //      asks_for_exactly_the_permissions_the_worker_needs
 //      has_host_access_to_http_and_https_sites_only
 //      is_not_reachable_from_web_pages_or_other_extensions
@@ -28,10 +28,15 @@ describe("the manifest of the service worker", () => {
   it("asks_for_exactly_the_permissions_the_worker_needs", () => {
     // `declarativeNetRequestWithHostAccess`, not `declarativeNetRequest`: it
     // redirects only on hosts the extension has access to, and it adds no
-    // install warning of its own.
+    // install warning of its own. `webNavigation` (T-4.3) lets the worker
+    // see navigations no request rule sees: a page a site's own service
+    // worker serves, `history.pushState` and fragment changes; it sends such
+    // a tab to the block page with `tabs.update`, which needs no `tabs`
+    // permission.
     expect([...(manifest.permissions as string[])].sort()).toEqual([
       "declarativeNetRequestWithHostAccess",
       "nativeMessaging",
+      "webNavigation",
     ]);
   });
 

@@ -3,6 +3,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  MAX_EXCEPTIONS,
   MAX_TARGETS,
   parseBlocklist,
   parseFrame,
@@ -122,6 +123,7 @@ describe("parseBlocklist", () => {
     expect(parseBlocklist(list, "work")).toEqual({
       id: "work",
       sitePatterns: ["reddit.com", "news.example"],
+      exceptions: [],
       blockDuringBreaks: true,
     });
   });
@@ -139,6 +141,39 @@ describe("parseBlocklist", () => {
     ).not.toBe(null);
     expect(
       parseBlocklist({ ...list, targets: targets(MAX_TARGETS + 1) }, "work"),
+    ).toBe(null);
+  });
+
+  it("keeps the exceptions that are text of at most 512 bytes", () => {
+    const longest = `a.example/${"é".repeat(251)}`;
+    expect(new TextEncoder().encode(longest).length).toBe(512);
+
+    expect(
+      parseBlocklist(
+        {
+          ...list,
+          exceptions: ["old.reddit.com", 7, null, longest, `${longest}x`],
+        },
+        "work",
+      )?.exceptions,
+    ).toEqual(["old.reddit.com", longest]);
+  });
+
+  it("refuses exceptions that are missing, not a list or too many", () => {
+    const many = (count: number) =>
+      Array.from({ length: count }, () => "a.example");
+
+    expect(parseBlocklist({ ...list, exceptions: undefined }, "work")).toBe(
+      null,
+    );
+    expect(parseBlocklist({ ...list, exceptions: "a.example" }, "work")).toBe(
+      null,
+    );
+    expect(
+      parseBlocklist({ ...list, exceptions: many(MAX_EXCEPTIONS) }, "work"),
+    ).not.toBe(null);
+    expect(
+      parseBlocklist({ ...list, exceptions: many(MAX_EXCEPTIONS + 1) }, "work"),
     ).toBe(null);
   });
 });

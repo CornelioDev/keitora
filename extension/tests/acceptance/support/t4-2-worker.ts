@@ -22,7 +22,27 @@
 //   runtime.onMessage, runtime.onMessageExternal, runtime.onConnect,
 //   runtime.onConnectExternal, runtime.onStartup, runtime.onInstalled,
 //   declarativeNetRequest.getDynamicRules, .updateDynamicRules (dynamic
-//   rules only; see t4-2-dnr.ts for the rule fields the tests evaluate).
+//   rules only; see t4-2-dnr.ts for the rule fields the tests evaluate),
+//   .isRegexSupported, .MAX_NUMBER_OF_REGEX_RULES,
+//   .MAX_NUMBER_OF_DYNAMIC_RULES.
+//
+// Added for T-4.3's navigation listener (ADR-0027), with the `webNavigation`
+// permission and no `tabs` permission:
+//
+//   webNavigation.onBeforeNavigate, .onCommitted, .onHistoryStateUpdated,
+//     .onReferenceFragmentUpdated: events whose listeners get
+//     `NavigationDetails` (below); `addListener(listener, filter?)` honors a
+//     filter of `{ url: [{ schemes: [...] }] }` only, and throws on any other
+//     filter, so that one it cannot judge fails a test loudly.
+//   tabs.update(tabId, { url }[, callback]) -> Promise<{ id, url }>.
+//
+// Tests drive navigations with `navigate` (below): a committed navigation
+// fires onBeforeNavigate, then onCommitted unless the worker already sent the
+// tab elsewhere; it involves no `declarativeNetRequest` request, as when a
+// site's own service worker serves the page, or the page changes its address
+// with `history.pushState` or a fragment. A tab the worker sends elsewhere
+// with `tabs.update` then navigates there, and the events fire for that
+// address too.
 //
 // The worker answers the block page through `runtime.onMessage` with
 // `sendResponse`, synchronously or after returning `true` (the contract in
@@ -207,6 +227,91 @@ export class EventFake<T extends Listener> {
 
   hasListeners(): boolean {
     return this.listeners.length > 0;
+  }
+}
+
+/** What a `webNavigation` event tells its listeners. */
+export interface NavigationDetails {
+  tabId: number;
+  /** 0 for the tab's top frame, more for a frame inside it. */
+  frameId: number;
+  /** -1 for the top frame. */
+  parentFrameId: number;
+  /** The frame's address, as the browser canonicalizes it (fragment kept). */
+  url: string;
+  processId: number;
+  timeStamp: number;
+  frameType: "outermost_frame" | "sub_frame";
+  documentLifecycle: "active";
+}
+
+type NavigationListener = (details: NavigationDetails) => void;
+
+/** A filter of `webNavigation` events, as far as the fake honors one. */
+interface NavigationFilter {
+  url: { schemes?: string[] }[];
+}
+
+/** A `webNavigation` event, with Chrome's optional `url` filter. */
+export class NavigationEventFake {
+  readonly listeners: {
+    listener: NavigationListener;
+    filter: NavigationFilter | undefined;
+  }[] = [];
+
+  addListener(listener: NavigationListener, filter?: unknown): void {
+    if (filter !== undefined) {
+      const urls = (filter as { url?: unknown }).url;
+      if (
+        Object.keys(filter as object).some((key) => key !== "url") ||
+        !Array.isArray(urls) ||
+        !urls.every(
+          (entry) =>
+            typeof entry === "object" &&
+            entry !== null &&
+            Object.keys(entry as object).every((key) => key === "schemes"),
+        )
+      ) {
+        throw new Error(
+          `a webNavigation filter the tests do not evaluate: ${JSON.stringify(filter)}`,
+        );
+      }
+    }
+    this.listeners.push({
+      listener,
+      filter: filter as NavigationFilter | undefined,
+    });
+  }
+
+  removeListener(listener: NavigationListener): void {
+    const at = this.listeners.findIndex((entry) => entry.listener === listener);
+    if (at >= 0) {
+      this.listeners.splice(at, 1);
+    }
+  }
+
+  hasListener(listener: NavigationListener): boolean {
+    return this.listeners.some((entry) => entry.listener === listener);
+  }
+
+  hasListeners(): boolean {
+    return this.listeners.length > 0;
+  }
+
+  /** Calls every listener whose filter takes the address. */
+  dispatch(details: NavigationDetails): void {
+    const scheme = new URL(details.url).protocol.slice(0, -1);
+    for (const { listener, filter } of [...this.listeners]) {
+      const taken =
+        filter === undefined ||
+        filter.url.some(
+          (entry) =>
+            entry.schemes === undefined || entry.schemes.includes(scheme),
+        );
+      if (taken) {
+        listener(structuredClone(details));
+      }
+    }
   }
 }
 
@@ -545,6 +650,24 @@ export function blockPageSender(blockedUrl = "https://reddit.com/"): Sender {
   };
 }
 
+/** What `webNavigation` reports of a navigation of a tab to `url`. */
+function navigationDetails(
+  url: string,
+  tabId: number,
+  frameId: number,
+): NavigationDetails {
+  return {
+    tabId,
+    frameId,
+    parentFrameId: frameId === 0 ? -1 : 0,
+    url: new URL(url).href,
+    processId: 4,
+    timeStamp: Date.now(),
+    frameType: frameId === 0 ? "outermost_frame" : "sub_frame",
+    documentLifecycle: "active",
+  };
+}
+
 /** The `chrome` APIs the service worker is given. */
 export class ChromeWorkerFake {
   readonly host: NativeHostFake;
@@ -560,6 +683,13 @@ export class ChromeWorkerFake {
   readonly onConnectExternal = new EventFake<(port: unknown) => void>();
   readonly onStartup = new EventFake<() => void>();
   readonly onInstalled = new EventFake<(details: unknown) => void>();
+
+  readonly onBeforeNavigate = new NavigationEventFake();
+  readonly onCommitted = new NavigationEventFake();
+  readonly onHistoryStateUpdated = new NavigationEventFake();
+  readonly onReferenceFragmentUpdated = new NavigationEventFake();
+  /** Every `tabs.update` the worker made, in order. */
+  readonly tabUpdates: { tabId: number; url: string }[] = [];
 
   readonly api: {
     runtime: {
@@ -579,9 +709,24 @@ export class ChromeWorkerFake {
       onInstalled: EventFake<(details: unknown) => void>;
     };
     declarativeNetRequest: DnrFake["api"];
+    webNavigation: {
+      onBeforeNavigate: NavigationEventFake;
+      onCommitted: NavigationEventFake;
+      onHistoryStateUpdated: NavigationEventFake;
+      onReferenceFragmentUpdated: NavigationEventFake;
+    };
+    tabs: {
+      update(
+        tabId: number,
+        properties: { url?: string },
+        callback?: (tab?: { id: number; url: string }) => void,
+      ): Promise<{ id: number; url: string }>;
+    };
   };
 
   private lastError: { message: string } | undefined;
+  /** The tabs sent elsewhere during the navigation `navigate` is firing. */
+  private readonly sentAway = new Set<number>();
 
   constructor() {
     const setLastError = (message: string | undefined): void => {
@@ -609,7 +754,88 @@ export class ChromeWorkerFake {
         onInstalled: this.onInstalled,
       },
       declarativeNetRequest: this.dnr.api,
+      webNavigation: {
+        onBeforeNavigate: this.onBeforeNavigate,
+        onCommitted: this.onCommitted,
+        onHistoryStateUpdated: this.onHistoryStateUpdated,
+        onReferenceFragmentUpdated: this.onReferenceFragmentUpdated,
+      },
+      tabs: {
+        update: (tabId, properties, callback) =>
+          this.updateTab(tabId, properties, callback),
+      },
     };
+  }
+
+  /** The addresses the worker sent `tabId` to, in order. */
+  tabSentTo(tabId: number): string[] {
+    return this.tabUpdates
+      .filter((update) => update.tabId === tabId)
+      .map((update) => update.url);
+  }
+
+  /**
+   * The tab `tabId` goes to `url` in its top frame (`frameId` 0) or in a
+   * frame inside it, and the worker's listeners hear of it:
+   *
+   * - `commit`: a navigation the browser carries out without a
+   *   `declarativeNetRequest` request, as when the site's own service worker
+   *   serves it: onBeforeNavigate, then onCommitted unless the worker sent
+   *   the tab elsewhere meanwhile.
+   * - `history`: the page changes its address with `history.pushState`
+   *   (onHistoryStateUpdated).
+   * - `fragment`: only the fragment changes (onReferenceFragmentUpdated).
+   *
+   * The address is canonicalized as the browser reports it.
+   */
+  async navigate(
+    url: string,
+    how: "commit" | "history" | "fragment" = "commit",
+    { tabId = 1, frameId = 0 }: { tabId?: number; frameId?: number } = {},
+  ): Promise<void> {
+    const details = navigationDetails(url, tabId, frameId);
+    if (how === "history") {
+      this.onHistoryStateUpdated.dispatch(details);
+    } else if (how === "fragment") {
+      this.onReferenceFragmentUpdated.dispatch(details);
+    } else {
+      this.sentAway.delete(tabId);
+      this.onBeforeNavigate.dispatch(details);
+      await settle();
+      if (!this.sentAway.has(tabId)) {
+        this.onCommitted.dispatch(details);
+      }
+    }
+    await settle();
+  }
+
+  private updateTab(
+    tabId: number,
+    properties: { url?: string },
+    callback?: (tab?: { id: number; url: string }) => void,
+  ): Promise<{ id: number; url: string }> {
+    const url = properties.url;
+    if (typeof url !== "string") {
+      throw new Error("tabs.update without a url is not one the tests use");
+    }
+    this.tabUpdates.push({ tabId, url });
+    if (this.tabUpdates.length > 50) {
+      throw new Error(`more than 50 tab updates: ${JSON.stringify(url)}`);
+    }
+    this.sentAway.add(tabId);
+    const tab = { id: tabId, url };
+    // The tab then loads the new address, which the listeners hear of too.
+    void Promise.resolve().then(() => {
+      const details = navigationDetails(url, tabId, 0);
+      this.onBeforeNavigate.dispatch(details);
+      this.onCommitted.dispatch(details);
+    });
+    if (callback !== undefined) {
+      void Promise.resolve().then(() => {
+        callback({ ...tab });
+      });
+    }
+    return Promise.resolve({ ...tab });
   }
 
   /**
@@ -645,9 +871,16 @@ export class ChromeWorkerFake {
     return { answered, response };
   }
 
-  /** What the browser does now with a request for `url`. */
-  verdict(url: string, type: ResourceType = "main_frame"): Verdict {
-    return this.dnr.verdict(url, type);
+  /**
+   * What the browser does now with a request for `url`, made inside
+   * `frames` (top frame first) if given.
+   */
+  verdict(
+    url: string,
+    type: ResourceType = "main_frame",
+    frames: readonly string[] = [],
+  ): Verdict {
+    return this.dnr.verdict(url, type, frames);
   }
 
   private send(
@@ -723,45 +956,135 @@ export async function launchBlocking(
 // Assertions on what the browser would do.
 
 /**
- * Checks that a request for `url` lands on the extension's block page, and
- * that the page, reading its own address with `blockedHost()` (T-4.4), names
- * the host of the request.
+ * A host as the block page may name it: without the trailing dots the
+ * matcher ignores, and an IPv4-mapped IPv6 address in its IPv4 form, which
+ * the matcher takes for the same host.
+ */
+function comparableHost(host: string): string {
+  const bare = host.replace(/\.+$/, "");
+  const mapped = /^\[::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})\]$/.exec(bare);
+  if (mapped === null) {
+    return bare;
+  }
+  const high = Number.parseInt(mapped[1] ?? "", 16);
+  const low = Number.parseInt(mapped[2] ?? "", 16);
+  return [
+    Math.floor(high / 256),
+    high % 256,
+    Math.floor(low / 256),
+    low % 256,
+  ].join(".");
+}
+
+/**
+ * Whether the block page may name `shown` for a request to `requested`: the
+ * request's own host, or a domain it is a subdomain of (the host of the
+ * pattern that blocked it, as a rule that redirects to a fixed address
+ * names it), never a bare top-level domain or another site. Both are
+ * compared as `comparableHost` gives them.
+ */
+function namesTheBlockedSite(shown: string, requested: string): boolean {
+  if (shown === requested) {
+    return true;
+  }
+  const isAddress = /^[0-9.]+$/.test(shown) || shown.startsWith("[");
+  return !isAddress && shown.includes(".") && requested.endsWith(`.${shown}`);
+}
+
+/**
+ * Checks that a request for `url` (inside `frames`, top first, if given)
+ * lands on the extension's block page, and that the page, reading its own
+ * address with `blockedHost()` (T-4.4), names the host of the request or a
+ * domain above it (the blocking pattern's host), trailing dots aside.
+ *
+ * T-4.3 relaxed this from "the host of the request" (2026-12-21): Chrome
+ * refuses a regex much past 120 characters, so a worker may redirect a path
+ * target with a fixed `extensionPath` that names the pattern's host instead
+ * of a `regexSubstitution` that copies the request's.
  */
 export function expectBlocked(
   chrome: ChromeWorkerFake,
   url: string,
   type: ResourceType = "main_frame",
+  frames: readonly string[] = [],
 ): void {
-  const verdict = chrome.verdict(url, type);
+  const verdict = chrome.verdict(url, type, frames);
   expect(verdict.kind, `${type} ${url} should be redirected`).toBe("redirect");
   if (verdict.kind !== "redirect") {
     return;
   }
-  const target = new URL(verdict.to);
-  expect(target.protocol, verdict.to).toBe("chrome-extension:");
-  expect(target.host, verdict.to).toBe(EXTENSION_ID);
-  expect(target.pathname, verdict.to).toBe(BLOCK_PAGE_PATH);
-  const shown = blockedHost(target.search);
-  expect(shown, `the block page names no host for ${verdict.to}`).not.toBe(
-    null,
-  );
-  expect(new URL(`http://${shown ?? ""}/`).hostname, verdict.to).toBe(
-    new URL(url).hostname,
-  );
+  expectBlockPageFor(verdict.to, url);
 }
 
-/** Checks that a request for `url` goes through untouched. */
+/**
+ * Checks that `address` is the extension's block page and that the page,
+ * reading it with `blockedHost()` (T-4.4), names the host of `url` or a
+ * domain above it, trailing dots aside, and nothing of its path, query or
+ * fragment.
+ */
+function expectBlockPageFor(address: string, url: string): void {
+  const target = new URL(address);
+  expect(target.protocol, address).toBe("chrome-extension:");
+  expect(target.host, address).toBe(EXTENSION_ID);
+  expect(target.pathname, address).toBe(BLOCK_PAGE_PATH);
+  const shown = blockedHost(target.search);
+  expect(shown, `the block page names no host for ${address}`).not.toBe(null);
+  const shownHost = comparableHost(new URL(`http://${shown ?? ""}/`).hostname);
+  const requestHost = comparableHost(new URL(url).hostname);
+  expect(
+    namesTheBlockedSite(shownHost, requestHost),
+    `${address} names ${shownHost} for a request to ${requestHost}`,
+  ).toBe(true);
+}
+
+/**
+ * Checks that a request for `url` (inside `frames`, top first, if given)
+ * reaches the site: no rule blocks or redirects it to a page of the
+ * extension, though an `allow` rule may match it.
+ */
 export function expectNotBlocked(
   chrome: ChromeWorkerFake,
   url: string,
   type: ResourceType = "main_frame",
+  frames: readonly string[] = [],
 ): void {
-  expect(chrome.verdict(url, type), `${type} ${url}`).toEqual({
-    kind: "none",
-  });
+  const verdict = chrome.verdict(url, type, frames);
+  expect(
+    ["none", "allow"],
+    `${type} ${url}: ${JSON.stringify(verdict)}`,
+  ).toContain(verdict.kind);
 }
 
 /** Checks that the worker left no dynamic rule in place. */
 export function expectNoRules(chrome: ChromeWorkerFake): void {
   expect(chrome.dnr.current).toEqual([]);
+}
+
+/**
+ * Checks that the worker sent the tab `tabId` (1 unless given), which went to
+ * `url`, to the block page, naming its host as {@link expectBlocked} does.
+ */
+export function expectTabBlocked(
+  chrome: ChromeWorkerFake,
+  url: string,
+  tabId = 1,
+): void {
+  const sent = chrome.tabSentTo(tabId);
+  expect(
+    sent.length,
+    `tab ${tabId} at ${url} should be sent to the block page`,
+  ).toBeGreaterThan(0);
+  const last = sent.at(-1);
+  if (last !== undefined) {
+    expectBlockPageFor(last, url);
+  }
+}
+
+/** Checks that the worker never sent the tab `tabId` (1 unless given) anywhere. */
+export function expectTabNotBlocked(
+  chrome: ChromeWorkerFake,
+  url: string,
+  tabId = 1,
+): void {
+  expect(chrome.tabSentTo(tabId), `tab ${tabId} at ${url}`).toEqual([]);
 }
