@@ -17,6 +17,17 @@
 // the pages open when a focus starts, or when the worker starts again in the
 // middle of one. It sends them there with `tabs.update` rather than reloading
 // them, since a page a site's own service worker serves escapes the rules.
+//
+// One sweep is not enough, so the guard repeats it every
+// `SWEEP_INTERVAL_MS` while it enforces a list, judging each tab by the
+// address it is on by then. `tabs.update` resolves even when the page's
+// `beforeunload` prompt makes the user stay; the browser rejects it while
+// the user drags a tab ("Tabs cannot be edited right now"); and
+// `tabs.query` can fail. A tab already on the block page, or on an address
+// the list lets through, is left alone. The guard keeps a single timer: a
+// new list restarts it, `null` stops it. It is a plain `setInterval`, with
+// no `alarms` permission, since the open native messaging port keeps the
+// worker alive while a session is followed.
 
 import type {
   NavigationDetails,
@@ -30,6 +41,9 @@ import { SiteMatcher } from "./site-matcher";
 const WEB_PAGES: NavigationFilter = {
   url: [{ schemes: ["http", "https"] }],
 };
+
+/** How long the guard waits between two sweeps of the open tabs. */
+export const SWEEP_INTERVAL_MS = 10_000;
 
 /** The parts of a blocklist the listener enforces. */
 export interface NavigationList {
@@ -61,6 +75,8 @@ export class NavigationGuard {
    * once a newer one arrives, which sweeps on its own if it blocks anything.
    */
   private generation = 0;
+  /** Repeats the sweep while a list is enforced, `null` otherwise. */
+  private timer: ReturnType<typeof setInterval> | null = null;
 
   /**
    * Starts listening to `api.webNavigation`.
@@ -86,7 +102,8 @@ export class NavigationGuard {
 
   /**
    * Enforces `list` from now on, or nothing with `null`. A list other than
-   * the one enforced also sends the open tabs it blocks to the block page.
+   * the one enforced also sends the open tabs it blocks to the block page,
+   * now and every {@link SWEEP_INTERVAL_MS} until another list arrives.
    */
   enforce(list: NavigationList | null): void {
     if (list === this.list) {
@@ -95,8 +112,16 @@ export class NavigationGuard {
     this.list = list;
     this.matcher = list === null ? null : new SiteMatcher(list);
     this.generation += 1;
+    if (this.timer !== null) {
+      clearInterval(this.timer);
+      this.timer = null;
+    }
     if (list !== null) {
-      void this.sweep(this.generation);
+      const generation = this.generation;
+      void this.sweep(generation);
+      this.timer = setInterval(() => {
+        void this.sweep(generation);
+      }, SWEEP_INTERVAL_MS);
     }
   }
 
@@ -108,14 +133,15 @@ export class NavigationGuard {
 
   /**
    * Sends every open tab the list of `generation` blocks to the block page,
-   * unless a newer list arrived meanwhile. Nothing it meets throws out of it.
+   * unless a newer list arrived meanwhile. Nothing it meets throws out of it;
+   * the next repeat tries again whatever failed.
    */
   private async sweep(generation: number): Promise<void> {
     let tabs: Tab[];
     try {
       tabs = await this.api.tabs.query({});
     } catch (error) {
-      // The next list handed over goes through the tabs again.
+      // The next repeat goes through the tabs again.
       console.warn("Keitora: the open tabs could not be listed", error);
       return;
     }
@@ -140,7 +166,8 @@ export class NavigationGuard {
     const address = blockPageAddress(this.blockPageUrl, new URL(url));
     try {
       this.api.tabs.update(tabId, { url: address }).catch((error: unknown) => {
-        // The tab is gone, most likely: there is nothing left to block.
+        // The tab is gone, or the browser cannot edit it right now: the next
+        // sweep tries again if it is still there.
         console.warn("Keitora: a blocked tab could not be redirected", error);
       });
     } catch (error) {

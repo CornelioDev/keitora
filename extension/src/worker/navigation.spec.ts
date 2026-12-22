@@ -11,7 +11,11 @@ import type {
   Tab,
   WorkerApi,
 } from "./api";
-import { NavigationGuard, blockPageAddress } from "./navigation";
+import {
+  NavigationGuard,
+  SWEEP_INTERVAL_MS,
+  blockPageAddress,
+} from "./navigation";
 
 const PAGE = "chrome-extension://abc/block-page/index.html";
 
@@ -46,7 +50,21 @@ function fakeApi(
   return { api, filters, fire };
 }
 
+/** The guards a test made, stopped after it so that no timer outlives it. */
+const guards: NavigationGuard[] = [];
+
+/** A guard on `api`, stopped after the test. */
+function guardOn(api: Pick<WorkerApi, "webNavigation" | "tabs">) {
+  const guard = new NavigationGuard(api, PAGE);
+  guards.push(guard);
+  return guard;
+}
+
 afterEach(() => {
+  for (const guard of guards.splice(0)) {
+    guard.enforce(null);
+  }
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -54,7 +72,7 @@ describe("NavigationGuard", () => {
   it("listens to the four events, for http(s) pages only", () => {
     const { api, filters } = fakeApi(() => Promise.resolve());
 
-    new NavigationGuard(api, PAGE);
+    guardOn(api);
 
     expect(filters).toEqual(
       Array(4).fill({ url: [{ schemes: ["http", "https"] }] }),
@@ -64,7 +82,7 @@ describe("NavigationGuard", () => {
   it("sends a blocked top frame to the block page, naming scheme and host", () => {
     const update = vi.fn(() => Promise.resolve());
     const { api, fire } = fakeApi(update);
-    const guard = new NavigationGuard(api, PAGE);
+    const guard = guardOn(api);
     guard.enforce({ sitePatterns: ["reddit.com"], exceptions: [] });
 
     fire("https://u:p@old.reddit.com:444/r/x?y#z");
@@ -79,7 +97,7 @@ describe("NavigationGuard", () => {
   it("does nothing without a list", () => {
     const update = vi.fn(() => Promise.resolve());
     const { api, fire } = fakeApi(update);
-    const guard = new NavigationGuard(api, PAGE);
+    const guard = guardOn(api);
     guard.enforce({ sitePatterns: ["reddit.com"], exceptions: [] });
     guard.enforce(null);
 
@@ -95,8 +113,8 @@ describe("NavigationGuard", () => {
     const throwing = fakeApi(() => {
       throw new Error("no tab");
     });
-    new NavigationGuard(rejecting.api, PAGE).enforce(list);
-    new NavigationGuard(throwing.api, PAGE).enforce(list);
+    guardOn(rejecting.api).enforce(list);
+    guardOn(throwing.api).enforce(list);
 
     expect(() => {
       rejecting.fire("https://reddit.com/");
@@ -107,13 +125,47 @@ describe("NavigationGuard", () => {
     expect(warn).toHaveBeenCalledTimes(2);
   });
 
+  it("repeats the sweep on one timer while a list is enforced", async () => {
+    vi.useFakeTimers();
+    const update = vi.fn(() => Promise.resolve());
+    const query = vi.fn(() =>
+      Promise.resolve<Tab[]>([{ id: 1, url: "https://reddit.com/" }]),
+    );
+    const { api } = fakeApi(update, query);
+    const guard = guardOn(api);
+    const reddit = { sitePatterns: ["reddit.com"], exceptions: [] };
+    const x = { sitePatterns: ["x.com"], exceptions: [] };
+
+    guard.enforce(reddit);
+    await vi.advanceTimersByTimeAsync(SWEEP_INTERVAL_MS - 1);
+    expect(query).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(query).toHaveBeenCalledTimes(2);
+    expect(update).toHaveBeenCalledTimes(2);
+
+    // A new list sweeps at once and restarts the one timer.
+    await vi.advanceTimersByTimeAsync(SWEEP_INTERVAL_MS / 2);
+    guard.enforce(x);
+    guard.enforce(reddit);
+    expect(query).toHaveBeenCalledTimes(4);
+    await vi.advanceTimersByTimeAsync(SWEEP_INTERVAL_MS - 1);
+    expect(query).toHaveBeenCalledTimes(4);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(query).toHaveBeenCalledTimes(5);
+
+    guard.enforce(null);
+    await vi.advanceTimersByTimeAsync(5 * SWEEP_INTERVAL_MS);
+    expect(query).toHaveBeenCalledTimes(5);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("sweeps open tabs only when it is handed another list", async () => {
     const update = vi.fn(() => Promise.resolve());
     const query = vi.fn(() =>
       Promise.resolve<Tab[]>([{ id: 1, url: "https://reddit.com/" }]),
     );
     const { api } = fakeApi(update, query);
-    const guard = new NavigationGuard(api, PAGE);
+    const guard = guardOn(api);
     const list = { sitePatterns: ["reddit.com"], exceptions: [] };
 
     guard.enforce(null);
@@ -138,7 +190,7 @@ describe("NavigationGuard", () => {
     ];
     const { api } = fakeApi(update, () => Promise.resolve(tabs));
 
-    new NavigationGuard(api, PAGE).enforce({
+    guardOn(api).enforce({
       sitePatterns: ["reddit.com"],
       exceptions: [],
     });
@@ -161,7 +213,7 @@ describe("NavigationGuard", () => {
           answers.push(resolve);
         }),
     );
-    const guard = new NavigationGuard(api, PAGE);
+    const guard = guardOn(api);
     const list = { sitePatterns: ["reddit.com"], exceptions: [] };
     const tabs = [{ id: 1, url: "https://reddit.com/" }];
 
@@ -189,8 +241,8 @@ describe("NavigationGuard", () => {
     });
 
     expect(() => {
-      new NavigationGuard(rejecting.api, PAGE).enforce(list);
-      new NavigationGuard(throwing.api, PAGE).enforce(list);
+      guardOn(rejecting.api).enforce(list);
+      guardOn(throwing.api).enforce(list);
     }).not.toThrow();
     await vi.waitFor(() => {
       expect(warn).toHaveBeenCalledTimes(2);
