@@ -152,7 +152,7 @@ MVP phases: **F0 → F6**. Later: **F7 → F9**.
   - Depends on: T-0.11, T-4.1
 - [x] **T-4.3** Path rules and exceptions in the extension, validated against the shared fixture from T-1.4.
 - [x] **T-4.4** Block page: site, remaining time; no skip control in strict mode; localized.
-- [ ] **T-4.5** Reload already-open tabs that match when a session starts.
+- [~] **T-4.5** Reload already-open tabs that match when a session starts.
 - [ ] **T-4.6** Extension ⇄ service heartbeat: a supported browser without an active extension during a session, or one whose site access the user has withheld (#241), is treated as a blocked app. The desktop app shows each browser's extension status in Settings and in the sidebar (from T-3.9).
 - [ ] **T-4.7** Unsupported browsers are blocked as apps during focus.
 
