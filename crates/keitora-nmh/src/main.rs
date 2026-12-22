@@ -14,7 +14,8 @@
 //!   pipe before writing anything to it, with the desktop app's rule
 //!   (ADR-0021): a release build trusts only the installed service, a debug
 //!   build a pipe of its own user ([`target`]).
-//! - It forwards only `get_state`, `get_blocklist` and `subscribe`, each
+//! - It forwards only `get_state`, `get_blocklist`, `subscribe` and the
+//!   extension's heartbeat, `report_extension` (T-4.6), each
 //!   decoded and re-encoded by `keitora-ipc`, and answers every other
 //!   request with `not_permitted` ([`route`]).
 //! - It passes the service's frames to the browser unchanged, except those
