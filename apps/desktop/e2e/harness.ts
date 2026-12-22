@@ -14,8 +14,9 @@
  *    exists only with debug assertions.
  * 3. Gets the msedgedriver of the installed WebView2's exact version from
  *    Microsoft's download host, once, and checks its Microsoft signature.
- * 4. Starts `keitora-service --console --data-dir <fresh temporary folder>`
- *    and `tauri-driver`, which starts msedgedriver, which starts the app.
+ * 4. Starts `keitora-service --console --data-dir <fresh temporary folder>`,
+ *    with browsers renamed so that none of the developer's is ended
+ *    ({@link serviceEnv}), and `tauri-driver`, which starts msedgedriver, which starts the app.
  *
  * {@link E2eEnvironment.stop} stops only the processes it started and
  * deletes the temporary folder.
@@ -116,6 +117,30 @@ export function listsDesktopApp(tasklistCsv: string): boolean {
   return tasklistCsv
     .split(/\r?\n/)
     .some((line) => line.toLowerCase().startsWith(`"${DESKTOP_IMAGE}"`));
+}
+
+/** The prefix of the development settings a debug service reads. */
+const DEV_ENV_PREFIX = "KEITORA_DEV_";
+
+/**
+ * The environment of the console service: the caller's, without any of its
+ * own `KEITORA_DEV_…` settings, and with browser executables renamed to
+ * `zq-e2e-<pid>-chrome.exe` and `zq-e2e-<pid>-msedge.exe`. Since T-4.6 a
+ * session that blocks a site ends Chrome and Edge without an active
+ * extension; no real program has such a name, so the developer's own
+ * browsers are never ended.
+ */
+export function serviceEnv(
+  inherited: NodeJS.ProcessEnv,
+  pid: number,
+): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [name, value] of Object.entries(inherited)) {
+    // Windows names are case-insensitive, so compare them in upper case.
+    if (!name.toUpperCase().startsWith(DEV_ENV_PREFIX)) env[name] = value;
+  }
+  env.KEITORA_DEV_BROWSER_EXE_PREFIX = `zq-e2e-${pid}-`;
+  return env;
 }
 
 /** Whether a listing of `\\.\pipe\` has the service's pipe. */
@@ -560,6 +585,7 @@ export class E2eEnvironment {
       // Its standard input stays open: closing it is what stops console mode.
       this.service = start(SERVICE_EXE, ["--console", "--data-dir", data], {
         stdio: ["pipe", "ignore", log],
+        env: serviceEnv(process.env, process.pid),
       });
     } finally {
       fs.closeSync(log);
