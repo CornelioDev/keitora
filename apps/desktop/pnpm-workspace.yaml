@@ -77,8 +77,9 @@ overrides:
   cheerio-select>css-what: ^8.1.0
 
 # Advisories that `pnpm audit` ignores, by ID, only in this project. Accepted by
-# the maintainer for T-0.13; review both by 2026-12-02. No tool enforces that
-# date. Remove an entry as soon as a version with the fix can be installed.
+# the maintainer: minimatch and glob for T-0.13 (review by 2026-12-02), domutils
+# on 2026-12-22 (review by 2027-01-28, before the first beta). No tool enforces
+# these dates. Remove an entry as soon as a version with the fix can be installed.
 # scripts/check-npm-audit.spec.mjs lists the same IDs, so a change shows up there too.
 auditConfig:
   ignoreGhsas:
@@ -91,3 +92,13 @@ auditConfig:
     # from untrusted input. The latest js-beautify still asks for glob 13, and
     # the fix is in 14.
     - GHSA-3g3m-2fjr-6pw4
+    # domutils 3.2, through webdriverio > cheerio (development only, the desktop
+    # end-to-end tests): CPU use or a stack overflow on deeply nested or wide
+    # documents. It only reads our own app's pages. The fix is in domutils 4.1,
+    # a major version whose domhandler 6 cheerio 1.2 (the latest) doesn't take.
+    - GHSA-42h4-gpjh-8xhf
+    - GHSA-67qx-9g9r-35qr
+    - GHSA-qx47-vpjg-465w
+    - GHSA-f3vc-4w2g-4762
+    - GHSA-5pwf-qwq7-cwxj
+    - GHSA-pvqx-4ghw-x6gp
