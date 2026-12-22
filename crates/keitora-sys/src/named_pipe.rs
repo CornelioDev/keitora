@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! Named pipes: servers with an explicit security descriptor, clients with an
-//! explicit access mask, and the identity of a server's client.
+//! explicit access mask, and the identity and process id of a server's
+//! client.
 //!
 //! tokio can create a pipe server with a `SECURITY_ATTRIBUTES`, but only
 //! through an `unsafe` method, and its client always asks for `GENERIC_READ`
@@ -23,7 +24,7 @@ use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAG_OVERLAPPED, FILE_TYPE_PIPE, GetFileType, OPEN_EXISTING,
     SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT,
 };
-use windows_sys::Win32::System::Pipes::ImpersonateNamedPipeClient;
+use windows_sys::Win32::System::Pipes::{GetNamedPipeClientProcessId, ImpersonateNamedPipeClient};
 use windows_sys::Win32::System::Threading::{GetCurrentThread, OpenThreadToken};
 
 use crate::security::{SecurityDescriptor, Token};
@@ -214,6 +215,29 @@ pub fn client_token(pipe: BorrowedHandle<'_>) -> io::Result<Token> {
     })
 }
 
+/// The id of the process that opened the client end of the server end
+/// `pipe`, from `GetNamedPipeClientProcessId`.
+///
+/// Windows records it when the client opens the pipe. Unlike the client's
+/// token ([`client_token`]), it may name another process once the client
+/// has exited and its id been reused, so a caller opens the process and
+/// checks it before relying on it.
+///
+/// # Errors
+///
+/// Returns the Win32 error, for instance for a handle that isn't the server
+/// end of a connected pipe.
+pub fn client_process_id(pipe: BorrowedHandle<'_>) -> io::Result<u32> {
+    let mut id = 0_u32;
+    // SAFETY: `pipe` is a borrowed, open handle valid for the call, and
+    // `id` is a valid place for the process id Windows writes.
+    let read = unsafe { GetNamedPipeClientProcessId(pipe.as_raw_handle(), &raw mut id) };
+    if read == FALSE {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(id)
+}
+
 #[cfg(test)]
 mod tests {
     use std::ptr;
@@ -365,8 +389,16 @@ mod tests {
                 .read_exact(&mut byte)
                 .await
                 .expect("the server reads");
-            client_token(server.as_handle())
+            (
+                client_token(server.as_handle()),
+                client_process_id(server.as_handle()),
+            )
         });
+        let (token, client_id) = token;
+        assert_eq!(
+            client_id.expect("the client's process id"),
+            crate::process::current_process_id()
+        );
         let token = token.expect("the client's token");
         let own = crate::security::Token::of_current_process().expect("the own token");
         assert_eq!(
