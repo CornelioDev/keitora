@@ -36,6 +36,22 @@
 //     filter, so that one it cannot judge fails a test loudly.
 //   tabs.update(tabId, { url }[, callback]) -> Promise<{ id, url }>.
 //
+// Added for T-4.5's sweep of open tabs, still with no `tabs` permission:
+//
+//   tabs.query({}[, callback]) -> Promise<QueriedTab[]>: every tab open in
+//     every window, as `openTab` opened them. As in Chrome without the `tabs`
+//     permission, a tab's `url` is only given where the extension has host
+//     access: http(s) pages (and a `blob:` address of one), plus the
+//     extension's own pages; it is absent for every other tab. Only the
+//     empty query `{}` is evaluated; any other throws, so that a filter the
+//     fake cannot judge fails a test loudly. `tabQueryFailure` makes it
+//     reject (or set `lastError`) or throw.
+//   tabs.update on a tab that has been closed (`closeTab`, or listed in
+//     `closeAfterQuery`, which closes as a query answers) rejects with
+//     Chrome's "No tab with id: N." (or sets `lastError`), and is not
+//     recorded in `tabUpdates`. A tab `openTab` opened shows the new address
+//     once the navigation `tabs.update` starts commits.
+//
 // Tests drive navigations with `navigate` (below): a committed navigation
 // fires onBeforeNavigate, then onCommitted unless the worker already sent the
 // tab elsewhere; it involves no `declarativeNetRequest` request, as when a
@@ -668,6 +684,52 @@ function navigationDetails(
   };
 }
 
+/** A tab open in the browser, as a test opens it with `openTab`. */
+export interface OpenTab {
+  id: number;
+  windowId: number;
+  /** Its top frame's address, as the browser canonicalizes it. */
+  url: string;
+}
+
+/** What `tabs.query` tells the worker of a tab, with no `tabs` permission. */
+export interface QueriedTab {
+  id: number;
+  windowId: number;
+  index: number;
+  active: boolean;
+  status: "complete";
+  discarded: false;
+  /** Only where the extension has host access; see the header. */
+  url?: string;
+}
+
+/** Whether the extension may read the address of a tab at `url`. */
+function urlVisible(url: string): boolean {
+  if (url.startsWith(`chrome-extension://${EXTENSION_ID}/`)) {
+    return true;
+  }
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+      return true;
+    }
+    // A blob: address belongs to the origin that made it.
+    return parsed.protocol === "blob:" && /^https?:\/\//.test(parsed.origin);
+  } catch {
+    return false;
+  }
+}
+
+/** A tab's address as the browser reports it: canonical when it parses. */
+function canonicalTabUrl(url: string): string {
+  try {
+    return new URL(url).href;
+  } catch {
+    return url;
+  }
+}
+
 /** The `chrome` APIs the service worker is given. */
 export class ChromeWorkerFake {
   readonly host: NativeHostFake;
@@ -690,6 +752,16 @@ export class ChromeWorkerFake {
   readonly onReferenceFragmentUpdated = new NavigationEventFake();
   /** Every `tabs.update` the worker made, in order. */
   readonly tabUpdates: { tabId: number; url: string }[] = [];
+  /** The tabs open in the browser, in every window (`openTab`). */
+  readonly openTabs: OpenTab[] = [];
+  /** What the worker passed to every `tabs.query`, in order. */
+  readonly tabQueries: unknown[] = [];
+  /** How `tabs.query` fails, if it does: rejecting, or throwing at once. */
+  tabQueryFailure: "reject" | "throw" | null = null;
+  /** Tabs that close as the next `tabs.query` answers. */
+  readonly closeAfterQuery = new Set<number>();
+  /** Tabs that have been closed. */
+  readonly closedTabs = new Set<number>();
 
   readonly api: {
     runtime: {
@@ -716,11 +788,15 @@ export class ChromeWorkerFake {
       onReferenceFragmentUpdated: NavigationEventFake;
     };
     tabs: {
+      query(
+        queryInfo: unknown,
+        callback?: (tabs?: QueriedTab[]) => void,
+      ): Promise<QueriedTab[]> | undefined;
       update(
         tabId: number,
         properties: { url?: string },
         callback?: (tab?: { id: number; url: string }) => void,
-      ): Promise<{ id: number; url: string }>;
+      ): Promise<{ id: number; url: string }> | undefined;
     };
   };
 
@@ -761,10 +837,81 @@ export class ChromeWorkerFake {
         onReferenceFragmentUpdated: this.onReferenceFragmentUpdated,
       },
       tabs: {
+        query: (queryInfo, callback) => this.queryTabs(queryInfo, callback),
         update: (tabId, properties, callback) =>
           this.updateTab(tabId, properties, callback),
       },
     };
+  }
+
+  /** A tab at `url` is open in window `windowId` (1 unless given). */
+  openTab(url: string, id: number, windowId = 1): void {
+    this.openTabs.push({ id, windowId, url: canonicalTabUrl(url) });
+  }
+
+  /** The tab `id` is closed: it is gone from queries and cannot be updated. */
+  closeTab(id: number): void {
+    const at = this.openTabs.findIndex((tab) => tab.id === id);
+    if (at >= 0) {
+      this.openTabs.splice(at, 1);
+    }
+    this.closedTabs.add(id);
+  }
+
+  private queryTabs(
+    queryInfo: unknown,
+    callback?: (tabs?: QueriedTab[]) => void,
+  ): Promise<QueriedTab[]> | undefined {
+    this.tabQueries.push(structuredClone(queryInfo));
+    if (
+      typeof queryInfo !== "object" ||
+      queryInfo === null ||
+      Object.keys(queryInfo).length > 0
+    ) {
+      throw new Error(
+        `a tabs.query the tests do not evaluate: ${JSON.stringify(queryInfo)}`,
+      );
+    }
+    if (this.tabQueryFailure === "throw") {
+      throw new Error("Tabs cannot be queried right now.");
+    }
+    const failure =
+      this.tabQueryFailure === "reject"
+        ? "Tabs cannot be queried right now."
+        : undefined;
+    const tabs = this.openTabs.map((tab, index): QueriedTab => {
+      const queried: QueriedTab = {
+        id: tab.id,
+        windowId: tab.windowId,
+        index,
+        active: index === 0,
+        status: "complete",
+        discarded: false,
+      };
+      if (urlVisible(tab.url)) {
+        queried.url = tab.url;
+      }
+      return queried;
+    });
+    if (failure === undefined) {
+      for (const id of this.closeAfterQuery) {
+        this.closeTab(id);
+      }
+      this.closeAfterQuery.clear();
+    }
+    if (callback !== undefined) {
+      void Promise.resolve().then(() => {
+        if (failure !== undefined) {
+          this.lastError = { message: failure };
+        }
+        callback(failure === undefined ? tabs : undefined);
+        this.lastError = undefined;
+      });
+      return undefined;
+    }
+    return failure === undefined
+      ? Promise.resolve(tabs)
+      : Promise.reject(new Error(failure));
   }
 
   /** The addresses the worker sent `tabId` to, in order. */
@@ -813,10 +960,22 @@ export class ChromeWorkerFake {
     tabId: number,
     properties: { url?: string },
     callback?: (tab?: { id: number; url: string }) => void,
-  ): Promise<{ id: number; url: string }> {
+  ): Promise<{ id: number; url: string }> | undefined {
     const url = properties.url;
     if (typeof url !== "string") {
       throw new Error("tabs.update without a url is not one the tests use");
+    }
+    if (this.closedTabs.has(tabId)) {
+      const gone = `No tab with id: ${tabId}.`;
+      if (callback !== undefined) {
+        void Promise.resolve().then(() => {
+          this.lastError = { message: gone };
+          callback(undefined);
+          this.lastError = undefined;
+        });
+        return undefined;
+      }
+      return Promise.reject(new Error(gone));
     }
     this.tabUpdates.push({ tabId, url });
     if (this.tabUpdates.length > 50) {
@@ -828,12 +987,17 @@ export class ChromeWorkerFake {
     void Promise.resolve().then(() => {
       const details = navigationDetails(url, tabId, 0);
       this.onBeforeNavigate.dispatch(details);
+      const open = this.openTabs.find((entry) => entry.id === tabId);
+      if (open !== undefined) {
+        open.url = canonicalTabUrl(url);
+      }
       this.onCommitted.dispatch(details);
     });
     if (callback !== undefined) {
       void Promise.resolve().then(() => {
         callback({ ...tab });
       });
+      return undefined;
     }
     return Promise.resolve({ ...tab });
   }
