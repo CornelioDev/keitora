@@ -41,7 +41,11 @@ pub const MAX_ANCESTORS: usize = 3;
 
 /// The browser that started `reporter`'s process, by the names of
 /// `settings`; `None` if no supported browser did, or if it can't be told.
-/// See the [module documentation](self).
+///
+/// It walks up at most [`MAX_ANCESTORS`] ancestors, each created no later
+/// than its child, to the first whose image file name is a browser's, and
+/// accepts it only if it and the client run as the user of the pipe's token.
+/// It keeps out programs that merely send the message, not the user.
 #[must_use]
 pub fn identify(reporter: &Reporter, settings: &ExtensionSettings) -> Option<Browser> {
     walk(
