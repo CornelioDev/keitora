@@ -31,6 +31,7 @@
 pub mod console;
 pub mod file_system;
 pub mod globalization;
+pub mod group_policy;
 pub mod library_loader;
 pub mod named_pipe;
 pub mod process;
