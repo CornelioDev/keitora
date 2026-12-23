@@ -3,12 +3,12 @@
 //! Which browser started the client of a pipe connection: never from the
 //! message, always from the process tree (T-4.6, #238).
 //!
-//! Chrome and Edge start the native messaging host themselves, directly or
-//! through `cmd.exe`, so the host's first ancestors include the browser's
-//! main process. [`identify`] walks up from the pipe client's process, at
-//! most [`MAX_ANCESTORS`] steps, and accepts the first ancestor whose image
-//! file name, read from the kernel, is a browser's (`chrome.exe` or
-//! `msedge.exe`, in any folder), only if:
+//! Chrome, Edge and Brave start the native messaging host themselves,
+//! directly or through `cmd.exe`, so the host's first ancestors include the
+//! browser's main process. [`identify`] walks up from the pipe client's
+//! process, at most [`MAX_ANCESTORS`] steps, and accepts the first ancestor
+//! whose image file name, read from the kernel, is a supported browser's
+//! (`chrome.exe`, `msedge.exe` or `brave.exe`, in any folder), only if:
 //!
 //! - the client process runs as the user of the token Windows captured when
 //!   it opened the pipe, and the browser's process as that user too;

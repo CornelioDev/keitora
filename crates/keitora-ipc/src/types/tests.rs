@@ -39,6 +39,9 @@ fn a_bad_page_is_a_validation_error_on_the_limit() {
 }
 
 #[test]
-fn the_browsers_are_listed_chrome_then_edge() {
-    assert_eq!(Browser::ALL, [Browser::Chrome, Browser::Edge]);
+fn the_browsers_are_listed_chrome_edge_then_brave() {
+    assert_eq!(
+        Browser::ALL,
+        [Browser::Chrome, Browser::Edge, Browser::Brave]
+    );
 }

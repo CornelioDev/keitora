@@ -31,7 +31,13 @@
 //! The process monitor asks [`Extensions::inactive_since`] when it scans
 //! during a session that blocks a website: a browser that hasn't been
 //! `active` for a whole [`BROWSER_GRACE`] is treated as a blocked app
-//! (`crate::monitor`).
+//! (`crate::monitor`). The supported browsers are Chrome, Edge and Brave
+//! ([`Browser::ALL`]), which read Chrome's or Edge's native messaging hosts.
+//!
+//! A browser the extension can't run in ([`UNSUPPORTED_BROWSERS`], T-4.7)
+//! never reports, and gets no grace: during such a session the monitor ends
+//! it as soon as it sees it
+//! ([`ExtensionSettings::unsupported_browser_of_exe`]).
 //!
 //! # Locks
 //!
@@ -65,8 +71,9 @@ pub const BROWSER_GRACE: Duration = Duration::from_secs(15);
 pub const REPORT_EXPIRY: Duration = Duration::from_secs(90);
 
 /// Development setting, read by `--console` in builds with debug assertions
-/// only: the browsers are the programs named `<prefix>chrome.exe` and
-/// `<prefix>msedge.exe`, so that tests never end the real Chrome or Edge.
+/// only: the browsers, supported or not, are the programs named
+/// `<prefix>chrome.exe`, `<prefix>msedge.exe`, `<prefix>brave.exe`,
+/// `<prefix>firefox.exe` and so on, so that tests never end a real browser.
 pub const BROWSER_EXE_PREFIX_ENV: &str = "KEITORA_DEV_BROWSER_EXE_PREFIX";
 
 /// Development setting, as [`BROWSER_EXE_PREFIX_ENV`]: the grace, in
@@ -83,11 +90,37 @@ const MAX_PREFIX_LEN: usize = 64;
 /// The longest grace or expiry a development setting may set: an hour.
 const MAX_DEV_DURATION_MS: u64 = 60 * 60 * 1000;
 
+/// The browsers the extension can't run in (T-4.7): the lowercase file name
+/// of each one's executable, without a prefix, and the name a block event
+/// gives it. While what the session blocks includes a website, the monitor
+/// ends them at once, as blocked apps, since nothing could block a site in
+/// them. The supported browsers (Chrome, Edge, Brave) and
+/// `msedgewebview2.exe`, which runs the desktop app, are never on it.
+pub const UNSUPPORTED_BROWSERS: &[(&str, &str)] = &[
+    ("firefox.exe", "Mozilla Firefox"),
+    ("opera.exe", "Opera"),
+    ("vivaldi.exe", "Vivaldi"),
+    ("waterfox.exe", "Waterfox"),
+    ("librewolf.exe", "LibreWolf"),
+    ("floorp.exe", "Floorp"),
+    ("zen.exe", "Zen Browser"),
+    ("palemoon.exe", "Pale Moon"),
+    ("mullvadbrowser.exe", "Mullvad Browser"),
+    ("thorium.exe", "Thorium"),
+    ("arc.exe", "Arc"),
+    ("seamonkey.exe", "SeaMonkey"),
+    ("iexplore.exe", "Internet Explorer"),
+];
+
+/// How many browsers are supported: the length of the registry's arrays.
+const BROWSER_COUNT: usize = Browser::ALL.len();
+
 /// The file name of each browser's executable, without a prefix.
 const fn base_exe_name(browser: Browser) -> &'static str {
     match browser {
         Browser::Chrome => "chrome.exe",
         Browser::Edge => "msedge.exe",
+        Browser::Brave => "brave.exe",
     }
 }
 
@@ -98,6 +131,7 @@ pub const fn display_name(browser: Browser) -> &'static str {
     match browser {
         Browser::Chrome => "Google Chrome",
         Browser::Edge => "Microsoft Edge",
+        Browser::Brave => "Brave",
     }
 }
 
@@ -106,6 +140,7 @@ const fn index(browser: Browser) -> usize {
     match browser {
         Browser::Chrome => 0,
         Browser::Edge => 1,
+        Browser::Brave => 2,
     }
 }
 
@@ -126,7 +161,8 @@ pub struct ExtensionSettings {
 }
 
 impl Default for ExtensionSettings {
-    /// `chrome.exe` and `msedge.exe`, [`BROWSER_GRACE`] and
+    /// The browsers' real file names (`chrome.exe`, `msedge.exe`,
+    /// `brave.exe`, `firefox.exe`…), [`BROWSER_GRACE`] and
     /// [`REPORT_EXPIRY`].
     fn default() -> Self {
         Self {
@@ -209,9 +245,36 @@ impl ExtensionSettings {
     /// `chrome_proxy.exe`.
     #[must_use]
     pub fn browser_of_exe(&self, file_name: &str) -> Option<Browser> {
+        let base = self.base_name(file_name)?;
         Browser::ALL
             .into_iter()
-            .find(|&browser| self.exe_name(browser).eq_ignore_ascii_case(file_name))
+            .find(|&browser| base_exe_name(browser).eq_ignore_ascii_case(base))
+    }
+
+    /// The display name of the unsupported browser ([`UNSUPPORTED_BROWSERS`])
+    /// whose executable has the file name `file_name`, compared as in
+    /// [`ExtensionSettings::browser_of_exe`]; `None` for any other program,
+    /// such as a supported browser or `msedgewebview2.exe`.
+    #[must_use]
+    pub fn unsupported_browser_of_exe(&self, file_name: &str) -> Option<&'static str> {
+        let base = self.base_name(file_name)?;
+        UNSUPPORTED_BROWSERS
+            .iter()
+            .find(|(exe, _)| exe.eq_ignore_ascii_case(base))
+            .map(|&(_, name)| name)
+    }
+
+    /// `file_name` without the development prefix, which it must start
+    /// with (compared without regard to ASCII case); `file_name` itself
+    /// when there is no prefix.
+    fn base_name<'a>(&self, file_name: &'a str) -> Option<&'a str> {
+        let prefix_len = self.exe_prefix.len();
+        let head = file_name.get(..prefix_len)?;
+        if head.eq_ignore_ascii_case(&self.exe_prefix) {
+            file_name.get(prefix_len..)
+        } else {
+            None
+        }
     }
 }
 
@@ -234,7 +297,7 @@ fn dev_duration(text: &str) -> Option<Duration> {
 }
 
 /// The statuses of [`Browser::ALL`], in order, as messages carry them.
-fn list(states: [ExtensionState; 2]) -> Vec<BrowserStatus> {
+fn list(states: [ExtensionState; BROWSER_COUNT]) -> Vec<BrowserStatus> {
     Browser::ALL
         .into_iter()
         .zip(states)
@@ -259,18 +322,18 @@ struct Registry {
     /// The last report of each connection, by the pipe server's number.
     reports: HashMap<u64, Report>,
     /// The statuses last published, in the order of [`Browser::ALL`].
-    published: [ExtensionState; 2],
+    published: [ExtensionState; BROWSER_COUNT],
     /// Since when each browser hasn't been active, or `None` while it is.
-    inactive_since: [Option<MonotonicInstant>; 2],
+    inactive_since: [Option<MonotonicInstant>; BROWSER_COUNT],
 }
 
 impl Registry {
-    /// No report yet: both browsers inactive since `now`.
+    /// No report yet: every browser inactive since `now`.
     fn new(now: MonotonicInstant) -> Self {
         Self {
             reports: HashMap::new(),
-            published: [ExtensionState::Inactive; 2],
-            inactive_since: [Some(now); 2],
+            published: [ExtensionState::Inactive; BROWSER_COUNT],
+            inactive_since: [Some(now); BROWSER_COUNT],
         }
     }
 
@@ -292,7 +355,11 @@ impl Registry {
 
     /// Drops the reports that expired at `now`, brings the statuses up to
     /// date, and returns them if they changed since last published.
-    fn refresh(&mut self, now: MonotonicInstant, expiry: Duration) -> Option<[ExtensionState; 2]> {
+    fn refresh(
+        &mut self,
+        now: MonotonicInstant,
+        expiry: Duration,
+    ) -> Option<[ExtensionState; BROWSER_COUNT]> {
         self.reports
             .retain(|_, report| now.saturating_duration_since(report.at) < expiry);
         let next = Browser::ALL.map(|browser| self.status(browser));
@@ -403,7 +470,8 @@ impl Extensions {
         self.update(|_, _| {});
     }
 
-    /// The status of each browser, Chrome then Edge, as last published.
+    /// The status of each browser, Chrome, Edge, then Brave, as last
+    /// published.
     #[must_use]
     pub fn statuses(&self) -> Vec<BrowserStatus> {
         list(self.lock().published)
@@ -467,14 +535,14 @@ mod tests {
     }
 
     impl Events {
-        fn take(&self) -> Vec<[ExtensionState; 2]> {
+        fn take(&self) -> Vec<[ExtensionState; 3]> {
             self.0
                 .lock()
                 .expect("not poisoned")
                 .drain(..)
                 .map(|event| match event {
                     Event::ExtensionStatusChanged { browsers } => {
-                        [browsers[0].status, browsers[1].status]
+                        [browsers[0].status, browsers[1].status, browsers[2].status]
                     }
                     other => panic!("unexpected event {other:?}"),
                 })
@@ -493,13 +561,13 @@ mod tests {
         (clock, events, extensions)
     }
 
-    fn states(extensions: &Extensions) -> [ExtensionState; 2] {
+    fn states(extensions: &Extensions) -> [ExtensionState; 3] {
         let browsers = extensions.statuses();
         assert_eq!(
             browsers.iter().map(|b| b.browser).collect::<Vec<_>>(),
             Browser::ALL
         );
-        [browsers[0].status, browsers[1].status]
+        [browsers[0].status, browsers[1].status, browsers[2].status]
     }
 
     fn at(millis: u64) -> Option<MonotonicInstant> {
@@ -550,6 +618,111 @@ mod tests {
     }
 
     #[test]
+    fn brave_is_a_supported_browser() {
+        let settings = ExtensionSettings::default();
+        assert_eq!(settings.exe_name(Browser::Brave), "brave.exe");
+        assert_eq!(settings.browser_of_exe("Brave.EXE"), Some(Browser::Brave));
+        assert_eq!(settings.unsupported_browser_of_exe("brave.exe"), None);
+        assert_eq!(display_name(Browser::Brave), "Brave");
+        for browser in Browser::ALL {
+            assert_eq!(Browser::ALL.get(index(browser)), Some(&browser));
+        }
+    }
+
+    #[test]
+    fn unsupported_browsers_are_found_by_file_name_without_regard_to_case() {
+        let settings = ExtensionSettings::default();
+        assert_eq!(
+            settings.unsupported_browser_of_exe("firefox.exe"),
+            Some("Mozilla Firefox")
+        );
+        assert_eq!(
+            settings.unsupported_browser_of_exe("Vivaldi.EXE"),
+            Some("Vivaldi")
+        );
+        for &(exe, name) in UNSUPPORTED_BROWSERS {
+            assert_eq!(exe, exe.to_ascii_lowercase(), "lowercase");
+            assert_eq!(settings.unsupported_browser_of_exe(exe), Some(name));
+            assert_eq!(settings.browser_of_exe(exe), None, "{exe} isn't supported");
+        }
+        for other in [
+            "chrome.exe",
+            "msedge.exe",
+            "brave.exe",
+            "msedgewebview2.exe",
+            "firefox.exe.exe",
+            "xfirefox.exe",
+            "firefox",
+            "zen",
+            "",
+        ] {
+            assert_eq!(settings.unsupported_browser_of_exe(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn the_prefix_applies_to_every_browser() {
+        let settings = ExtensionSettings::from_vars(|name| {
+            (name == BROWSER_EXE_PREFIX_ENV).then(|| "zq-e2e-7-".to_owned())
+        });
+        assert_eq!(
+            settings.browser_of_exe("zq-e2e-7-brave.exe"),
+            Some(Browser::Brave)
+        );
+        assert_eq!(
+            settings.browser_of_exe("ZQ-E2E-7-CHROME.EXE"),
+            Some(Browser::Chrome)
+        );
+        assert_eq!(
+            settings.unsupported_browser_of_exe("zq-e2e-7-firefox.exe"),
+            Some("Mozilla Firefox")
+        );
+        assert_eq!(
+            settings.unsupported_browser_of_exe("Zq-E2E-7-iexplore.EXE"),
+            Some("Internet Explorer")
+        );
+        // Under the prefix, the real names are no browser's: a test never
+        // ends a real browser.
+        for real in ["brave.exe", "chrome.exe", "msedge.exe"] {
+            assert_eq!(settings.browser_of_exe(real), None, "{real}");
+        }
+        for &(real, _) in UNSUPPORTED_BROWSERS {
+            assert_eq!(settings.unsupported_browser_of_exe(real), None, "{real}");
+        }
+        for other in [
+            "zq-e2e-7-",
+            "zq-e2e-7-firefox.exe.exe",
+            "zq-e2e-7-msedgewebview2.exe",
+            "zq-e2e-8-firefox.exe",
+            "zq-e2e-7",
+            "é",
+            "",
+        ] {
+            assert_eq!(settings.unsupported_browser_of_exe(other), None, "{other}");
+            assert_eq!(settings.browser_of_exe(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn brave_has_a_status_of_its_own() {
+        let (_clock, events, extensions) = setup();
+        extensions.report(1, Browser::Brave, true);
+        assert_eq!(states(&extensions), [Inactive, Inactive, Active]);
+        assert_eq!(extensions.inactive_since(Browser::Brave), None);
+        assert_eq!(extensions.inactive_since(Browser::Chrome), at(0));
+        extensions.report(1, Browser::Brave, false);
+        extensions.disconnected(1);
+        assert_eq!(
+            events.take(),
+            vec![
+                [Inactive, Inactive, Active],
+                [Inactive, Inactive, NoSiteAccess],
+                [Inactive, Inactive, Inactive],
+            ]
+        );
+    }
+
+    #[test]
     fn invalid_development_settings_are_ignored() {
         for value in ["", "..\\", "a/b", "a b", &"x".repeat(65), "é"] {
             assert!(!is_valid_prefix(value), "{value:?}");
@@ -572,25 +745,25 @@ mod tests {
     #[test]
     fn one_connection_with_site_access_makes_its_browser_active() {
         let (clock, events, extensions) = setup();
-        assert_eq!(states(&extensions), [Inactive, Inactive]);
+        assert_eq!(states(&extensions), [Inactive, Inactive, Inactive]);
         assert_eq!(extensions.inactive_since(Browser::Chrome), at(0));
 
         clock.advance(10);
         extensions.report(1, Browser::Chrome, false);
-        assert_eq!(states(&extensions), [NoSiteAccess, Inactive]);
+        assert_eq!(states(&extensions), [NoSiteAccess, Inactive, Inactive]);
         extensions.report(2, Browser::Chrome, true);
-        assert_eq!(states(&extensions), [Active, Inactive]);
+        assert_eq!(states(&extensions), [Active, Inactive, Inactive]);
         assert_eq!(extensions.inactive_since(Browser::Chrome), None);
         extensions.report(3, Browser::Edge, false);
-        assert_eq!(states(&extensions), [Active, NoSiteAccess]);
+        assert_eq!(states(&extensions), [Active, NoSiteAccess, Inactive]);
 
         clock.advance(10);
         extensions.disconnected(2);
-        assert_eq!(states(&extensions), [NoSiteAccess, NoSiteAccess]);
+        assert_eq!(states(&extensions), [NoSiteAccess, NoSiteAccess, Inactive]);
         assert_eq!(extensions.inactive_since(Browser::Chrome), at(20));
         extensions.disconnected(1);
         extensions.disconnected(3);
-        assert_eq!(states(&extensions), [Inactive, Inactive]);
+        assert_eq!(states(&extensions), [Inactive, Inactive, Inactive]);
         assert_eq!(
             extensions.inactive_since(Browser::Chrome),
             at(20),
@@ -600,12 +773,12 @@ mod tests {
         assert_eq!(
             events.take(),
             vec![
-                [NoSiteAccess, Inactive],
-                [Active, Inactive],
-                [Active, NoSiteAccess],
-                [NoSiteAccess, NoSiteAccess],
-                [Inactive, NoSiteAccess],
-                [Inactive, Inactive],
+                [NoSiteAccess, Inactive, Inactive],
+                [Active, Inactive, Inactive],
+                [Active, NoSiteAccess, Inactive],
+                [NoSiteAccess, NoSiteAccess, Inactive],
+                [Inactive, NoSiteAccess, Inactive],
+                [Inactive, Inactive, Inactive],
             ]
         );
     }
@@ -618,7 +791,7 @@ mod tests {
         extensions.report(2, Browser::Edge, false);
         extensions.disconnected(9);
         extensions.expire();
-        assert_eq!(events.take(), vec![[Inactive, Active]]);
+        assert_eq!(events.take(), vec![[Inactive, Active, Inactive]]);
     }
 
     #[test]
@@ -626,7 +799,7 @@ mod tests {
         let (_clock, _events, extensions) = setup();
         extensions.report(1, Browser::Chrome, true);
         extensions.report(1, Browser::Chrome, false);
-        assert_eq!(states(&extensions), [NoSiteAccess, Inactive]);
+        assert_eq!(states(&extensions), [NoSiteAccess, Inactive, Inactive]);
     }
 
     #[test]
@@ -635,18 +808,26 @@ mod tests {
         extensions.report(1, Browser::Chrome, true);
         clock.advance(89_999);
         extensions.expire();
-        assert_eq!(states(&extensions), [Active, Inactive]);
+        assert_eq!(states(&extensions), [Active, Inactive, Inactive]);
         extensions.report(1, Browser::Chrome, true);
         clock.advance(89_999);
         extensions.expire();
-        assert_eq!(states(&extensions), [Active, Inactive], "repeated");
+        assert_eq!(
+            states(&extensions),
+            [Active, Inactive, Inactive],
+            "repeated"
+        );
         clock.advance(1);
         extensions.expire();
-        assert_eq!(states(&extensions), [Inactive, Inactive], "expired");
+        assert_eq!(
+            states(&extensions),
+            [Inactive, Inactive, Inactive],
+            "expired"
+        );
         assert_eq!(extensions.inactive_since(Browser::Chrome), at(179_999));
         assert_eq!(
             events.take(),
-            vec![[Active, Inactive], [Inactive, Inactive]]
+            vec![[Active, Inactive, Inactive], [Inactive, Inactive, Inactive]]
         );
     }
 }

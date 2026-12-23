@@ -319,7 +319,8 @@ pub struct BlockEvent {
     pub target: String,
 }
 
-/// A browser the extension supports. On the wire `"chrome"` or `"edge"`.
+/// A browser the extension supports. On the wire `"chrome"`, `"edge"` or
+/// `"brave"`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Browser {
@@ -327,11 +328,13 @@ pub enum Browser {
     Chrome,
     /// Microsoft Edge.
     Edge,
+    /// Brave, which reads Chrome's native messaging hosts.
+    Brave,
 }
 
 impl Browser {
     /// Every supported browser, in the order the service lists them.
-    pub const ALL: [Self; 2] = [Self::Chrome, Self::Edge];
+    pub const ALL: [Self; 3] = [Self::Chrome, Self::Edge, Self::Brave];
 }
 
 /// What the service knows of a browser's extension. On the wire

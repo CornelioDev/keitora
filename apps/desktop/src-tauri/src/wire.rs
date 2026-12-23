@@ -271,6 +271,8 @@ pub enum Browser {
     Chrome,
     /// Microsoft Edge.
     Edge,
+    /// Brave.
+    Brave,
 }
 
 /// What the service knows of a browser's extension.
@@ -323,7 +325,7 @@ pub enum ServiceEvent {
     },
     /// The extension status of a browser changed.
     ExtensionStatusChanged {
-        /// The status of each supported browser, Chrome then Edge.
+        /// The status of each supported browser, Chrome, Edge, then Brave.
         browsers: Vec<BrowserStatus>,
     },
 }
@@ -543,7 +545,7 @@ mod tests {
 
     #[test]
     fn extension_statuses_have_the_protocol_s_shape() {
-        for browser in [IpcBrowser::Chrome, IpcBrowser::Edge] {
+        for browser in IpcBrowser::ALL {
             for status in [
                 IpcExtensionState::Active,
                 IpcExtensionState::NoSiteAccess,

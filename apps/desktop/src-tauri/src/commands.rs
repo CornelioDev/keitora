@@ -257,9 +257,9 @@ pub(crate) async fn update_settings(
     done(&send(&client, payload).await?)
 }
 
-/// The extension status of each supported browser, Chrome then Edge. The
-/// app only reads it: no command reports for a browser, which only the
-/// extension's host may do.
+/// The extension status of each supported browser, Chrome, Edge, then
+/// Brave. The app only reads it: no command reports for a browser, which
+/// only the extension's host may do.
 #[tauri::command]
 pub(crate) async fn get_extension_status(
     client: State<'_, Client>,
