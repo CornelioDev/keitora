@@ -446,10 +446,12 @@ fn sid_text(bytes: &[u8]) -> String {
     for part in bytes
         .get(8..)
         .expect("sub-authorities")
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .take(count)
     {
-        let value = u32::from_le_bytes(part.try_into().expect("four bytes"));
+        let value = u32::from_le_bytes(*part);
         let _ = write!(text, "-{value}");
     }
     text
