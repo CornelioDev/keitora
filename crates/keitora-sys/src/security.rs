@@ -3,8 +3,8 @@
 //! Security descriptors, built from text in the Security Descriptor
 //! Definition Language (SDDL); access tokens: whose a process is, in which
 //! session it runs and whom it makes the owner of what it creates; who owns
-//! a file and its DACL; and who owns a kernel object, such as a pipe, open
-//! by handle.
+//! a file and its DACL, read by path or by handle, and setting a DACL by
+//! handle; and who owns a kernel object, such as a pipe, open by handle.
 
 use std::ffi::c_void;
 use std::io;
@@ -20,8 +20,9 @@ use windows_sys::Win32::Security::Authorization::{
 };
 use windows_sys::Win32::Security::{
     ACL, DACL_SECURITY_INFORMATION, GROUP_SECURITY_INFORMATION, GetTokenInformation,
-    OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, TOKEN_OWNER,
-    TOKEN_QUERY, TOKEN_USER, TokenOwner, TokenSessionId, TokenUser,
+    OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES,
+    SetKernelObjectSecurity, TOKEN_OWNER, TOKEN_QUERY, TOKEN_USER, TokenOwner, TokenSessionId,
+    TokenUser,
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
@@ -365,6 +366,88 @@ pub fn file_security(path: &Path) -> io::Result<FileSecurity> {
     read
 }
 
+/// The owner and the DACL of the file or directory `handle` refers to, from
+/// `GetSecurityInfo` (`SE_FILE_OBJECT`, owner and DACL only). The handle
+/// needs `READ_CONTROL`.
+///
+/// Unlike [`file_security`], which opens the file again by its path, it
+/// reads the very object the handle holds open: a file swapped, renamed or
+/// replaced by a link after the handle was opened isn't what is read.
+///
+/// # Errors
+///
+/// Returns the Win32 error, such as `ERROR_ACCESS_DENIED` for a handle
+/// without `READ_CONTROL`, or an error if the descriptor has no owner or
+/// Windows can't turn its SID into text.
+pub fn handle_file_security(handle: BorrowedHandle<'_>) -> io::Result<FileSecurity> {
+    let mut owner: PSID = ptr::null_mut();
+    let mut dacl: *mut ACL = ptr::null_mut();
+    let mut descriptor: PSECURITY_DESCRIPTOR = ptr::null_mut();
+    // SAFETY: `handle` is open for the call; `owner`, `dacl` and
+    // `descriptor` are valid places for the pointers Windows returns, and the
+    // group and SACL, not asked for, are passed as null.
+    let error = unsafe {
+        GetSecurityInfo(
+            handle.as_raw_handle(),
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+            &raw mut owner,
+            ptr::null_mut(),
+            &raw mut dacl,
+            ptr::null_mut(),
+            &raw mut descriptor,
+        )
+    };
+    if error != ERROR_SUCCESS {
+        return Err(io::Error::from_raw_os_error(
+            i32::try_from(error).unwrap_or(i32::MAX),
+        ));
+    }
+    if descriptor.is_null() {
+        return Err(io::Error::other(
+            "GetSecurityInfo returned no security descriptor",
+        ));
+    }
+    let read = read_owner_and_dacl(owner, dacl);
+    // SAFETY: `descriptor` came from `GetSecurityInfo`, which documents
+    // `LocalFree` as the way to free it, and it is freed once, here, after
+    // the last use of `owner` and `dacl`, which point into it.
+    let _ = unsafe { LocalFree(descriptor) };
+    read
+}
+
+/// Replaces the DACL of the object `handle` refers to with the DACL of
+/// `descriptor`, from `SetKernelObjectSecurity` (`DACL_SECURITY_INFORMATION`
+/// only). The handle needs `WRITE_DAC`.
+///
+/// The DACL is written as given, with its control flags: protected (`P` in
+/// SDDL) or not, auto-inherited (`AI`) or not, and each ACE's flags,
+/// `INHERITED_ACE` (`ID`) included. Nothing is inherited from the object's
+/// parent, and nothing is propagated to its children: a caller that changes
+/// a folder's inheritable ACEs sets its children itself. The owner, group
+/// and SACL are left as they are.
+///
+/// # Errors
+///
+/// Returns the Win32 error, such as `ERROR_ACCESS_DENIED` for a handle
+/// without `WRITE_DAC`.
+pub fn set_dacl(handle: BorrowedHandle<'_>, descriptor: &SecurityDescriptor) -> io::Result<()> {
+    // SAFETY: `handle` is open for the call, and `descriptor.raw` is a valid
+    // self-relative security descriptor that `descriptor` keeps alive past
+    // the call, which only reads it.
+    let set = unsafe {
+        SetKernelObjectSecurity(
+            handle.as_raw_handle(),
+            DACL_SECURITY_INFORMATION,
+            descriptor.raw,
+        )
+    };
+    if set == FALSE {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 /// Who owns a kernel object and its primary group, as [`object_owner`]
 /// reads them.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -696,5 +779,44 @@ mod tests {
         let first = current_process_sid().expect("a SID");
         let second = current_process_sid().expect("a SID");
         assert_eq!(first, second);
+    }
+    #[test]
+    fn a_dacl_set_by_handle_is_written_as_given_and_read_back_by_handle() {
+        use std::os::windows::io::AsHandle as _;
+
+        use crate::file_system::{ItselfAccess, open_itself};
+
+        let root =
+            std::env::temp_dir().join(format!("keitora-sys-set-dacl-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("creates the folder");
+        let file = root.join("file.txt");
+        std::fs::write(&file, b"x").expect("writes the file");
+        let sid = current_process_sid().expect("a SID");
+        // An ACE flagged as inherited (`ID`) keeps its flag: nothing is
+        // recomputed from the parent.
+        let descriptor =
+            SecurityDescriptor::from_sddl(&format!("D:(A;ID;FA;;;{sid})")).expect("valid SDDL");
+        let read = open_itself(&file, ItselfAccess::ChangeDacl).and_then(|held| {
+            set_dacl(held.as_handle(), &descriptor)?;
+            handle_file_security(held.as_handle())
+        });
+        let by_path = file_security(&file);
+        let without_write_dac = open_itself(&file, ItselfAccess::ReadSecurity)
+            .and_then(|held| set_dacl(held.as_handle(), &descriptor));
+        let _ = std::fs::remove_dir_all(&root);
+
+        let read = read.expect("sets and reads the DACL");
+        assert_eq!(read.owner, sid, "the owner is left as it was");
+        let dacl = read.dacl.clone().expect("a DACL");
+        assert_eq!(u16::from_le_bytes([dacl[4], dacl[5]]), 1, "{dacl:?}");
+        // ACCESS_ALLOWED_ACE_TYPE, INHERITED_ACE, FILE_ALL_ACCESS.
+        assert_eq!(dacl.get(8..14), Some(&[0, 0x10, 36, 0, 0xFF, 0x01][..]));
+        assert_eq!(by_path.expect("reads by path"), read);
+        // ERROR_ACCESS_DENIED
+        assert_eq!(
+            without_write_dac.expect_err("no WRITE_DAC").raw_os_error(),
+            Some(5)
+        );
     }
 }
