@@ -51,9 +51,9 @@ export const commands = {
 	/** One page of the sites and applications that were blocked, newest first. */
 	getBlockEvents: (page: PageRequest, options?: InvokeOptions) => __TAURI_INVOKE<Page_Serialize<BlockEvent>>("get_block_events", { page }, options),
 	/**
-	 * The extension status of each supported browser, Chrome then Edge. The
-	 * app only reads it: no command reports for a browser, which only the
-	 * extension's host may do.
+	 * The extension status of each supported browser, Chrome, Edge, then
+	 * Brave. The app only reads it: no command reports for a browser, which
+	 * only the extension's host may do.
 	 */
 	getExtensionStatus: (options?: InvokeOptions) => __TAURI_INVOKE<BrowserStatus[]>("get_extension_status", undefined, options),
 	/**
@@ -247,7 +247,9 @@ export type Browser =
 /**  Google Chrome. */
 "chrome" | 
 /**  Microsoft Edge. */
-"edge";
+"edge" | 
+/**  Brave. */
+"brave";
 
 /**  One browser and the status of its extension. */
 export type BrowserStatus = {
@@ -469,7 +471,7 @@ id: string } |
 outcome: Outcome } | 
 /**  The extension status of a browser changed. */
 { type: "extension_status_changed"; 
-/**  The status of each supported browser, Chrome then Edge. */
+/**  The status of each supported browser, Chrome, Edge, then Brave. */
 browsers: BrowserStatus[] };
 
 /**
@@ -496,7 +498,7 @@ id: string } |
 outcome: Outcome } | 
 /**  The extension status of a browser changed. */
 { type: "extension_status_changed"; 
-/**  The status of each supported browser, Chrome then Edge. */
+/**  The status of each supported browser, Chrome, Edge, then Brave. */
 browsers: BrowserStatus[] };
 
 /**  What the service reports about the session. */

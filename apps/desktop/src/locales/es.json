@@ -345,11 +345,13 @@
   "extension": {
     "browsers": {
       "chrome": "Google Chrome",
-      "edge": "Microsoft Edge"
+      "edge": "Microsoft Edge",
+      "brave": "Brave"
     },
     "shortBrowsers": {
       "chrome": "Chrome",
-      "edge": "Edge"
+      "edge": "Edge",
+      "brave": "Brave"
     },
     "status": {
       "active": "Extensión activa",
