@@ -50,6 +50,14 @@
 //! [`DEV_POLICY_ROOT_ENV`], which no browser reads
 //! ([`PolicyRoot::from_dev_env`]).
 //!
+//! Chromium-based browsers don't watch their policy keys: a running one
+//! reads them again on Group Policy's machine notification, or on a timer of
+//! about 15 minutes. So after [`BrowserPolicies::apply_counted`] or
+//! [`BrowserPolicies::restore_counted`] changed a value of the machine's
+//! ([`BrowserPolicies::is_machine_wide`]), the service asks Windows to
+//! refresh Group Policy (`keitora_sys::group_policy`, from
+//! [`crate::runtime`]).
+//!
 //! No client chooses any of this: no IPC message reaches this module.
 
 use std::fmt;
@@ -264,6 +272,35 @@ fn collect(mut failures: Vec<PolicyError>) -> Result<(), PolicyError> {
             failures.push(last);
             Err(PolicyError::Several(failures))
         }
+    }
+}
+
+/// What [`BrowserPolicies::apply_counted`] or
+/// [`BrowserPolicies::restore_counted`] did.
+#[derive(Debug)]
+pub struct Outcome {
+    /// How many session values it changed in the registry.
+    pub changed: usize,
+    /// `Ok`, or what failed, as [`BrowserPolicies::apply`] and
+    /// [`BrowserPolicies::restore`] return it.
+    pub result: Result<(), PolicyError>,
+}
+
+/// The [`Outcome`] of one result per session value: `Ok(true)` for a value
+/// changed.
+fn tally(results: impl Iterator<Item = Result<bool, PolicyError>>) -> Outcome {
+    let mut changed = 0_usize;
+    let mut failures = Vec::new();
+    for result in results {
+        match result {
+            Ok(true) => changed = changed.saturating_add(1),
+            Ok(false) => {}
+            Err(error) => failures.push(error),
+        }
+    }
+    Outcome {
+        changed,
+        result: collect(failures),
     }
 }
 
@@ -508,6 +545,14 @@ impl BrowserPolicies {
         &self.root
     }
 
+    /// Whether they are the machine's own, under `HKEY_LOCAL_MACHINE`,
+    /// which the browsers read: only then does a change need a Group Policy
+    /// refresh to reach running browsers.
+    #[must_use]
+    pub fn is_machine_wide(&self) -> bool {
+        self.root == PolicyRoot::local_machine()
+    }
+
     /// Sets every session value that doesn't already meet its target,
     /// recording its earlier state first unless a record is already there.
     /// If the record can't be written, the value is set anyway, which is
@@ -518,15 +563,18 @@ impl BrowserPolicies {
     ///
     /// If a value couldn't be read or set; every other value is still set.
     pub fn apply(&self) -> Result<(), PolicyError> {
-        let failures = SESSION_VALUES
-            .iter()
-            .filter_map(|value| self.apply_one(value).err())
-            .collect();
-        collect(failures)
+        self.apply_counted().result
     }
 
-    /// Sets `value` unless it already meets its target.
-    fn apply_one(&self, value: &SessionValue) -> Result<(), PolicyError> {
+    /// [`BrowserPolicies::apply`], telling how many values it set.
+    #[must_use]
+    pub fn apply_counted(&self) -> Outcome {
+        tally(SESSION_VALUES.iter().map(|value| self.apply_one(value)))
+    }
+
+    /// Sets `value` unless it already meets its target. Returns whether it
+    /// set it.
+    fn apply_one(&self, value: &SessionValue) -> Result<bool, PolicyError> {
         let key = value.key();
         let current = match self.root.open(&key, Access::Read)? {
             Some(browser) => browser
@@ -539,7 +587,7 @@ impl BrowserPolicies {
             None => None,
         };
         if value.is_met_by(current.as_ref()) {
-            return Ok(());
+            return Ok(false);
         }
         let earlier = current.map_or(Earlier::Absent, Earlier::Present);
         let recorded = match self.record(value, &earlier) {
@@ -571,7 +619,7 @@ impl BrowserPolicies {
                 );
             }
         }
-        set
+        set.map(|()| true)
     }
 
     /// Records `earlier` as `value`'s state before the service changed it,
@@ -621,18 +669,27 @@ impl BrowserPolicies {
     /// If a value couldn't be put back, or its record is damaged; its record
     /// is kept, and every other value is still put back.
     pub fn restore(&self) -> Result<(), PolicyError> {
-        let Some(record) = self.root.open(RECORD_KEY, Access::ReadWrite)? else {
-            return Ok(());
-        };
-        let failures = SESSION_VALUES
-            .iter()
-            .filter_map(|value| self.restore_one(&record, value).err())
-            .collect();
-        collect(failures)
+        self.restore_counted().result
     }
 
-    /// Puts back `value` if `record` has it, then forgets it.
-    fn restore_one(&self, record: &Key, value: &SessionValue) -> Result<(), PolicyError> {
+    /// [`BrowserPolicies::restore`], telling how many values it changed.
+    #[must_use]
+    pub fn restore_counted(&self) -> Outcome {
+        let record = match self.root.open(RECORD_KEY, Access::ReadWrite) {
+            Ok(Some(record)) => record,
+            Ok(None) => return tally(std::iter::empty()),
+            Err(error) => return tally(std::iter::once(Err(error))),
+        };
+        tally(
+            SESSION_VALUES
+                .iter()
+                .map(|value| self.restore_one(&record, value)),
+        )
+    }
+
+    /// Puts back `value` if `record` has it, then forgets it. Returns
+    /// whether that changed the value.
+    fn restore_one(&self, record: &Key, value: &SessionValue) -> Result<bool, PolicyError> {
         let name = value.record_name();
         let failed = |action, source| PolicyError::Registry {
             action,
@@ -643,7 +700,7 @@ impl BrowserPolicies {
             .query(&name)
             .map_err(|source| failed("read", source))?
         else {
-            return Ok(());
+            return Ok(false);
         };
         let earlier =
             Earlier::decode(&raw).ok_or_else(|| PolicyError::DamagedRecord(name.clone()))?;
@@ -653,25 +710,25 @@ impl BrowserPolicies {
             key: format!(r"{key}\{}", value.name),
             source,
         };
-        match earlier {
-            Earlier::Absent => {
-                if let Some(browser) = self.root.open(&key, Access::ReadWrite)? {
-                    browser
-                        .delete_value(value.name)
-                        .map_err(|source| put_back("delete", source))?;
-                }
-            }
+        let changed = match earlier {
+            Earlier::Absent => match self.root.open(&key, Access::ReadWrite)? {
+                Some(browser) => browser
+                    .delete_value(value.name)
+                    .map_err(|source| put_back("delete", source))?,
+                None => false,
+            },
             Earlier::Present(original) => {
                 self.root
                     .create(&key)?
                     .set(value.name, &original)
                     .map_err(|source| put_back("put back", source))?;
+                true
             }
-        }
+        };
         record
             .delete_value(&name)
             .map_err(|source| failed("delete", source))?;
-        Ok(())
+        Ok(changed)
     }
 
     /// Adds the extension to the force-install list of each browser whose
@@ -762,6 +819,33 @@ mod tests {
             PolicyRoot::local_machine().to_string(),
             "HKEY_LOCAL_MACHINE"
         );
+    }
+
+    #[test]
+    fn only_the_local_machine_is_machine_wide() {
+        assert!(BrowserPolicies::new(PolicyRoot::local_machine()).is_machine_wide());
+        assert!(!BrowserPolicies::new(PolicyRoot::console(None)).is_machine_wide());
+    }
+
+    #[test]
+    fn an_outcome_counts_the_values_changed_and_keeps_every_failure() {
+        let outcome = tally(
+            [
+                Ok(true),
+                Ok(false),
+                Err(PolicyError::InvalidExtensionId),
+                Ok(true),
+            ]
+            .into_iter(),
+        );
+        assert_eq!(outcome.changed, 2);
+        assert!(matches!(
+            outcome.result,
+            Err(PolicyError::InvalidExtensionId)
+        ));
+        let nothing = tally(std::iter::empty());
+        assert_eq!(nothing.changed, 0);
+        assert!(nothing.result.is_ok());
     }
 
     #[test]

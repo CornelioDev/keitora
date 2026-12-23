@@ -46,7 +46,9 @@
 //!    engine exists, what an earlier run left set stays set: a session it
 //!    restores may block a website, and is then never left without them.
 //!    A failure is logged and tried again every [`POLICY_RETRY`]; it never
-//!    changes the session.
+//!    changes the session. After a change to the machine's policies, never
+//!    under `--console`, it asks Windows to refresh Group Policy, on a
+//!    thread of its own, so that running browsers read them at once.
 //! 5. When told to stop, it closes the pipe, stops the monitor and saves a
 //!    last checkpoint. The browser policies stay as they are: a session the
 //!    next start restores keeps them, and otherwise that start puts them
@@ -64,8 +66,9 @@
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
-use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::thread;
 use std::time::Duration;
 
 use keitora_core::clock::Clock;
@@ -428,6 +431,10 @@ struct PolicyKeeper {
     aim: Option<bool>,
     /// When to try again after the last attempt failed.
     retry: Retry,
+    /// What asks Windows to refresh Group Policy after a change, for the
+    /// machine's own policies only: `None` under `--console`, whose root no
+    /// browser reads.
+    refresher: Option<GroupPolicyRefresher>,
 }
 
 impl PolicyKeeper {
@@ -442,17 +449,21 @@ impl PolicyKeeper {
                 error_chain(&error)
             );
         }
+        let refresher = policies.is_machine_wide().then(GroupPolicyRefresher::start);
         Self {
             policies,
             aim: None,
             retry: Retry::default(),
+            refresher,
         }
     }
 
     /// Sets the policies if `hold`, puts them back otherwise, when that
     /// changed since the last attempt, or when the last attempt failed and
     /// [`POLICY_RETRY`] has passed. Only the first failure of a row is
-    /// logged as a warning.
+    /// logged as a warning. If that changed a value of the machine's
+    /// policies, even when another failed, it asks Windows to refresh Group
+    /// Policy, off the main loop, so that running browsers read them at once.
     fn follow(&mut self, hold: bool) {
         if self.aim == Some(hold) {
             if self.retry.failures == 0 || !self.retry.is_due() {
@@ -462,12 +473,17 @@ impl PolicyKeeper {
             self.retry.succeeded();
         }
         self.aim = Some(hold);
-        let (done, result) = if hold {
-            ("set", self.policies.apply())
+        let (done, outcome) = if hold {
+            ("set", self.policies.apply_counted())
         } else {
-            ("put back", self.policies.restore())
+            ("put back", self.policies.restore_counted())
         };
-        match result {
+        if outcome.changed > 0
+            && let Some(refresher) = &self.refresher
+        {
+            refresher.request();
+        }
+        match outcome.result {
             Ok(()) if self.retry.failures > 0 => {
                 tracing::info!(
                     failures = self.retry.failures,
@@ -492,6 +508,74 @@ impl PolicyKeeper {
                 self.retry.failed(POLICY_RETRY);
             }
         }
+    }
+}
+
+/// Asks Windows to refresh the computer's Group Policy on a thread of its
+/// own, after the service changed the machine's browser policies (T-5.1).
+///
+/// Chromium-based browsers don't watch their policy keys: they read them
+/// again on Group Policy's machine notification, or on a timer of about 15
+/// minutes, so without a refresh a running browser could go on without the
+/// session's policies for most of a focus block. The refresh is a
+/// synchronous call to the Group Policy service, so it runs on this thread,
+/// never on the main loop. At most one request waits, as a refresh reads the
+/// policies as they are when it runs. A failure is logged and changes
+/// nothing else: the policies are already written, and the browsers read
+/// them at their next start or timer.
+#[derive(Debug)]
+struct GroupPolicyRefresher {
+    /// Where the requests go; `None` if the thread couldn't start, and then
+    /// the refresh runs on the caller's thread.
+    requests: Option<SyncSender<()>>,
+}
+
+impl GroupPolicyRefresher {
+    /// Starts the thread, or falls back to refreshing on the caller's
+    /// thread if it can't, which is logged.
+    fn start() -> Self {
+        let (requests, received) = mpsc::sync_channel::<()>(1);
+        let spawned = thread::Builder::new()
+            .name("group policy refresh".to_owned())
+            .spawn(move || {
+                // Ends once the keeper, and with it the sender, is dropped.
+                while received.recv().is_ok() {
+                    refresh_group_policy();
+                }
+            });
+        match spawned {
+            Ok(_) => Self {
+                requests: Some(requests),
+            },
+            Err(error) => {
+                tracing::warn!(
+                    "couldn't start the thread that refreshes Group Policy after the browser                      policies change, so the service's main loop refreshes it: {}",
+                    error_chain(&error)
+                );
+                Self { requests: None }
+            }
+        }
+    }
+
+    /// Asks for a refresh, without waiting for it.
+    fn request(&self) {
+        match self.requests.as_ref().map(|requests| requests.try_send(())) {
+            // Sent, or a refresh that hasn't started yet is already asked
+            // for, which reads the policies as they will be.
+            Some(Ok(()) | Err(TrySendError::Full(()))) => {}
+            Some(Err(TrySendError::Disconnected(()))) | None => refresh_group_policy(),
+        }
+    }
+}
+
+/// Asks Windows to refresh the computer's Group Policy, and logs a failure.
+fn refresh_group_policy() {
+    match keitora_sys::group_policy::refresh_machine_policy() {
+        Ok(()) => tracing::debug!("asked Windows to refresh Group Policy for the browser policies"),
+        Err(error) => tracing::warn!(
+            "couldn't ask Windows to refresh Group Policy, so running browsers may read the              changed browser policies only at their next start or within about 15 minutes: {}",
+            error_chain(&error)
+        ),
     }
 }
 
@@ -874,6 +958,10 @@ mod tests {
         let root = PolicyRoot::current_user("Software\0Keitora-test").expect("no empty part");
         let mut keeper = PolicyKeeper::start(root);
         assert_eq!(keeper.aim, None, "nothing is done until told");
+        assert!(
+            keeper.refresher.is_none(),
+            "only the machine's own policies refresh Group Policy"
+        );
 
         keeper.follow(true);
         assert_eq!((keeper.aim, keeper.retry.failures), (Some(true), 1));
