@@ -12,7 +12,9 @@
   mockups (docs/assets/mockups).
 
   At the bottom, the blocking service's status (docs/ui-stack.md,
-  "Window"), in a live region so that a screen reader announces a change.
+  "Window"), in a live region so that a screen reader announces a change,
+  and under it each browser's extension status (T-4.6), one row per
+  browser, in a live region too.
 -->
 <script setup lang="ts">
 import {
@@ -38,6 +40,11 @@ import {
   SidebarMenuItem,
 } from "@/components/ui/sidebar";
 import {
+  EXTENSION_STATUS_DOT,
+  EXTENSION_STATUS_KEY,
+  useExtensionStatus,
+} from "@/composables/useExtensionStatus";
+import {
   SERVICE_STATUS_DOT,
   useServiceStatus,
 } from "@/composables/useServiceStatus";
@@ -45,6 +52,7 @@ import {
 const { t } = useI18n();
 const route = useRoute();
 const serviceStatus = useServiceStatus();
+const extensionRows = useExtensionStatus();
 
 // Development builds add a link to the component gallery at the bottom.
 // Production builds replace `import.meta.env.DEV` with `false` and drop the
@@ -114,6 +122,33 @@ const items = computed(() => [
         />
         <span>{{ t(`sidebar.service.${serviceStatus}`) }}</span>
       </p>
+      <ul
+        :aria-label="t('sidebar.extension.label')"
+        aria-live="polite"
+        class="flex flex-col gap-1"
+      >
+        <li
+          v-for="row in extensionRows"
+          :key="row.browser"
+          class="text-foreground/65 flex items-center gap-2 px-2 py-1 text-sm"
+        >
+          <span
+            class="size-2 shrink-0 rounded-full"
+            :class="EXTENSION_STATUS_DOT[row.status]"
+            aria-hidden="true"
+          />
+          <span>
+            {{
+              t("sidebar.extension.row", {
+                browser: t(`extension.shortBrowsers.${row.browser}`),
+                status: t(
+                  `extension.status.${EXTENSION_STATUS_KEY[row.status]}`,
+                ),
+              })
+            }}
+          </span>
+        </li>
+      </ul>
       <component :is="devGalleryLink" v-if="devGalleryLink" />
     </SidebarFooter>
   </Sidebar>

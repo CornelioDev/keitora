@@ -5,7 +5,8 @@
 //!
 //! The browser extension is untrusted (docs/threat-model.md): each of its
 //! messages is decoded by `keitora-ipc`, and only the read-only requests
-//! the extension needs reach the service, re-encoded by `keitora-ipc` so
+//! the extension needs reach the service, with its heartbeat
+//! (`report_extension`), re-encoded by `keitora-ipc` so
 //! that nothing the extension wrote passes through as it is. The service is
 //! trusted once the host has checked who serves its pipe, so its frames
 //! reach the browser unchanged, as long as the browser accepts their size.
@@ -31,13 +32,19 @@ pub(crate) enum FromBrowser {
 }
 
 /// Whether the extension may send `request` to the service: only the
-/// requests that read the session state and blocklists, and the
-/// subscription to events. Every other request, including any a later
-/// version of the protocol adds, is refused.
+/// requests that read the session state and blocklists, the subscription
+/// to events, and the extension's heartbeat, `report_extension`, re-encoded
+/// with nothing but its `site_access` (the service tells the browser from
+/// the process tree, never from the message). Every other request,
+/// including `get_extension_status` and any a later version of the
+/// protocol adds, is refused.
 fn is_allowed(request: &Request) -> bool {
     matches!(
         request,
-        Request::GetState | Request::GetBlocklist { .. } | Request::Subscribe
+        Request::GetState
+            | Request::GetBlocklist { .. }
+            | Request::Subscribe
+            | Request::ReportExtension { .. }
     )
 }
 
@@ -140,6 +147,7 @@ mod tests {
         for payload in [
             r#"{"type":"get_blocklist","id":"work"}"#,
             r#"{"type":"subscribe"}"#,
+            r#"{"type":"report_extension","site_access":false}"#,
         ] {
             let body = format!(r#"{{"v":1,"id":"r-2","kind":"request","payload":{payload}}}"#);
             assert!(
@@ -156,6 +164,7 @@ mod tests {
             r#"{"type":"skip_break"}"#,
             r#"{"type":"delete_blocklist","id":"work"}"#,
             r#"{"type":"list_installed_apps","page":{"offset":0,"limit":10}}"#,
+            r#"{"type":"get_extension_status"}"#,
         ] {
             let body = format!(r#"{{"v":1,"id":"r-3","kind":"request","payload":{payload}}}"#);
             assert_eq!(

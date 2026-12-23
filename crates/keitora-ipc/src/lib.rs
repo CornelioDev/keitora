@@ -52,9 +52,9 @@ pub use error::{DecodeError, LockReason, ProtocolError, ValidationKind};
 pub use frame::{FrameReader, MAX_FRAME_LEN};
 pub use message::{Envelope, Event, Message, PROTOCOL_VERSION, Request, Response};
 pub use types::{
-    BlockEvent, BlocklistSummary, HistoryEntry, HistoryRange, InstalledApp, MAX_PAGE_LIMIT,
-    MAX_STOP_TEXT_BYTES, MessageId, Outcome, PageRequest, Phase, SessionState, Settings,
-    TargetKind, ValidatedBlocklist,
+    BlockEvent, BlocklistSummary, Browser, BrowserStatus, ExtensionState, HistoryEntry,
+    HistoryRange, InstalledApp, MAX_PAGE_LIMIT, MAX_STOP_TEXT_BYTES, MessageId, Outcome,
+    PageRequest, Phase, SessionState, Settings, TargetKind, ValidatedBlocklist,
 };
 
 #[cfg(test)]

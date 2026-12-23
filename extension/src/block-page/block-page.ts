@@ -16,12 +16,14 @@
 import {
   BLOCK_STATE,
   type BlockState,
+  type NoStateReason,
   type Phase,
   blockedHost,
   formatClock,
   formatTimeOfDay,
   isFromServiceWorker,
   isStateMessage,
+  parseReason,
   parseState,
   remainingAt,
 } from "./block-state";
@@ -34,6 +36,15 @@ const PHASE_KEYS: Record<Phase, string> = {
   focus: "blockPagePhaseFocus",
   short_break: "blockPagePhaseShortBreak",
   long_break: "blockPagePhaseLongBreak",
+};
+
+/**
+ * What the page says when there is no state to show, by the reason the
+ * worker gave (T-4.6, #252); without one it knows, `blockPageNoData`.
+ */
+const NO_STATE_KEYS: Record<NoStateReason, string> = {
+  idle: "blockPageIdle",
+  unreachable: "blockPageUnreachable",
 };
 
 /** The `chrome` APIs the page uses, which is as little as it needs. */
@@ -101,6 +112,8 @@ function show(id: string, visible: boolean): void {
 /** The page, which redraws itself whenever the state or the clock changes. */
 class BlockPage {
   private state: BlockState | null = null;
+  /** Why there is no state, when the worker said so. */
+  private reason: NoStateReason | null = null;
   private answered = false;
 
   constructor(
@@ -128,6 +141,7 @@ class BlockPage {
         }
         this.answered = true;
         this.state = parseState(message.state);
+        this.reason = parseReason(message);
         this.render();
       },
     );
@@ -153,6 +167,7 @@ class BlockPage {
     if (!this.answered) {
       this.answered = true;
       this.state = isStateMessage(answer) ? parseState(answer.state) : null;
+      this.reason = isStateMessage(answer) ? parseReason(answer) : null;
     }
     this.render();
   }
@@ -182,7 +197,7 @@ class BlockPage {
     show("session", state !== null);
     show("explanation", state !== null);
     show("no-data", state === null);
-    fill("no-data", state === null ? this.message("blockPageNoData") : "");
+    fill("no-data", state === null ? this.message(this.noStateKey()) : "");
     fill(
       "explanation",
       state === null ? "" : this.message("blockPageExplanation"),
@@ -210,6 +225,13 @@ class BlockPage {
       ]),
     );
     this.fillStrictNotice(this.strictNotice(state));
+  }
+
+  /** The message that says why there is no state to show. */
+  private noStateKey(): string {
+    return this.reason === null
+      ? "blockPageNoData"
+      : NO_STATE_KEYS[this.reason];
   }
 
   private fillStrictNotice(text: string): void {

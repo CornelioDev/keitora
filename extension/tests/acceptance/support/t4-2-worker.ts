@@ -62,6 +62,25 @@
 //     with Chrome's "Tabs cannot be edited right now (user may be dragging a
 //     tab)." (or set `lastError`), and are not recorded in `tabUpdates`.
 //
+// Added for T-4.6's heartbeat, with no new permission (`permissions` needs
+// none):
+//
+//   permissions.contains({ origins?, permissions? }[, callback]) ->
+//     Promise<boolean>: true only if every origin asked for is one the user
+//     grants now (exact match against the fake's `granted`, by
+//     default the manifest's `http://*/*` and `https://*/*`), and every API
+//     permission asked for is one of the manifest's. Every query is recorded
+//     in `permissionQueries`. `permissionFailure` makes it reject (or set
+//     `lastError`) or throw.
+//   permissions.onAdded, permissions.onRemoved: events whose listeners get
+//     `{ origins, permissions }`. `withholdSiteAccess(origins?)` and
+//     `grantSiteAccess(origins?)` change what is granted and fire them, as
+//     Chrome does when the user changes the extension's site access
+//     (Details -> Site access, "On click" or "On specific sites").
+//
+// The host answers `report_extension` with `ok`, as the service does for a
+// host the browser started.
+//
 // Tests drive navigations with `navigate` (below): a committed navigation
 // fires onBeforeNavigate, then onCommitted unless the worker already sent the
 // tab elsewhere; it involves no `declarativeNetRequest` request, as when a
@@ -604,6 +623,8 @@ export class NativeHostFake {
     switch (request.payload.type) {
       case "subscribe":
         return { type: "subscribed" };
+      case "report_extension":
+        return { type: "ok" };
       case "get_state":
         if (this.stateReply.kind === "silent") {
           return undefined;
@@ -740,10 +761,38 @@ function canonicalTabUrl(url: string): string {
   }
 }
 
+/** The host access the manifest asks for (`host_permissions`). */
+export const SITE_ORIGINS = ["http://*/*", "https://*/*"] as const;
+
+/** The API permissions the manifest asks for (`permissions`). */
+const MANIFEST_PERMISSIONS = [
+  "declarativeNetRequestWithHostAccess",
+  "nativeMessaging",
+  "webNavigation",
+];
+
+/** What `permissions.onAdded` and `onRemoved` tell their listeners. */
+export interface PermissionsChange {
+  origins: string[];
+  permissions: string[];
+}
+
 /** The `chrome` APIs the service worker is given. */
 export class ChromeWorkerFake {
   readonly host: NativeHostFake;
   readonly dnr: DnrFake;
+  /** The host access the user grants now; all of it unless a test changes it. */
+  readonly granted = new Set<string>(SITE_ORIGINS);
+  /** What the worker passed to every `permissions.contains`, in order. */
+  readonly permissionQueries: unknown[] = [];
+  /** How `permissions.contains` fails, if it does. */
+  permissionFailure: "reject" | "throw" | null = null;
+  readonly onPermissionsAdded = new EventFake<
+    (change: PermissionsChange) => void
+  >();
+  readonly onPermissionsRemoved = new EventFake<
+    (change: PermissionsChange) => void
+  >();
   /** Every message the worker passed to `runtime.sendMessage`, in order. */
   readonly pushes: unknown[] = [];
   /** Whether a page of the extension is open to receive `sendMessage`. */
@@ -812,6 +861,14 @@ export class ChromeWorkerFake {
         callback?: (tab?: { id: number; url: string }) => void,
       ): Promise<{ id: number; url: string }> | undefined;
     };
+    permissions: {
+      contains(
+        permissions: unknown,
+        callback?: (result?: boolean) => void,
+      ): Promise<boolean> | undefined;
+      onAdded: EventFake<(change: PermissionsChange) => void>;
+      onRemoved: EventFake<(change: PermissionsChange) => void>;
+    };
   };
 
   private lastError: { message: string } | undefined;
@@ -855,7 +912,80 @@ export class ChromeWorkerFake {
         update: (tabId, properties, callback) =>
           this.updateTab(tabId, properties, callback),
       },
+      permissions: {
+        contains: (permissions, callback) =>
+          this.containsPermissions(permissions, callback),
+        onAdded: this.onPermissionsAdded,
+        onRemoved: this.onPermissionsRemoved,
+      },
     };
+  }
+
+  /**
+   * The user withholds the extension's access to `origins` (both of the
+   * manifest's unless given), and `permissions.onRemoved` fires.
+   */
+  withholdSiteAccess(origins: readonly string[] = SITE_ORIGINS): void {
+    for (const origin of origins) {
+      this.granted.delete(origin);
+    }
+    const change = { origins: [...origins], permissions: [] };
+    for (const listener of [...this.onPermissionsRemoved.listeners]) {
+      listener(structuredClone(change));
+    }
+  }
+
+  /**
+   * The user gives the extension access to `origins` (both of the
+   * manifest's unless given), and `permissions.onAdded` fires.
+   */
+  grantSiteAccess(origins: readonly string[] = SITE_ORIGINS): void {
+    for (const origin of origins) {
+      this.granted.add(origin);
+    }
+    const change = { origins: [...origins], permissions: [] };
+    for (const listener of [...this.onPermissionsAdded.listeners]) {
+      listener(structuredClone(change));
+    }
+  }
+
+  private containsPermissions(
+    query: unknown,
+    callback?: (result?: boolean) => void,
+  ): Promise<boolean> | undefined {
+    this.permissionQueries.push(structuredClone(query));
+    if (this.permissionFailure === "throw") {
+      throw new Error("permissions.contains: extension context invalidated");
+    }
+    const failure =
+      this.permissionFailure === "reject"
+        ? "permissions.contains failed"
+        : undefined;
+    const { origins = [], permissions = [] } = (query ?? {}) as {
+      origins?: unknown[];
+      permissions?: unknown[];
+    };
+    const result =
+      origins.every(
+        (origin) => typeof origin === "string" && this.granted.has(origin),
+      ) &&
+      permissions.every(
+        (name) =>
+          typeof name === "string" && MANIFEST_PERMISSIONS.includes(name),
+      );
+    if (callback !== undefined) {
+      void Promise.resolve().then(() => {
+        if (failure !== undefined) {
+          this.lastError = { message: failure };
+        }
+        callback(failure === undefined ? result : undefined);
+        this.lastError = undefined;
+      });
+      return undefined;
+    }
+    return failure === undefined
+      ? Promise.resolve(result)
+      : Promise.reject(new Error(failure));
   }
 
   /** A tab at `url` is open in window `windowId` (1 unless given). */

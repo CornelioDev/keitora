@@ -263,6 +263,10 @@
       "checking": "Comprobando el servicio…",
       "running": "Servicio en ejecución",
       "notConnected": "Servicio no conectado"
+    },
+    "extension": {
+      "label": "Extensión del navegador",
+      "row": "{browser}: {status}"
     }
   },
   "tray": {
@@ -326,12 +330,32 @@
       "light": "Claro",
       "dark": "Oscuro"
     },
+    "browsers": {
+      "title": "Extensión del navegador",
+      "description": "Durante un enfoque que bloquea un sitio web, Keitora cierra el navegador cuya extensión no está funcionando o no llega a todos los sitios, para que no sirva de atajo."
+    },
     "service": {
       "title": "Servicio de bloqueo",
       "status": "Estado",
       "checking": "Comprobando…",
       "running": "En ejecución",
       "notConnected": "No conectado"
+    }
+  },
+  "extension": {
+    "browsers": {
+      "chrome": "Google Chrome",
+      "edge": "Microsoft Edge"
+    },
+    "shortBrowsers": {
+      "chrome": "Chrome",
+      "edge": "Edge"
+    },
+    "status": {
+      "active": "Extensión activa",
+      "noSiteAccess": "Sin acceso a los sitios",
+      "inactive": "Extensión inactiva",
+      "unknown": "Desconocido"
     }
   }
 }

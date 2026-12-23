@@ -13,6 +13,10 @@
 //! (`crates/keitora-ipc/tests/acceptance/wire_v1.json`), under the request's
 //! id, unless the test gives a handler of its own.
 //!
+//! The desktop app's acceptance tests include it too
+//! (`apps/desktop/src-tauri/tests/acceptance_t4_6.rs`, with
+//! `#[path = "../../../../crates/keitora-nmh/tests/acceptance_nmh/fake_service.rs"]`).
+//!
 //! This file is under `tests/acceptance_nmh/`, so it is an acceptance test
 //! (`**/tests/acceptance*`): only the QA engineer changes it, in a `test(`
 //! commit of its own.

@@ -37,7 +37,9 @@
 //!   real program is ever put on a blocklist or ended.
 //! - [`ConsoleService`]: `keitora-service --console --data-dir <data>`,
 //!   stopped cleanly (standard input closed) or killed, and killed when
-//!   dropped.
+//!   dropped. It takes the browsers to be programs no one else runs
+//!   ([`browser_prefix`], T-4.6) unless a test starts it with
+//!   [`ConsoleService::start_with_env`] and other development settings.
 //! - [`Client`]: a client of protocol v1 over the pipe, opened like every
 //!   client (`keitora_sys::named_pipe::open_client` with `CLIENT_ACCESS`),
 //!   with requests, raw lines and event subscriptions.
@@ -99,6 +101,22 @@ const DUMMY_ENV: &str = "KEITORA_E2E_DUMMY";
 
 /// How long a dummy runs unless something ends it.
 const DUMMY_LIFETIME: Duration = Duration::from_secs(60);
+
+/// What every development setting of the console service starts with.
+const DEV_ENV_PREFIX: &str = "KEITORA_DEV_";
+
+/// The development setting (T-4.6, debug builds only) that makes the console
+/// service take the browsers to be the programs named `<prefix>chrome.exe`
+/// and `<prefix>msedge.exe`, wherever they are, instead of `chrome.exe` and
+/// `msedge.exe`: for telling which browser runs the extension's host, and
+/// for ending a browser whose extension isn't active.
+pub(crate) const BROWSER_PREFIX_ENV: &str = "KEITORA_DEV_BROWSER_EXE_PREFIX";
+
+/// The prefix [`ConsoleService::start`] gives the browsers' file names:
+/// `zq-e2e-<process id>-`. No real program has such a name.
+pub(crate) fn browser_prefix() -> String {
+    format!("zq-e2e-{}-", std::process::id())
+}
 
 /// `ERROR_FILE_NOT_FOUND`: no server serves the pipe's name.
 const ERROR_FILE_NOT_FOUND: i32 = 2;
@@ -393,11 +411,26 @@ impl ConsoleService {
     /// `ProgramData` and its standard error in a file of the sandbox, once
     /// nothing else serves the pipe's name. It doesn't wait for the service
     /// to serve it: [`Client::connect`] does.
+    ///
+    /// The service takes the browsers to be the programs named
+    /// [`browser_prefix`] + `chrome.exe` and + `msedge.exe` (T-4.6), so that
+    /// no test ever ends the real Chrome or Edge of whoever runs it.
     pub(crate) async fn start(sandbox: &Sandbox) -> Self {
+        Self::start_with_env(sandbox, &[(BROWSER_PREFIX_ENV, browser_prefix())]).await
+    }
+
+    /// Like [`ConsoleService::start`], with exactly the development
+    /// settings `env` (`KEITORA_DEV_…` variables, read only by debug
+    /// builds): none of the caller's own `KEITORA_DEV_…` variables reach
+    /// the service, and without [`BROWSER_PREFIX_ENV`] the browsers are the
+    /// real `chrome.exe` and `msedge.exe`. A test that leaves the prefix out
+    /// must not start a session that blocks a website.
+    pub(crate) async fn start_with_env(sandbox: &Sandbox, env: &[(&str, String)]) -> Self {
         wait_until_the_pipe_is_free().await;
         let stderr = sandbox.next_stderr();
         let file = fs::File::create(&stderr).expect("creates the service's stderr file");
-        let child = Command::new(env!("CARGO_BIN_EXE_keitora-service"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_keitora-service"));
+        command
             .arg("--console")
             .arg("--data-dir")
             .arg(sandbox.data())
@@ -405,9 +438,19 @@ impl ConsoleService {
             .env("ALLUSERSPROFILE", sandbox.program_data())
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
-            .stderr(Stdio::from(file))
-            .spawn()
-            .expect("the service starts");
+            .stderr(Stdio::from(file));
+        for (name, _) in std::env::vars_os() {
+            if name
+                .to_str()
+                .is_some_and(|name| name.starts_with(DEV_ENV_PREFIX))
+            {
+                command.env_remove(&name);
+            }
+        }
+        for (name, value) in env {
+            command.env(name, value);
+        }
+        let child = command.spawn().expect("the service starts");
         Self { child, stderr }
     }
 

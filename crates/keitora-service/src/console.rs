@@ -24,6 +24,7 @@ use std::sync::mpsc::{self, Sender};
 use std::thread;
 
 use crate::data_dir::{console_data_dir, logs_dir};
+use crate::extension::ExtensionSettings;
 use crate::monitor::Owner;
 use crate::runtime::{self, StopReason};
 use crate::{error_chain, logging, print_error};
@@ -70,7 +71,10 @@ pub fn run(data_dir: Option<PathBuf>, dll_search_restricted: io::Result<()>) -> 
             None
         }
     };
-    runtime::run(&stop_requests, data_dir.ok().as_deref(), owner);
+    // The development settings of T-4.6 (which programs are the browsers,
+    // the grace, the reports' expiry), read in debug builds only.
+    let extension = ExtensionSettings::from_dev_env();
+    runtime::run(&stop_requests, data_dir.ok().as_deref(), owner, &extension);
 
     tracing::info!("stopped");
     ExitCode::SUCCESS

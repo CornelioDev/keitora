@@ -51,6 +51,12 @@ export const commands = {
 	/** One page of the sites and applications that were blocked, newest first. */
 	getBlockEvents: (page: PageRequest, options?: InvokeOptions) => __TAURI_INVOKE<Page_Serialize<BlockEvent>>("get_block_events", { page }, options),
 	/**
+	 * The extension status of each supported browser, Chrome then Edge. The
+	 * app only reads it: no command reports for a browser, which only the
+	 * extension's host may do.
+	 */
+	getExtensionStatus: (options?: InvokeOptions) => __TAURI_INVOKE<BrowserStatus[]>("get_extension_status", undefined, options),
+	/**
 	 * Opens the open-file dialog for an `.exe` file and resolves with its full
 	 * path, or `null` if the user cancelled or the dialog couldn't be shown.
 	 * 
@@ -235,6 +241,30 @@ export type Blocklist_Serialize = {
 	/**  Whether the list keeps blocking during breaks. */
 	block_during_breaks: boolean,
 };
+
+/**  A browser the extension supports. */
+export type Browser = 
+/**  Google Chrome. */
+"chrome" | 
+/**  Microsoft Edge. */
+"edge";
+
+/**  One browser and the status of its extension. */
+export type BrowserStatus = {
+	/**  The browser. */
+	browser: Browser,
+	/**  The status of its extension. */
+	status: ExtensionState,
+};
+
+/**  What the service knows of a browser's extension. */
+export type ExtensionState = 
+/**  The extension is connected and has site access. */
+"active" | 
+/**  The extension is connected, but the user withheld its site access. */
+"no_site_access" | 
+/**  The extension hasn't reported lately. */
+"inactive";
 
 /**  A finished session, as listed in the history. */
 export type HistoryEntry = {
@@ -436,7 +466,11 @@ id: string } |
 /**  The session ended. */
 { type: "session_ended"; 
 /**  How. */
-outcome: Outcome };
+outcome: Outcome } | 
+/**  The extension status of a browser changed. */
+{ type: "extension_status_changed"; 
+/**  The status of each supported browser, Chrome then Edge. */
+browsers: BrowserStatus[] };
 
 /**
  *  What the service tells the interface, under the Tauri event
@@ -459,7 +493,11 @@ id: string } |
 /**  The session ended. */
 { type: "session_ended"; 
 /**  How. */
-outcome: Outcome };
+outcome: Outcome } | 
+/**  The extension status of a browser changed. */
+{ type: "extension_status_changed"; 
+/**  The status of each supported browser, Chrome then Edge. */
+browsers: BrowserStatus[] };
 
 /**  What the service reports about the session. */
 export type SessionState = SessionState_Serialize | SessionState_Deserialize;

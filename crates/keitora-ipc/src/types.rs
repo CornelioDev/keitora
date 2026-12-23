@@ -319,5 +319,44 @@ pub struct BlockEvent {
     pub target: String,
 }
 
+/// A browser the extension supports. On the wire `"chrome"` or `"edge"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Browser {
+    /// Google Chrome.
+    Chrome,
+    /// Microsoft Edge.
+    Edge,
+}
+
+impl Browser {
+    /// Every supported browser, in the order the service lists them.
+    pub const ALL: [Self; 2] = [Self::Chrome, Self::Edge];
+}
+
+/// What the service knows of a browser's extension. On the wire
+/// `"active"`, `"no_site_access"` or `"inactive"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExtensionState {
+    /// At least one connection from the browser's extension last reported
+    /// site access on every http and https site.
+    Active,
+    /// The extension is connected, but the user has withheld its site
+    /// access, so it can't block sites.
+    NoSiteAccess,
+    /// No connection from the browser's extension has reported lately.
+    Inactive,
+}
+
+/// One browser and the status of its extension.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrowserStatus {
+    /// The browser.
+    pub browser: Browser,
+    /// The status of its extension.
+    pub status: ExtensionState,
+}
+
 #[cfg(test)]
 mod tests;

@@ -1089,10 +1089,27 @@ fn script() -> PathBuf {
         .join("register-nmh.ps1")
 }
 
+/// A `pwsh` command that shares nothing with the tests running beside it:
+/// without the inherited `PSModulePath`, and with its own module analysis
+/// cache. Many `pwsh` processes at once share that cache, and a race on it
+/// made `Test-Path` fail to load its dynamic parameters.
+fn isolated_pwsh() -> Command {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("acceptance_t4_1_pwsh");
+    fs::create_dir_all(&folder).expect("creates the module cache folder");
+    let mut command = Command::new("pwsh");
+    command.env_remove("PSModulePath").env(
+        "PSModuleAnalysisCachePath",
+        folder.join(format!("cache-{}-{n}", std::process::id())),
+    );
+    command
+}
+
 /// Runs the development script with `args`.
 fn run_script(args: &[OsString]) -> Output {
     assert!(script().is_file(), "{} doesn't exist", script().display());
-    Command::new("pwsh")
+    isolated_pwsh()
         .args(["-NoProfile", "-NonInteractive", "-File"])
         .arg(script())
         .args(args)
@@ -1106,7 +1123,7 @@ fn os(text: impl Into<OsString>) -> OsString {
 
 /// Runs `command` in PowerShell and returns what it printed, trimmed.
 fn pwsh(command: &str) -> String {
-    let output = Command::new("pwsh")
+    let output = isolated_pwsh()
         .args(["-NoProfile", "-NonInteractive", "-Command"])
         .arg(format!(
             "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); {command}"
@@ -1159,7 +1176,7 @@ impl TestRoot {
 
 impl Drop for TestRoot {
     fn drop(&mut self) {
-        let _ = Command::new("pwsh")
+        let _ = isolated_pwsh()
             .args(["-NoProfile", "-NonInteractive", "-Command"])
             .arg(format!(
                 "Remove-Item -LiteralPath '{}' -Recurse -Force -ErrorAction SilentlyContinue; \

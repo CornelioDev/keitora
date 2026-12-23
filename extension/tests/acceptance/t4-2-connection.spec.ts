@@ -45,7 +45,8 @@
 //      the_shipped_service_worker_starts_the_worker
 //      connects_to_the_keitora_native_host
 //      subscribes_and_reads_the_state_when_it_connects
-//      sends_only_valid_v1_requests_with_unique_ids
+//      sends_only_valid_v1_requests_with_unique_ids (amended in T-4.6, which
+//        adds the heartbeat `report_extension`)
 //      opens_no_second_connection_while_the_host_stays_up
 //      reconnects_half_a_second_after_the_host_goes_away
 //      backs_off_doubling_up_to_five_seconds_while_the_host_is_missing
@@ -125,18 +126,25 @@ describe("connecting to the host", () => {
       expect(message).toMatchObject({ v: 1, kind: "request" });
       const { id, payload } = message as {
         id: unknown;
-        payload: { type: unknown; id?: unknown };
+        payload: { type: unknown; id?: unknown; site_access?: unknown };
       };
       expect(typeof id).toBe("string");
       // keitora-ipc: 1 to 64 ASCII letters, digits and `-`.
       expect(id).toMatch(/^[A-Za-z0-9-]{1,64}$/);
       ids.push(id as string);
-      // The host forwards only these three; anything else is `not_permitted`.
-      expect(["subscribe", "get_state", "get_blocklist"]).toContain(
-        payload.type,
-      );
+      // The host forwards only these four; anything else is `not_permitted`.
+      // `report_extension` is T-4.6's heartbeat (t4-6-heartbeat.spec.ts).
+      expect([
+        "subscribe",
+        "get_state",
+        "get_blocklist",
+        "report_extension",
+      ]).toContain(payload.type);
       if (payload.type === "get_blocklist") {
         expect(payload.id).toBe("work");
+      }
+      if (payload.type === "report_extension") {
+        expect(typeof payload.site_access).toBe("boolean");
       }
     }
     expect(new Set(ids).size).toBe(ids.length);

@@ -127,6 +127,14 @@ export interface Tab {
   url?: string | undefined;
 }
 
+/** What `chrome.permissions.contains` is asked about. */
+export interface PermissionQuery {
+  /** Host access, as match patterns. */
+  origins?: string[];
+  /** API permissions. */
+  permissions?: string[];
+}
+
 /** The `chrome` APIs the worker uses. */
 export interface WorkerApi {
   /** `chrome.runtime`. */
@@ -181,6 +189,18 @@ export interface WorkerApi {
     onHistoryStateUpdated: NavigationEvent;
     /** Only the fragment of the address changed. */
     onReferenceFragmentUpdated: NavigationEvent;
+  };
+  /**
+   * `chrome.permissions`, which needs no permission: what the user grants
+   * the extension now, and when that changes (T-4.6).
+   */
+  permissions: {
+    /** Whether the extension holds everything `query` names right now. */
+    contains(query: PermissionQuery): Promise<boolean>;
+    /** The user gave the extension a permission or host access. */
+    onAdded: ChromeEvent<() => void>;
+    /** The user withheld a permission or host access from the extension. */
+    onRemoved: ChromeEvent<() => void>;
   };
   /**
    * `chrome.tabs`, which needs no permission to list tabs or send one

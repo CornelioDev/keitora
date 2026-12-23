@@ -17,4 +17,5 @@ export const queryKeys = {
   /** Block events of a range of days; `["history-attempts"]` matches all. */
   historyAttempts: (range: DaysRange) => ["history-attempts", range] as const,
   settings: ["settings"] as const,
+  extensionStatus: ["extension-status"] as const,
 };

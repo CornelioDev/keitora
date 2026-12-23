@@ -135,6 +135,7 @@
 #![cfg(test)]
 
 #[path = "acceptance_desktop/mock_app.rs"]
+#[expect(dead_code, reason = "this file doesn't listen to the app's events")]
 mod mock_app;
 
 use std::error::Error;

@@ -263,6 +263,37 @@ pub struct BlockEvent {
     pub target: String,
 }
 
+/// A browser the extension supports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum Browser {
+    /// Google Chrome.
+    Chrome,
+    /// Microsoft Edge.
+    Edge,
+}
+
+/// What the service knows of a browser's extension.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum ExtensionState {
+    /// The extension is connected and has site access.
+    Active,
+    /// The extension is connected, but the user withheld its site access.
+    NoSiteAccess,
+    /// The extension hasn't reported lately.
+    Inactive,
+}
+
+/// One browser and the status of its extension.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct BrowserStatus {
+    /// The browser.
+    pub browser: Browser,
+    /// The status of its extension.
+    pub status: ExtensionState,
+}
+
 /// What the service tells the interface, under the Tauri event
 /// `service-event` ([`SERVICE_EVENT`](crate::SERVICE_EVENT)), with the
 /// protocol's flat payload.
@@ -290,6 +321,11 @@ pub enum ServiceEvent {
         /// How.
         outcome: Outcome,
     },
+    /// The extension status of a browser changed.
+    ExtensionStatusChanged {
+        /// The status of each supported browser, Chrome then Edge.
+        browsers: Vec<BrowserStatus>,
+    },
 }
 
 #[cfg(test)]
@@ -297,7 +333,8 @@ mod tests {
     use keitora_core::engine::{LockKind as CoreLock, PomodoroPreset as CorePreset};
     use keitora_core::model::Blocklist as CoreBlocklist;
     use keitora_ipc::{
-        BlockEvent as IpcBlockEvent, BlocklistSummary as IpcSummary, Event,
+        BlockEvent as IpcBlockEvent, BlocklistSummary as IpcSummary, Browser as IpcBrowser,
+        BrowserStatus as IpcBrowserStatus, Event, ExtensionState as IpcExtensionState,
         HistoryEntry as IpcHistoryEntry, HistoryRange as IpcRange, InstalledApp as IpcApp,
         Outcome as IpcOutcome, PageRequest as IpcPage, Phase as IpcPhase, SessionState as IpcState,
         Settings as IpcSettings, TargetKind as IpcTargetKind, ValidatedBlocklist,
@@ -486,9 +523,34 @@ mod tests {
             Event::SessionEnded {
                 outcome: IpcOutcome::Completed,
             },
+            Event::ExtensionStatusChanged {
+                browsers: vec![
+                    IpcBrowserStatus {
+                        browser: IpcBrowser::Chrome,
+                        status: IpcExtensionState::Active,
+                    },
+                    IpcBrowserStatus {
+                        browser: IpcBrowser::Edge,
+                        status: IpcExtensionState::NoSiteAccess,
+                    },
+                ],
+            },
         ];
         for event in &events {
             same_json::<ServiceEvent>(event);
+        }
+    }
+
+    #[test]
+    fn extension_statuses_have_the_protocol_s_shape() {
+        for browser in [IpcBrowser::Chrome, IpcBrowser::Edge] {
+            for status in [
+                IpcExtensionState::Active,
+                IpcExtensionState::NoSiteAccess,
+                IpcExtensionState::Inactive,
+            ] {
+                same_json::<BrowserStatus>(&IpcBrowserStatus { browser, status });
+            }
         }
     }
 

@@ -17,8 +17,20 @@
 //   starts, the list changes or is read again, the worker starts again in a
 //   session), the navigation listener also sends the open tabs that list
 //   blocks to the block page.
+// - The heartbeat (T-4.6): it tells the service whether it has site access
+//   on every http and https site (`report_extension`), when it connects,
+//   when the user changes its site access, and every `HEARTBEAT_MS`. A
+//   browser whose extension doesn't report, or reports no access, is
+//   treated by the service as a blocked app during a session that blocks a
+//   website (#241). A check of the access that fails never reports access.
+// - It reads the state again every `HEARTBEAT_MS` too, so a state that
+//   could not be read is read again (#243), and it ignores the answer to a
+//   read when a `state_changed` came after the read was sent: that answer
+//   is older.
+// - It tells the block page why it shows no session, when it can (#252):
+//   the service says none is running, or the worker has no state from it.
 
-import type { WorkerApi } from "./api";
+import type { PermissionQuery, WorkerApi } from "./api";
 import { BlockPageChannel, toBlockState } from "./block-page-channel";
 import { HostConnection } from "./connection";
 import { NavigationGuard } from "./navigation";
@@ -45,6 +57,20 @@ export const FIRST_LIST_RETRY_MS = 1_000;
 
 /** The longest wait between two reads of a blocklist that keep failing. */
 export const MAX_LIST_RETRY_MS = 60_000;
+
+/**
+ * How often the worker reports its site access to the service and reads
+ * the state again. The service lets a report expire after three of these.
+ */
+export const HEARTBEAT_MS = 30_000;
+
+/**
+ * The site access the heartbeat reports: the manifest's host access, every
+ * http and https site, which the blocking rules need.
+ */
+const SITE_ACCESS: PermissionQuery = {
+  origins: ["http://*/*", "https://*/*"],
+};
 
 type Timer = ReturnType<typeof setTimeout>;
 
@@ -73,7 +99,12 @@ class Enforcer {
   private readonly blockPageUrl: string;
   private readonly isRegexSupported: RegexCheck;
   private readonly navigation: NavigationGuard;
+  private readonly permissions: WorkerApi["permissions"];
 
+  /** Counts `state_changed` events, to tell a read's answer is older. */
+  private stateEvents = 0;
+  /** Counts checks of the site access; only the latest one is reported. */
+  private accessCheck = 0;
   /** The last valid state, `null` until one arrives. */
   private state: ServiceState | null = null;
   /** `Date.now()` when {@link state} was read. */
@@ -91,6 +122,7 @@ class Enforcer {
     this.isRegexSupported = regexChecker(api.declarativeNetRequest);
     this.navigation = new NavigationGuard(api, this.blockPageUrl);
     this.page = new BlockPageChannel(api.runtime);
+    this.permissions = api.permissions;
     this.connection = new HostConnection(api.runtime, {
       connected: () => {
         this.connected();
@@ -107,26 +139,88 @@ class Enforcer {
     api.runtime.onInstalled.addListener(() => {
       this.connection.ensureConnected();
     });
+    // The user changed the extension's site access (Details, Site access).
+    api.permissions.onAdded.addListener(() => {
+      void this.report();
+    });
+    api.permissions.onRemoved.addListener(() => {
+      void this.report();
+    });
+    // A plain timer, with no `alarms` permission: the open native port
+    // keeps the worker alive, and without one there is no one to tell.
+    setInterval(() => {
+      this.heartbeat();
+    }, HEARTBEAT_MS);
     this.connection.ensureConnected();
   }
 
   private connected(): void {
     void this.connection.request({ type: "subscribe" });
-    void this.readState();
+    // Blocklist changes may have been missed while disconnected.
+    void this.readState(true);
+    void this.report();
   }
 
-  private async readState(): Promise<void> {
+  /** Every {@link HEARTBEAT_MS}: reports, and reads the state again. */
+  private heartbeat(): void {
+    if (this.connection.connected) {
+      void this.report();
+      void this.readState(false);
+    }
+  }
+
+  /**
+   * Tells the service whether the user grants the extension its site
+   * access now. A check that fails, or that a later check overtakes, is
+   * reported as no access or not at all: never as access.
+   */
+  private async report(): Promise<void> {
+    if (!this.connection.connected) {
+      return;
+    }
+    this.accessCheck += 1;
+    const check = this.accessCheck;
+    const siteAccess = await this.hasSiteAccess();
+    if (check !== this.accessCheck) {
+      return;
+    }
+    void this.connection.request({
+      type: "report_extension",
+      site_access: siteAccess,
+    });
+  }
+
+  /** Whether the user grants every http and https site; `false` on failure. */
+  private async hasSiteAccess(): Promise<boolean> {
+    try {
+      return (await this.permissions.contains(SITE_ACCESS)) === true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Reads the state and adopts it, unless a `state_changed` arrived while
+   * the read was on its way. With `rereadList`, the blocklist is read again
+   * too.
+   */
+  private async readState(rereadList: boolean): Promise<void> {
+    const events = this.stateEvents;
     const answer = await this.connection.request({ type: "get_state" });
+    if (events !== this.stateEvents) {
+      // The answer is older than the state the event brought.
+      return;
+    }
     const state =
       answer?.type === "state" ? parseServiceState(answer.state) : null;
     if (state !== null) {
-      // Blocklist changes may have been missed while disconnected.
-      this.takeState(state, true);
+      this.takeState(state, rereadList);
     }
   }
 
   private event(payload: Payload): void {
     if (payload.type === "state_changed") {
+      this.stateEvents += 1;
       const state = parseServiceState(payload.state);
       if (state !== null) {
         this.takeState(state, false);
@@ -245,7 +339,10 @@ class Enforcer {
       const blocking =
         decision.kind === "block" ||
         (decision.kind === "unknown" && state.phase === "focus");
-      this.page.publish(toBlockState(state, this.stateReadAt, blocking));
+      this.page.publish(
+        toBlockState(state, this.stateReadAt, blocking),
+        state.phase === "idle" ? "idle" : null,
+      );
     }
   }
 }

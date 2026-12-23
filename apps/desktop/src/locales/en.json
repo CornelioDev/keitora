@@ -263,6 +263,10 @@
       "checking": "Checking the service…",
       "running": "Service running",
       "notConnected": "Service not connected"
+    },
+    "extension": {
+      "label": "Browser extension",
+      "row": "{browser}: {status}"
     }
   },
   "tray": {
@@ -326,12 +330,32 @@
       "light": "Light",
       "dark": "Dark"
     },
+    "browsers": {
+      "title": "Browser extension",
+      "description": "During a focus that blocks a website, Keitora closes a browser whose extension isn't active or can't reach every site, so it can't be used as a way around the block."
+    },
     "service": {
       "title": "Blocking service",
       "status": "Status",
       "checking": "Checking…",
       "running": "Running",
       "notConnected": "Not connected"
+    }
+  },
+  "extension": {
+    "browsers": {
+      "chrome": "Google Chrome",
+      "edge": "Microsoft Edge"
+    },
+    "shortBrowsers": {
+      "chrome": "Chrome",
+      "edge": "Edge"
+    },
+    "status": {
+      "active": "Extension active",
+      "noSiteAccess": "No site access",
+      "inactive": "Extension inactive",
+      "unknown": "Unknown"
     }
   }
 }

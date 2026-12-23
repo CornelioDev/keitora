@@ -28,6 +28,30 @@ export interface BlockState {
   strict: boolean;
   /** Epoch milliseconds when the strict lock ends, `null` when not strict. */
   strictEndsAt: number | null;
+  /**
+   * Whether the session is paused: the time left then stands still. A
+   * state without the field is running.
+   */
+  paused: boolean;
+}
+
+/**
+ * Why the worker has no state to show, when it says (T-4.6, #252): the
+ * service says no session is running, or the worker has no state from the
+ * service at all.
+ */
+export type NoStateReason = "idle" | "unreachable";
+
+/**
+ * The reason a state message gives for having no state, or `null` when it
+ * gives none the page knows.
+ */
+export function parseReason(message: unknown): NoStateReason | null {
+  if (!isRecord(message)) {
+    return null;
+  }
+  const { reason } = message;
+  return reason === "idle" || reason === "unreachable" ? reason : null;
 }
 
 /**
@@ -113,8 +137,16 @@ export function parseState(value: unknown): BlockState | null {
   if (!isRecord(value)) {
     return null;
   }
-  const { phase, cycle, cycles, remainingMs, asOf, strict, strictEndsAt } =
-    value;
+  const {
+    phase,
+    cycle,
+    cycles,
+    remainingMs,
+    asOf,
+    strict,
+    strictEndsAt,
+    paused = false,
+  } = value;
   if (!isPhase(phase) || !isCount(cycle) || !isCount(cycles)) {
     return null;
   }
@@ -133,6 +165,9 @@ export function parseState(value: unknown): BlockState | null {
   if (strictEndsAt !== null && !isFiniteNumber(strictEndsAt)) {
     return null;
   }
+  if (typeof paused !== "boolean") {
+    return null;
+  }
   return {
     phase,
     cycle,
@@ -141,6 +176,7 @@ export function parseState(value: unknown): BlockState | null {
     asOf,
     strict,
     strictEndsAt,
+    paused,
   };
 }
 
@@ -179,9 +215,13 @@ export function blockedHost(search: string): string | null {
 /**
  * What is left of the phase at `now`, never less than zero. The service worker
  * read the state at `asOf` and an MV3 service worker sleeps, so the page
- * discounts the time since then and keeps counting on its own.
+ * discounts the time since then and keeps counting on its own; while the
+ * session is paused, the time left stands still.
  */
 export function remainingAt(state: BlockState, now: number): number {
+  if (state.paused) {
+    return state.remainingMs;
+  }
   const elapsed = Number.isFinite(now) ? now - state.asOf : 0;
   return Math.max(0, state.remainingMs - Math.max(0, elapsed));
 }

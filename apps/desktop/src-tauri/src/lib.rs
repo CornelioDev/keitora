@@ -219,6 +219,7 @@ fn bindings_builder<R: Runtime>() -> tauri_specta::Builder<R> {
             commands::list_installed_apps,
             commands::get_history,
             commands::get_block_events,
+            commands::get_extension_status,
             picker::pick_executable::<R>,
             tray::set_tray_texts,
             notify::set_notification_texts,

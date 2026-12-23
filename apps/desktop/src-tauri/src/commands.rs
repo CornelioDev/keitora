@@ -30,8 +30,8 @@ use tauri::State;
 use crate::client::Client;
 use crate::error::CommandError;
 use crate::wire::{
-    BlockEvent, Blocklist, BlocklistSummary, HistoryEntry, HistoryRange, InstalledApp, LockKind,
-    Page, PageRequest, PomodoroPreset, SessionState, Settings,
+    BlockEvent, Blocklist, BlocklistSummary, BrowserStatus, HistoryEntry, HistoryRange,
+    InstalledApp, LockKind, Page, PageRequest, PomodoroPreset, SessionState, Settings,
 };
 
 /// A request's payload as the interface's arguments make it, before it is
@@ -77,6 +77,7 @@ enum Payload<'a> {
     GetBlockEvents {
         page: &'a PageRequest,
     },
+    GetExtensionStatus,
 }
 
 /// A request frame around a [`Payload`], as the decoder reads it.
@@ -254,6 +255,19 @@ pub(crate) async fn update_settings(
         settings: &settings,
     };
     done(&send(&client, payload).await?)
+}
+
+/// The extension status of each supported browser, Chrome then Edge. The
+/// app only reads it: no command reports for a browser, which only the
+/// extension's host may do.
+#[tauri::command]
+pub(crate) async fn get_extension_status(
+    client: State<'_, Client>,
+) -> Result<Vec<BrowserStatus>, CommandError> {
+    match send(&client, Payload::GetExtensionStatus).await? {
+        Response::ExtensionStatus { browsers } => to_frontend(&browsers),
+        _ => Err(CommandError::InvalidResponse),
+    }
 }
 
 /// One page of the applications the picker offers.

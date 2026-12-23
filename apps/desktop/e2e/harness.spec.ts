@@ -8,6 +8,7 @@ import {
   listsDesktopApp,
   listsServicePipe,
   parseRegistryVersion,
+  serviceEnv,
 } from "./harness.ts";
 
 describe("parseRegistryVersion", () => {
@@ -65,5 +66,31 @@ describe("listsServicePipe", () => {
 
   it("ignores pipes that only contain its name", () => {
     expect(listsServicePipe(["keitora-dev", "mojo.keitora"])).toBe(false);
+  });
+});
+
+describe("serviceEnv", () => {
+  it("renames the browsers so that no real one is ended", () => {
+    const env = serviceEnv({ PATH: "C:\\bin" }, 42);
+    expect(env).toEqual({
+      PATH: "C:\\bin",
+      KEITORA_DEV_BROWSER_EXE_PREFIX: "zq-e2e-42-",
+    });
+  });
+
+  it("drops every inherited development setting, in any case", () => {
+    const env = serviceEnv(
+      {
+        KEITORA_DEV_BROWSER_EXE_PREFIX: "",
+        KEITORA_DEV_BROWSER_GRACE_MS: "1",
+        keitora_dev_extension_report_expiry_ms: "1",
+        KEITORA_OTHER: "kept",
+      },
+      7,
+    );
+    expect(env).toEqual({
+      KEITORA_OTHER: "kept",
+      KEITORA_DEV_BROWSER_EXE_PREFIX: "zq-e2e-7-",
+    });
   });
 });

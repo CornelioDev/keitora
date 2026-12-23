@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Processes: listing their ids, opening them with a narrow access mask,
-//! and reading or ending the process a handle refers to.
+//! Processes: listing their ids and their parents' ids, opening them with a
+//! narrow access mask, and reading or ending the process a handle refers to.
 //!
 //! A [`ProcessHandle`] refers to one process object for as long as it is
 //! open, and Windows doesn't reuse a process id while any handle to its
@@ -9,13 +9,18 @@
 //! a process and then opens another one to end it, by the same id, reaches
 //! the process it inspected, never a new one that took its id.
 
+use std::collections::HashMap;
 use std::ffi::{OsString, c_void};
 use std::io;
 use std::os::windows::ffi::OsStringExt as _;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 
 use windows_sys::Win32::Foundation::{
-    ERROR_INSUFFICIENT_BUFFER, FALSE, FILETIME, HANDLE, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    ERROR_INSUFFICIENT_BUFFER, ERROR_NO_MORE_FILES, FALSE, FILETIME, HANDLE, INVALID_HANDLE_VALUE,
+    WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT,
+};
+use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
 use windows_sys::Win32::System::ProcessStatus::K32EnumProcesses;
 use windows_sys::Win32::System::Threading::{
@@ -76,6 +81,57 @@ pub fn process_ids() -> io::Result<Vec<u32>> {
         if capacity > MAX_ID_CAPACITY {
             return Err(io::Error::from(io::ErrorKind::OutOfMemory));
         }
+    }
+}
+
+/// The id of each running process's parent, by process id, from a
+/// snapshot of the processes (`CreateToolhelp32Snapshot`, then
+/// `Process32FirstW` and `Process32NextW`).
+///
+/// A parent id is the id of the process that created the process, as
+/// Windows recorded it then. That process may have exited since, and its
+/// id been given to a newer process: a caller that walks up the tree must
+/// check that a parent was created before its child
+/// ([`ProcessHandle::creation_time`]). And a program can name another of
+/// its user's processes as the parent of one it creates, so a parent id is
+/// a hint about who started a process, not proof.
+///
+/// # Errors
+///
+/// Returns the Win32 error if the snapshot can't be taken or read.
+pub fn parent_process_ids() -> io::Result<HashMap<u32, u32>> {
+    // SAFETY: `CreateToolhelp32Snapshot` takes plain values and returns a
+    // new handle or `INVALID_HANDLE_VALUE`; it reads no memory of ours.
+    let raw: HANDLE = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if raw == INVALID_HANDLE_VALUE || raw.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `raw` is a snapshot handle that the call above just returned
+    // and that only this function owns, so the `OwnedHandle` is its sole
+    // owner and closes it exactly once.
+    let snapshot = unsafe { OwnedHandle::from_raw_handle(raw) };
+    let size = u32::try_from(size_of::<PROCESSENTRY32W>())
+        .map_err(|_| io::Error::from(io::ErrorKind::OutOfMemory))?;
+    let mut entry = PROCESSENTRY32W {
+        dwSize: size,
+        ..PROCESSENTRY32W::default()
+    };
+    let mut parents = HashMap::new();
+    // SAFETY: `snapshot` is an open process snapshot; `entry` is a live,
+    // aligned `PROCESSENTRY32W` whose `dwSize` is its size, as the call
+    // requires.
+    let mut read = unsafe { Process32FirstW(snapshot.as_raw_handle(), &raw mut entry) };
+    while read != FALSE {
+        parents.insert(entry.th32ProcessID, entry.th32ParentProcessID);
+        // SAFETY: as for `Process32FirstW` above; `dwSize` is still the
+        // structure's size, as no call changes it.
+        read = unsafe { Process32NextW(snapshot.as_raw_handle(), &raw mut entry) };
+    }
+    let error = io::Error::last_os_error();
+    if error.raw_os_error() == i32::try_from(ERROR_NO_MORE_FILES).ok() {
+        Ok(parents)
+    } else {
+        Err(error)
     }
 }
 
@@ -379,6 +435,22 @@ mod tests {
                 io::ErrorKind::PermissionDenied
             );
         }
+    }
+
+    #[test]
+    fn knows_the_parent_of_a_child_and_of_itself() {
+        let mut child = Command::new(std::env::var_os("ComSpec").unwrap_or_else(|| "cmd".into()))
+            .args(["/d", "/c", "pause"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("starts cmd");
+        let parents = parent_process_ids().expect("takes a snapshot");
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(parents.get(&child.id()), Some(&current_process_id()));
+        assert!(parents.contains_key(&current_process_id()));
     }
 
     #[test]

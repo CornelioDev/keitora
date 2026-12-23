@@ -21,8 +21,9 @@ use serde::Deserialize;
 use crate::error::{LockReason, ProtocolError, ValidationKind};
 use crate::message::{Event, Request, Response};
 use crate::types::{
-    BlockEvent, BlocklistSummary, HistoryEntry, HistoryRange, InstalledApp, MAX_STOP_TEXT_BYTES,
-    Outcome, PageRequest, SessionState, Settings, ValidatedBlocklist, check_blocklist_id,
+    BlockEvent, BlocklistSummary, BrowserStatus, HistoryEntry, HistoryRange, InstalledApp,
+    MAX_STOP_TEXT_BYTES, Outcome, PageRequest, SessionState, Settings, ValidatedBlocklist,
+    check_blocklist_id,
 };
 
 /// Reads `text` as a `T`; any failure is `Malformed`, and the parser's message
@@ -136,6 +137,11 @@ struct UpdateSettings {
 }
 
 #[derive(Deserialize)]
+struct ReportExtension {
+    site_access: bool,
+}
+
+#[derive(Deserialize)]
 struct GetHistory {
     range: HistoryRange,
     page: RawPage,
@@ -202,6 +208,10 @@ pub(crate) fn request(text: &str) -> Result<Request, ProtocolError> {
             page: page(&parse::<WithPage>(text)?.page)?,
         },
         "subscribe" => Request::Subscribe,
+        "report_extension" => Request::ReportExtension {
+            site_access: parse::<ReportExtension>(text)?.site_access,
+        },
+        "get_extension_status" => Request::GetExtensionStatus,
         _ => return Err(ProtocolError::Malformed),
     })
 }
@@ -225,6 +235,11 @@ struct WithBlocklist {
 struct Items<T> {
     items: Vec<T>,
     next_offset: Option<u32>,
+}
+
+#[derive(Deserialize)]
+struct WithBrowsers {
+    browsers: Vec<BrowserStatus>,
 }
 
 #[derive(Deserialize)]
@@ -310,6 +325,9 @@ pub(crate) fn response(text: &str) -> Result<Response, ProtocolError> {
                 next_offset: raw.next_offset,
             }
         }
+        "extension_status" => Response::ExtensionStatus {
+            browsers: parse::<WithBrowsers>(text)?.browsers,
+        },
         "error" => Response::Error {
             error: protocol_error(parse::<WithError>(text)?.error)?,
         },
@@ -341,6 +359,9 @@ pub(crate) fn event(text: &str) -> Result<Event, ProtocolError> {
         },
         "session_ended" => Event::SessionEnded {
             outcome: parse::<WithOutcome>(text)?.outcome,
+        },
+        "extension_status_changed" => Event::ExtensionStatusChanged {
+            browsers: parse::<WithBrowsers>(text)?.browsers,
         },
         _ => return Err(ProtocolError::Malformed),
     })
