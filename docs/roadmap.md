@@ -168,7 +168,7 @@ MVP phases: **F0 → F6**. Later: **F7 → F9**.
   - Make the store file check race-free, replacing T-2.7's interim one, which reads each file by its path (ADR-0019): hold a handle on each file, opened with `FILE_FLAG_OPEN_REPARSE_POINT` and without `FILE_SHARE_DELETE`, across the check and the store's open; read the owner and DACL from that handle with `GetSecurityInfo`; refuse reparse points and a link count above 1; and require the data folder to be owned by `SYSTEM` or Administrators (T-2.7 security review, N1 and L3).
 - [x] **T-5.4** Clock-change resistance: remaining time uses the monotonic clock; integration test.
 - [ ] **T-5.5** Uninstall guard: the MSI queries the service and aborts while a strict session is active.
-- [ ] **T-5.6** Optional (off by default): block Task Manager and service management tools during strict sessions.
+- [~] **T-5.6** Optional (off by default): block Task Manager and service management tools during strict sessions.
 - [ ] **T-5.7** Documented manual bypass test checklist in `docs/strict-mode-tests.md`.
 - [ ] **T-5.8** Review the service against `docs/threat-model.md` (privilege boundary section) and record findings.
 - [ ] **T-5.9** Fuzzing with `cargo-fuzz` for the IPC parser and the native messaging framing; a short fuzz run in CI on every PR touching `keitora-ipc` or `keitora-nmh`, longer runs nightly.
