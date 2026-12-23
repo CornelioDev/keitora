@@ -1055,6 +1055,7 @@ fn get_and_update_settings_forward_and_return_the_settings() {
         Request::GetSettings => Reply::Respond(Response::Settings {
             settings: Settings {
                 default_preset: classic_preset(),
+                block_system_tools: false,
             },
         }),
         _ => Reply::Respond(Response::Ok),
@@ -1079,6 +1080,7 @@ fn get_and_update_settings_forward_and_return_the_settings() {
         vec![Request::UpdateSettings {
             settings: Settings {
                 default_preset: preset(50, 10, 20, 3),
+                block_system_tools: false,
             },
         }]
     );
@@ -1688,6 +1690,7 @@ fn an_invalid_or_unexpected_response_rejects_the_command() {
             "wrong-response" => Reply::Respond(Response::Settings {
                 settings: Settings {
                     default_preset: classic_preset(),
+                    block_system_tools: false,
                 },
             }),
             "not-a-response" => Reply::RawPayload("[1, 2, 3]".to_owned()),

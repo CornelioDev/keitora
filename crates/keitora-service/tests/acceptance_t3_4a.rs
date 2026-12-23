@@ -431,7 +431,10 @@ impl Run {
     /// Sets the settings' default preset.
     fn set_default_preset(&self, default_preset: PomodoroPreset) {
         self.ok(Request::UpdateSettings {
-            settings: Settings { default_preset },
+            settings: Settings {
+                default_preset,
+                block_system_tools: false,
+            },
         });
     }
 

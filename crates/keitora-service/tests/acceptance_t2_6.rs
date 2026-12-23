@@ -1139,6 +1139,7 @@ fn enforcement_doesnt_wait_for_a_store_a_reader_holds() {
                 let _ = engine.handle(Request::UpdateSettings {
                     settings: Settings {
                         default_preset: preset(30, 5, 15, 4),
+                        block_system_tools: false,
                     },
                 });
                 writes = writes.saturating_add(1);

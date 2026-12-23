@@ -916,6 +916,7 @@ fn listing_apps_doesnt_wait_for_the_engines_lock() {
                 let _ = engine.handle(Request::UpdateSettings {
                     settings: Settings {
                         default_preset: PomodoroPreset::new(30, 5, 15, 4).expect("a valid preset"),
+                        block_system_tools: false,
                     },
                 });
                 writes = writes.saturating_add(1);
