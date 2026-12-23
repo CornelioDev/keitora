@@ -166,6 +166,7 @@ export function serveService(setup: ServiceSetup = {}): void {
   tauri.on("getextensionstatus", () => [
     { browser: "chrome", status: "inactive" },
     { browser: "edge", status: "inactive" },
+    { browser: "brave", status: "inactive" },
   ]);
 }
 
