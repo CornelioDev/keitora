@@ -186,9 +186,9 @@ export function getBlockEvents(page: PageRequest): Promise<Page<BlockEvent>> {
 }
 
 /**
- * The extension status of each supported browser, Chrome then Edge (T-4.6).
- * The app only reads it; only the extension's native messaging host may
- * report one.
+ * The extension status of each supported browser, Chrome, Edge,
+ * then Brave (T-4.6, T-4.7). The app only reads it; only the extension's
+ * native messaging host may report one.
  */
 export function getExtensionStatus(): Promise<BrowserStatus[]> {
   return invoke<BrowserStatus[]>("get_extension_status");

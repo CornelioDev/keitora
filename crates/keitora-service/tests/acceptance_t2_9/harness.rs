@@ -106,10 +106,12 @@ const DUMMY_LIFETIME: Duration = Duration::from_secs(60);
 const DEV_ENV_PREFIX: &str = "KEITORA_DEV_";
 
 /// The development setting (T-4.6, debug builds only) that makes the console
-/// service take the browsers to be the programs named `<prefix>chrome.exe`
-/// and `<prefix>msedge.exe`, wherever they are, instead of `chrome.exe` and
-/// `msedge.exe`: for telling which browser runs the extension's host, and
-/// for ending a browser whose extension isn't active.
+/// service take the browsers to be the programs named `<prefix>chrome.exe`,
+/// `<prefix>msedge.exe` and `<prefix>brave.exe`, and the unsupported
+/// browsers `<prefix>firefox.exe` and the rest of T-4.7's list, wherever
+/// they are, instead of the names without the prefix: for telling which
+/// browser runs the extension's host, and for ending a browser whose
+/// extension isn't active or that can't have one.
 pub(crate) const BROWSER_PREFIX_ENV: &str = "KEITORA_DEV_BROWSER_EXE_PREFIX";
 
 /// The prefix [`ConsoleService::start`] gives the browsers' file names:
@@ -413,8 +415,9 @@ impl ConsoleService {
     /// to serve it: [`Client::connect`] does.
     ///
     /// The service takes the browsers to be the programs named
-    /// [`browser_prefix`] + `chrome.exe` and + `msedge.exe` (T-4.6), so that
-    /// no test ever ends the real Chrome or Edge of whoever runs it.
+    /// [`browser_prefix`] + `chrome.exe`, + `msedge.exe`, + `brave.exe`
+    /// (T-4.6, T-4.7) and + each unsupported browser's file name (T-4.7),
+    /// so that no test ever ends a real browser of whoever runs it.
     pub(crate) async fn start(sandbox: &Sandbox) -> Self {
         Self::start_with_env(sandbox, &[(BROWSER_PREFIX_ENV, browser_prefix())]).await
     }
@@ -423,8 +426,9 @@ impl ConsoleService {
     /// settings `env` (`KEITORA_DEV_…` variables, read only by debug
     /// builds): none of the caller's own `KEITORA_DEV_…` variables reach
     /// the service, and without [`BROWSER_PREFIX_ENV`] the browsers are the
-    /// real `chrome.exe` and `msedge.exe`. A test that leaves the prefix out
-    /// must not start a session that blocks a website.
+    /// real `chrome.exe`, `msedge.exe`, `firefox.exe` and so on. A test
+    /// that leaves the prefix out must not start a session that blocks a
+    /// website.
     pub(crate) async fn start_with_env(sandbox: &Sandbox, env: &[(&str, String)]) -> Self {
         wait_until_the_pipe_is_free().await;
         let stderr = sandbox.next_stderr();

@@ -28,8 +28,10 @@
 //   `{ type: "extension_status_changed", browsers }`.
 // - A row is an element whose text names one browser ("Chrome", "Edge",
 //   such as "Google Chrome" and "Microsoft Edge" in the mockup) and its
-//   status, and not the other browser.
-// - The statuses read, in English and Spanish: `active` "Extension active" /
+//   status, and no other browser (Brave since T-4.7).
+// - The rows, statuses and texts are in support/t4-6-extension-status.ts,
+//   shared with t4-7-brave-status.spec.ts. The statuses read, in English and
+//   Spanish: `active` "Extension active" /
 //   "Extensión activa" (the mockup's), `no_site_access` "No site access" /
 //   "Sin acceso a sitios", `inactive` "Extension inactive" (or "not
 //   active") / "Extensión inactiva" (or "no activa"), and unknown "Unknown"
@@ -53,6 +55,11 @@ import {
   type Shell,
 } from "./support/t3-3-shell";
 import { readableText, serveService, settle } from "./support/t3-4-timer";
+import {
+  SECTION,
+  expectRow,
+  serveStatuses,
+} from "./support/t4-6-extension-status";
 
 vi.mock("@tauri-apps/api/core", async () => {
   const { tauri: fake } = await import("./support/t3-2-tauri-fake");
@@ -73,32 +80,6 @@ vi.mock("@tauri-apps/api/webviewWindow", async () => {
 
 const SETTINGS_PAGE = NAV_ITEMS[3];
 
-type Status = "active" | "no_site_access" | "inactive" | "unknown";
-
-const STATUS: Record<Locale, Record<Status, RegExp>> = {
-  en: {
-    active: /\bextension active\b/i,
-    no_site_access: /\bno site access\b/i,
-    inactive: /\bextension (inactive|not active)\b/i,
-    unknown: /\bunknown\b/i,
-  },
-  es: {
-    active: /\bextensión activa\b/i,
-    no_site_access: /\bsin acceso a (los )?sitios\b/i,
-    inactive: /\bextensión (inactiva|no activa)\b/i,
-    unknown: /\bdesconocido\b/i,
-  },
-};
-
-const SECTION: Record<Locale, RegExp> = {
-  en: /\bbrowser extension\b/i,
-  es: /\bextensión del navegador\b|\bnavegadores\b/i,
-};
-
-const BROWSERS = { chrome: /\bchrome\b/i, edge: /\bedge\b/i } as const;
-
-type BrowserName = keyof typeof BROWSERS;
-
 beforeEach(() => {
   tauri.reset();
   localStorage.clear();
@@ -110,56 +91,6 @@ afterEach(() => {
   localStorage.clear();
   vi.restoreAllMocks();
 });
-
-/** The service answers `get_extension_status` with these statuses. */
-function serveStatuses(chrome: string, edge: string): void {
-  tauri.on("getextensionstatus", () => [
-    { browser: "chrome", status: chrome },
-    { browser: "edge", status: edge },
-  ]);
-}
-
-/**
- * The text of the row of `browser` in `root`: the shortest element whose
- * text names that browser and a status, and not the other browser.
- */
-function rowText(
-  root: HTMLElement,
-  browser: BrowserName,
-  locale: Locale,
-): string {
-  const other = browser === "chrome" ? BROWSERS.edge : BROWSERS.chrome;
-  const anyStatus = Object.values(STATUS[locale]);
-  const rows = [root, ...root.querySelectorAll<HTMLElement>("*")]
-    .map((element) => readableText(element))
-    .filter(
-      (text) =>
-        BROWSERS[browser].test(text) &&
-        !other.test(text) &&
-        anyStatus.some((status) => status.test(text)),
-    )
-    .sort((a, b) => a.length - b.length);
-  expect(
-    rows.length,
-    `a row names ${browser} and its status, apart from the other browser: ${readableText(root)}`,
-  ).toBeGreaterThan(0);
-  return rows[0] ?? "";
-}
-
-/** Checks that `browser`'s row in `root` reads `status`, and no other. */
-function expectRow(
-  root: HTMLElement,
-  browser: BrowserName,
-  status: Status,
-  locale: Locale = "en",
-): void {
-  const text = rowText(root, browser, locale);
-  for (const [name, pattern] of Object.entries(STATUS[locale])) {
-    expect(pattern.test(text), `${browser}: "${text}" reads ${name}?`).toBe(
-      name === status,
-    );
-  }
-}
 
 async function openSettings(locale: Locale = "en"): Promise<Shell> {
   const shell = await mountShell({ locale });

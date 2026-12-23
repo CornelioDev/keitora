@@ -72,6 +72,24 @@
 //! never from a client, `HKCU` or a manifest. The service's own process is
 //! never ended either.
 //!
+//! # Browsers
+//!
+//! While what the session blocks now includes a website target, a scan
+//! also looks at the browsers, by the file name of their image in any
+//! folder, with the same owner, protected and PPL rules (ADR-0028):
+//!
+//! - a supported browser (Chrome, Edge, Brave) is ended once its extension
+//!   hasn't been active for the whole grace and the process has been seen
+//!   for as long (T-4.6), and recorded as `Google Chrome`,
+//!   `Microsoft Edge` or `Brave`;
+//! - a browser the extension can't run in
+//!   ([`UNSUPPORTED_BROWSERS`](crate::extension::UNSUPPORTED_BROWSERS))
+//!   is ended as soon as it is seen, with no grace, and recorded with its
+//!   display name (T-4.7).
+//!
+//! Sessions that block only apps, breaks that don't block and idle never
+//! touch them, nor `msedgewebview2.exe`, which runs the desktop app.
+//!
 //! # Recording blocks
 //!
 //! Each ended process is queued, without waiting, on a bounded queue; a

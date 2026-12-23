@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! One scan of the running processes: find the session owner's processes
-//! that the published blocklist blocks, and the browsers whose extension
-//! isn't active while it blocks a website, and end them. See the [parent
-//! module](super) for the rules each step follows.
+//! that the published blocklist blocks and, while it blocks a website, the
+//! browsers whose extension isn't active and the browsers the extension
+//! can't run in, and end them. See the [parent module](super) for the rules
+//! each step follows.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -110,9 +111,9 @@ enum Next {
 /// process once the first one ends.
 type ProcessKey = (u32, u64);
 
-/// Which browsers a scan ends, when the session blocks a website: those
-/// whose extension hasn't been active for the whole grace, read once at
-/// the start of the scan.
+/// Which browsers a scan ends, when the session blocks a website: the
+/// unsupported ones at once, and the supported ones whose extension hasn't
+/// been active for the whole grace, read once at the start of the scan.
 #[derive(Debug)]
 struct BrowserCheck<'a> {
     /// The browsers' names and the grace.
@@ -121,7 +122,7 @@ struct BrowserCheck<'a> {
     now: MonotonicInstant,
     /// Whether each browser, in the order of [`Browser::ALL`], has been
     /// without an active extension for at least the grace.
-    overdue: [bool; 2],
+    overdue: [bool; Browser::ALL.len()],
 }
 
 impl BrowserCheck<'_> {
@@ -160,7 +161,8 @@ pub(super) struct Scanner {
     long_forms: RefCell<HashMap<ProcessKey, Option<String>>>,
     /// The browsers' extension statuses, when the monitor ends browsers
     /// without an active extension during a session that blocks a website
-    /// (T-4.6); `None` to leave browsers alone.
+    /// (T-4.6), and the unsupported browsers at once (T-4.7); `None` to
+    /// leave browsers alone.
     extensions: Option<Arc<Extensions>>,
     /// When each browser process was first seen by a scan while browsers
     /// could be ended, by id and creation time: one is ended only once it
@@ -193,8 +195,8 @@ struct Logged {
 impl Scanner {
     /// A scanner that enforces what `engine` publishes on `owner`'s
     /// processes, and sends blocks to `records`. With `extensions`, it
-    /// also ends the browsers whose extension isn't active during a session
-    /// that blocks a website.
+    /// also ends, during a session that blocks a website, the browsers whose
+    /// extension isn't active and the browsers the extension can't run in.
     pub(super) fn new(
         engine: Arc<ServiceEngine>,
         owner: Owner,
@@ -387,7 +389,8 @@ impl Scanner {
     }
 
     /// Looks at the process `id`, and ends it if it is `owner`'s and the
-    /// rules block it, or if it is a browser that `browsers` says to end.
+    /// rules block it, or if it is a browser that `browsers` says to end:
+    /// an unsupported one, or a supported one past its grace.
     /// Any failure to learn something leaves the process alone.
     fn enforce_on(
         &self,
@@ -417,12 +420,18 @@ impl Scanner {
             Decision::Blocked(target) => target,
             Decision::Protected => return Next::Continue,
             Decision::Allowed => {
-                let Some(browser) = browsers.and_then(|check| {
-                    self.browser_to_end(check, &process, id, &short, long.as_deref())
-                }) else {
+                let Some(check) = browsers else {
                     return Next::Continue;
                 };
-                display_name(browser).to_owned()
+                if let Some(name) = unsupported_browser(check, &short, long.as_deref()) {
+                    name.to_owned()
+                } else if let Some(browser) =
+                    self.browser_to_end(check, &process, id, &short, long.as_deref())
+                {
+                    display_name(browser).to_owned()
+                } else {
+                    return Next::Continue;
+                }
             }
         };
         // A protected (PPL) process is never ended, and one whose protection
@@ -469,10 +478,7 @@ impl Scanner {
         long: Option<&str>,
     ) -> Option<Browser> {
         let settings = check.extensions.settings();
-        let browser = [Some(short), long].into_iter().flatten().find_map(|path| {
-            let file_name = path.rsplit(['\\', '/']).next()?;
-            settings.browser_of_exe(file_name)
-        })?;
+        let browser = file_names(short, long).find_map(|name| settings.browser_of_exe(name))?;
         let created = process.creation_time().ok()?;
         let first_seen = *self
             .first_seen
@@ -539,6 +545,28 @@ impl Scanner {
             }
         }
     }
+}
+
+/// The file names of an image path, `short`, and of its long form, `long`,
+/// when there is one.
+fn file_names<'a>(short: &'a str, long: Option<&'a str>) -> impl Iterator<Item = &'a str> {
+    [Some(short), long]
+        .into_iter()
+        .flatten()
+        .filter_map(|path| path.rsplit(['\\', '/']).next())
+}
+
+/// The display name of the unsupported browser whose executable is the
+/// image at `short` (or its long form, `long`), by file name in any folder:
+/// `check` exists only while the session blocks a website, and such a
+/// browser is ended then at once, with no grace (T-4.7).
+fn unsupported_browser(
+    check: &BrowserCheck<'_>,
+    short: &str,
+    long: Option<&str>,
+) -> Option<&'static str> {
+    let settings = check.extensions.settings();
+    file_names(short, long).find_map(|name| settings.unsupported_browser_of_exe(name))
 }
 
 /// Whether `process` is one of `candidates`, by its token's user and
@@ -638,6 +666,20 @@ mod tests {
         ] {
             assert_eq!(local_drive_root(not_a_drive), None, "{not_a_drive}");
         }
+    }
+
+    #[test]
+    fn file_names_are_read_from_both_forms_of_a_path() {
+        let names: Vec<&str> = file_names(
+            r"C:\PROGRA~1\MOZILL~1\firefox.exe",
+            Some(r"C:\Program Files\Mozilla Firefox\firefox.exe"),
+        )
+        .collect();
+        assert_eq!(names, ["firefox.exe", "firefox.exe"]);
+        let names: Vec<&str> = file_names(r"C:/Tools/Vivaldi.EXE", None).collect();
+        assert_eq!(names, ["Vivaldi.EXE"]);
+        let names: Vec<&str> = file_names("brave.exe", None).collect();
+        assert_eq!(names, ["brave.exe"]);
     }
 
     #[test]

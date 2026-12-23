@@ -208,7 +208,8 @@ pub enum Response {
         /// Where the next page starts; `None` after the last.
         next_offset: Option<u32>,
     },
-    /// The extension status of each supported browser, Chrome then Edge.
+    /// The extension status of each supported browser,
+    /// Chrome, Edge, then Brave.
     ExtensionStatus {
         /// One entry per browser.
         browsers: Vec<BrowserStatus>,
@@ -248,7 +249,7 @@ pub enum Event {
     },
     /// The extension status of a browser changed.
     ExtensionStatusChanged {
-        /// The status of each supported browser, Chrome then Edge.
+        /// The status of each supported browser, Chrome, Edge, then Brave.
         browsers: Vec<BrowserStatus>,
     },
 }

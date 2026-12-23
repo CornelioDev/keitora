@@ -11,7 +11,7 @@ import { useServiceEvents } from "./useServiceEvents";
 import { useServiceStatus } from "./useServiceStatus";
 
 /** The browsers the extension supports, in the order the app lists them. */
-export const BROWSERS: readonly Browser[] = ["chrome", "edge"];
+export const BROWSERS: readonly Browser[] = ["chrome", "edge", "brave"];
 
 /**
  * What the app shows of a browser's extension: the service's status, or
