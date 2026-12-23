@@ -94,10 +94,16 @@ impl Recorder {
     /// queued, and waits for it. The monitor's thread must have ended
     /// first, as it holds the sender.
     pub(super) fn shutdown(self) {
-        self.stopping.store(true, Ordering::SeqCst);
-        if self.thread.join().is_err() {
+        if !self.stop() {
             tracing::error!("the block recorder's thread panicked");
         }
+    }
+
+    /// Like [`Recorder::shutdown`], without logging: returns whether the
+    /// thread ended without a panic.
+    pub(super) fn stop(self) -> bool {
+        self.stopping.store(true, Ordering::SeqCst);
+        self.thread.join().is_ok()
     }
 }
 

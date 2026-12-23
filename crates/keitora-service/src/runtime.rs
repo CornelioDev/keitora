@@ -54,6 +54,13 @@
 //!    next start restores keeps them, and otherwise that start puts them
 //!    back.
 //!
+//! A panic while it starts the pipe server, the engine or the monitor is
+//! logged and counted as a failed attempt, tried again like any other
+//! (#192); so is a panic in a tick's work. In service mode the runtime runs
+//! under an `extern "system"` function, where a panic would abort the
+//! process, and the restart actions (T-5.2, [`crate::recovery`]) would then
+//! restart it into the same panic, again and again.
+//!
 //! The extensions' statuses don't depend on the engine: `report_extension`
 //! and `get_extension_status` are answered from the start, also while the
 //! engine can't start. At the start, it also adds the extension to the
@@ -208,7 +215,14 @@ fn run_on(
     let reason = loop {
         // The pipe first, so that its name is held while the store opens.
         if !events.is_serving() && pipe_retry.is_due() {
-            if events.serve(pipe_name, &served, pipe_retry.failures) {
+            let serving = catch_unwind(AssertUnwindSafe(|| {
+                events.serve(pipe_name, &served, pipe_retry.failures)
+            }))
+            .unwrap_or_else(|_| {
+                tracing::error!("starting the pipe server panicked; it is tried again later");
+                false
+            });
+            if serving {
                 pipe_retry.succeeded();
             } else {
                 pipe_retry.failed(PIPE_RETRY);
@@ -218,7 +232,14 @@ fn run_on(
             && let Some(data_dir) = data_dir
             && store_retry.is_due()
         {
-            match start_engine(data_dir, &clock, &events, owner) {
+            // A panic is a failed attempt like any other: in service mode
+            // it would otherwise abort the process, and recovery would
+            // restart it into the same panic (#192).
+            let attempt = catch_unwind(AssertUnwindSafe(|| {
+                start_engine(data_dir, &clock, &events, owner)
+            }))
+            .unwrap_or_else(|_| Err("starting the engine panicked".to_owned()));
+            match attempt {
                 Ok(started) => {
                     if store_retry.failures > 0 {
                         tracing::info!(
@@ -258,14 +279,19 @@ fn run_on(
             if catch_unwind(AssertUnwindSafe(|| engine.tick())).is_err() {
                 tracing::error!("a tick of the engine panicked; the next one runs as usual");
             }
-            if let Some(monitor) = monitor.as_mut() {
-                monitor.check_progress();
+            if let Some(monitor) = monitor.as_mut()
+                && catch_unwind(AssertUnwindSafe(|| monitor.check_progress())).is_err()
+            {
+                tracing::error!("checking the process monitor's progress panicked");
             }
             if let Some(policies) = policies.as_mut() {
-                let hold = engine
-                    .enforcement()
-                    .session_has_a_website_at(engine.clock());
-                if catch_unwind(AssertUnwindSafe(|| policies.follow(hold))).is_err() {
+                let follow = || {
+                    let hold = engine
+                        .enforcement()
+                        .session_has_a_website_at(engine.clock());
+                    policies.follow(hold);
+                };
+                if catch_unwind(AssertUnwindSafe(follow)).is_err() {
                     tracing::error!("keeping the browser policies in step panicked");
                 }
             }
@@ -384,37 +410,38 @@ fn owner_trust(files: Result<(), Distrust>, owner: Option<&Owner>) -> Result<Own
 /// `extensions`, or returns `None` if it can't. `failed` says whether the
 /// attempt before failed too, so that only the first failure of a row is
 /// logged as an error.
+///
+/// A panic while it starts is a failed attempt too (#192): the monitor
+/// stops the threads it had started before the panic reaches here, so the
+/// next attempt never runs beside them.
 fn start_monitor(
     engine: &Arc<ServiceEngine>,
     owner: &Owner,
     extensions: &Arc<Extensions>,
     failed: &mut bool,
 ) -> Option<ProcessMonitor> {
-    match ProcessMonitor::start_with_extensions(
-        Arc::clone(engine),
-        owner.clone(),
-        Arc::clone(extensions),
-    ) {
-        Ok(monitor) => {
+    let attempt = catch_unwind(AssertUnwindSafe(|| {
+        ProcessMonitor::start_with_extensions(
+            Arc::clone(engine),
+            owner.clone(),
+            Arc::clone(extensions),
+        )
+    }));
+    let failure = match attempt {
+        Ok(Ok(monitor)) => {
             *failed = false;
-            Some(monitor)
+            return Some(monitor);
         }
-        Err(error) => {
-            if *failed {
-                tracing::debug!(
-                    "still couldn't start the process monitor: {}",
-                    error_chain(&error)
-                );
-            } else {
-                tracing::error!(
-                    "couldn't start the process monitor, trying again every tick: {}",
-                    error_chain(&error)
-                );
-            }
-            *failed = true;
-            None
-        }
+        Ok(Err(error)) => error_chain(&error),
+        Err(_) => "starting it panicked".to_owned(),
+    };
+    if *failed {
+        tracing::debug!("still couldn't start the process monitor: {failure}");
+    } else {
+        tracing::error!("couldn't start the process monitor, trying again every tick: {failure}");
     }
+    *failed = true;
+    None
 }
 
 /// Keeps the browser policies in step with the session (T-5.1): held while
@@ -443,11 +470,17 @@ impl PolicyKeeper {
     fn start(root: PolicyRoot) -> Self {
         let policies = BrowserPolicies::new(root);
         tracing::info!("the browser policies are written under {}", policies.root());
-        if let Err(error) = policies.ensure_forcelist(&RELEASE_EXTENSION_IDS) {
-            tracing::warn!(
+        match catch_unwind(AssertUnwindSafe(|| {
+            policies.ensure_forcelist(&RELEASE_EXTENSION_IDS)
+        })) {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => tracing::warn!(
                 "couldn't add the extension to the browsers' force-install policies: {}",
                 error_chain(&error)
-            );
+            ),
+            Err(_) => tracing::error!(
+                "adding the extension to the browsers' force-install policies panicked"
+            ),
         }
         let refresher = policies.is_machine_wide().then(GroupPolicyRefresher::start);
         Self {
