@@ -14,11 +14,17 @@
 //!    with an error, because a process running as `SYSTEM` must not load
 //!    DLLs from folders a user could write to;
 //! 3. reports itself running, accepting stop and shutdown requests;
-//! 4. runs [`crate::runtime`] until one of those arrives, then reports itself
-//!    stopped.
+//! 4. sets its own automatic start and restart after a failure in the SCM
+//!    ([`crate::recovery`], T-5.2): if that fails, it logs what failed and
+//!    runs all the same;
+//! 5. runs [`crate::runtime`] until a stop or shutdown request arrives, then
+//!    reports itself stopped.
+//!
+//! Console mode never changes the SCM's configuration.
 
 use std::ffi::OsString;
 use std::io;
+use std::panic::catch_unwind;
 use std::path::Path;
 use std::sync::OnceLock;
 use std::sync::mpsc::{self, Sender};
@@ -35,7 +41,7 @@ use crate::extension::ExtensionSettings;
 use crate::monitor::Owner;
 use crate::policies::PolicyRoot;
 use crate::runtime::{self, StopReason};
-use crate::{error_chain, logging};
+use crate::{error_chain, logging, recovery};
 
 /// The service's name in the SCM, which the installer registers it under.
 pub const SERVICE_NAME: &str = "Keitora";
@@ -121,6 +127,10 @@ fn run_service(data_dir: Option<&Path>) -> windows_service::Result<()> {
         ServiceState::Running,
         ServiceExitCode::Win32(0),
     ))?;
+    // After reporting itself running, so that a slow SCM can't make the
+    // start time out; before the runtime, so that the restart actions are
+    // in place before anything there can fail.
+    assert_scm_config();
     // Installed, the service runs as `SYSTEM` and ends only the processes of
     // the user who started the session, in every Windows session of theirs.
     runtime::run(
@@ -135,6 +145,27 @@ fn run_service(data_dir: Option<&Path>) -> windows_service::Result<()> {
         ServiceState::Stopped,
         ServiceExitCode::Win32(0),
     ))
+}
+
+/// Applies [`recovery::SCM_CONFIG`] to this service, and logs how it went.
+/// A failure, or even a panic, is logged and changes nothing else: the
+/// service never refuses to run because of it.
+fn assert_scm_config() {
+    match catch_unwind(|| recovery::apply_scm_config(SERVICE_NAME)) {
+        Ok(Ok(())) => tracing::info!(
+            "the service starts automatically and restarts after a failure (set in the Service \
+             Control Manager)"
+        ),
+        Ok(Err(error)) => tracing::error!(
+            "couldn't set the service's start or recovery in the Service Control Manager, so \
+             it runs with what is set there: {}",
+            error_chain(&error)
+        ),
+        Err(_) => tracing::error!(
+            "setting the service's start and recovery in the Service Control Manager panicked; \
+             it runs with what is set there"
+        ),
+    }
 }
 
 /// The handler of the SCM's requests: stop and shutdown send
