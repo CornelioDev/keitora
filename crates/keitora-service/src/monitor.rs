@@ -106,7 +106,7 @@
 //! logged at `DEBUG` without either.
 
 use std::fmt;
-use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -289,14 +289,25 @@ impl ProcessMonitor {
             .spawn(move || scan_until_stopped(scanner, &stopped, &counter));
         match spawned {
             Ok(scanner) => {
-                tracing::info!("the process monitor started");
-                Ok(Self {
+                let monitor = Self {
                     stop,
                     scanner,
                     recorder,
                     scans,
                     watch: Watch::default(),
-                })
+                };
+                // Logging is the one step between starting the threads and
+                // handing them over that could panic, in a subscriber. Then
+                // the threads are stopped before the panic goes on, so that
+                // a caller that tries again doesn't end up with a second
+                // monitor running beside this one (#192).
+                if let Err(panic) = catch_unwind(AssertUnwindSafe(|| {
+                    tracing::info!("the process monitor started");
+                })) {
+                    monitor.stop_threads();
+                    resume_unwind(panic);
+                }
+                Ok(monitor)
             }
             Err(error) => {
                 // The scanner, and with it the queue's sender, was dropped
@@ -325,14 +336,37 @@ impl ProcessMonitor {
     /// returns. Blocks still waiting to be recorded are dropped, so this
     /// waits for one write to the store at most.
     pub fn shutdown(self) {
-        // An error means the thread is gone already.
-        let _ = self.stop.send(());
-        if self.scanner.join().is_err() {
+        let stopped = self.stop_threads();
+        if stopped.scanner_panicked {
             tracing::error!("the process monitor's thread panicked");
         }
-        self.recorder.shutdown();
+        if stopped.recorder_panicked {
+            tracing::error!("the block recorder's thread panicked");
+        }
         tracing::info!("the process monitor stopped");
     }
+
+    /// Stops the threads and waits for them, the scanner first, as it holds
+    /// the recorder's queue, without logging anything.
+    fn stop_threads(self) -> Stopped {
+        // An error means the thread is gone already.
+        let _ = self.stop.send(());
+        let scanner_panicked = self.scanner.join().is_err();
+        let recorder_panicked = !self.recorder.stop();
+        Stopped {
+            scanner_panicked,
+            recorder_panicked,
+        }
+    }
+}
+
+/// Which of the monitor's threads had panicked, once stopped.
+#[derive(Debug, Clone, Copy)]
+struct Stopped {
+    /// The scanning thread.
+    scanner_panicked: bool,
+    /// The recording thread.
+    recorder_panicked: bool,
 }
 
 impl Watch {
@@ -446,6 +480,51 @@ mod tests {
         );
         monitor.shutdown();
         drop(dummy);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A subscriber that panics on every record from the monitor's module: the one
+    /// way to make starting the monitor panic once its threads run.
+    struct PanicOnMonitorRecords;
+
+    impl tracing::Subscriber for PanicOnMonitorRecords {
+        fn enabled(&self, _metadata: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+
+        fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+
+        fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
+
+        fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
+
+        fn event(&self, record: &tracing::Event<'_>) {
+            if record.metadata().target() == "keitora_service::monitor" {
+                panic!("a panic injected by the test");
+            }
+        }
+
+        fn enter(&self, _span: &tracing::span::Id) {}
+
+        fn exit(&self, _span: &tracing::span::Id) {}
+    }
+
+    #[test]
+    fn a_panic_once_the_threads_run_stops_them_before_it_goes_on() {
+        let dir = testing::sandbox("panic-once-started");
+        let engine = testing::engine(&dir, &[]);
+        let started = tracing::subscriber::with_default(PanicOnMonitorRecords, || {
+            catch_unwind(AssertUnwindSafe(|| {
+                ProcessMonitor::start(Arc::clone(&engine), Owner::InteractiveUser)
+            }))
+        });
+        assert!(started.is_err(), "the panic goes on to the caller");
+        // The scanning and recording threads each hold the engine until they
+        // end: they were joined before the panic went on (#192).
+        assert_eq!(Arc::strong_count(&engine), 1, "no thread of it runs");
+        drop(engine);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

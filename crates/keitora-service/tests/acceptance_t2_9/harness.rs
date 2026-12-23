@@ -43,8 +43,8 @@
 //! - [`Client`]: a client of protocol v1 over the pipe, opened like every
 //!   client (`keitora_sys::named_pipe::open_client` with `CLIENT_ACCESS`),
 //!   with requests, raw lines and event subscriptions.
-//! - [`wait_for_engine`], [`block_on`], [`one_at_a_time`] and
-//!   [`app_blocklist`].
+//! - [`wait_for_engine`], [`wait_until_the_pipe_is_free`], [`block_on`],
+//!   [`one_at_a_time`] and [`app_blocklist`].
 //!
 //! # Rules it keeps
 //!
@@ -373,8 +373,10 @@ pub(crate) fn one_at_a_time() -> MutexGuard<'static, ()> {
     LOCK.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Waits until nothing serves `\\.\pipe\keitora`, for at most [`WAIT`].
-async fn wait_until_the_pipe_is_free() {
+/// Waits until nothing serves `\\.\pipe\keitora`, for at most [`WAIT`]:
+/// before a test serves it itself, in-process, with
+/// `keitora_service::runtime::run` (T-5.2).
+pub(crate) async fn wait_until_the_pipe_is_free() {
     let start = Instant::now();
     loop {
         let taken = match open_client(PIPE_NAME, CLIENT_ACCESS) {

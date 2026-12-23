@@ -26,6 +26,7 @@ windows-sys = { workspace = true, features = [
     "Win32_System_IO",
     "Win32_System_Pipes",
     "Win32_System_ProcessStatus",
+    "Win32_System_Services",
     "Win32_System_Registry",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
@@ -35,6 +36,9 @@ windows-sys = { workspace = true, features = [
 # Only for `named_pipe`: creating a tokio pipe server with a security
 # descriptor is an `unsafe` tokio call, so it lives here (ADR-0012).
 tokio = { workspace = true, features = ["net"] }
+# Only for `services`: its wrapper takes a `windows-service` `Service`, whose
+# borrow keeps the handle it passes to Win32 open for the call.
+windows-service.workspace = true
 
 [dev-dependencies]
 # The unit tests of `named_pipe` connect a client to a server and check the
