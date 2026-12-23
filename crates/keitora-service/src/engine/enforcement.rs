@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use keitora_core::clock::Clock;
 use keitora_core::engine::{Engine, Phase};
-use keitora_core::model::Blocklist;
+use keitora_core::model::{Blocklist, Target};
 
 use crate::pipe::ClientIdentity;
 
@@ -105,6 +105,29 @@ impl Enforcement {
             blocklist,
             owner: &session.owner,
         })
+    }
+
+    /// Whether a session runs at the instant `clock` reads now, in focus or
+    /// in a break, paused or not, and its blocklist has a website target.
+    ///
+    /// While it does, the service holds its browser policies (T-5.1),
+    /// breaks included whatever `block_during_breaks` says, so that a break
+    /// never lifts them only to set them again minutes later. Like
+    /// [`Enforcement::blocking_at`], it is false once the schedule has run
+    /// out, even before a tick records the end.
+    #[must_use]
+    pub fn session_has_a_website_at(&self, clock: &(dyn Clock + Send + Sync)) -> bool {
+        let Some(session) = self.session.as_ref() else {
+            return false;
+        };
+        let Some(blocklist) = session.blocklist.as_ref() else {
+            return false;
+        };
+        session.engine.status(clock).phase() != Phase::Idle
+            && blocklist
+                .targets
+                .iter()
+                .any(|target| matches!(target, Target::Site { .. }))
     }
 }
 

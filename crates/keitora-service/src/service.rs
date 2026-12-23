@@ -33,6 +33,7 @@ use windows_service::{define_windows_service, service_dispatcher};
 use crate::data_dir::{default_data_dir, logs_dir};
 use crate::extension::ExtensionSettings;
 use crate::monitor::Owner;
+use crate::policies::PolicyRoot;
 use crate::runtime::{self, StopReason};
 use crate::{error_chain, logging};
 
@@ -127,6 +128,8 @@ fn run_service(data_dir: Option<&Path>) -> windows_service::Result<()> {
         data_dir,
         Some(Owner::InteractiveUser),
         &ExtensionSettings::default(),
+        // Where the browsers read their machine policies (T-5.1).
+        &PolicyRoot::local_machine(),
     );
     status.set_service_status(service_status(
         ServiceState::Stopped,

@@ -40,11 +40,24 @@
 //!    ([`ProcessMonitor::check_progress`]), and lets the extensions'
 //!    reports expire ([`Extensions::expire`]).
 //!
+//!    Each tick also keeps the browser policies in step with the session
+//!    ([`crate::policies`], T-5.1): set while the session's blocklist has a
+//!    website target, breaks included, and put back otherwise. Until the
+//!    engine exists, what an earlier run left set stays set: a session it
+//!    restores may block a website, and is then never left without them.
+//!    A failure is logged and tried again every [`POLICY_RETRY`]; it never
+//!    changes the session. After a change to the machine's policies, never
+//!    under `--console`, it asks Windows to refresh Group Policy, on a
+//!    thread of its own, so that running browsers read them at once.
+//! 5. When told to stop, it closes the pipe, stops the monitor and saves a
+//!    last checkpoint. The browser policies stay as they are: a session the
+//!    next start restores keeps them, and otherwise that start puts them
+//!    back.
+//!
 //! The extensions' statuses don't depend on the engine: `report_extension`
 //! and `get_extension_status` are answered from the start, also while the
-//! engine can't start.
-//! 5. When told to stop, it closes the pipe, stops the monitor and saves a
-//!    last checkpoint.
+//! engine can't start. At the start, it also adds the extension to the
+//! browsers' force-install lists ([`BrowserPolicies::ensure_forcelist`]).
 //!
 //! Starting the engine runs on the main loop, so while SQLite waits for a
 //! lock another process holds on the database (up to its busy timeout, 5 s,
@@ -53,8 +66,9 @@
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
-use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::thread;
 use std::time::Duration;
 
 use keitora_core::clock::Clock;
@@ -67,6 +81,7 @@ use crate::error_chain;
 use crate::extension::{ExtensionSettings, Extensions, identify};
 use crate::monitor::{Owner, ProcessMonitor};
 use crate::pipe::{ClientIdentity, PIPE_NAME, PipeServer, Reporter, RequestHandler};
+use crate::policies::{BrowserPolicies, PolicyRoot, RELEASE_EXTENSION_IDS};
 use crate::store::{Distrust, Stage, Store, check_store_files};
 
 /// How often the engine is ticked.
@@ -85,6 +100,10 @@ pub const STORE_RETRY_FIRST: Duration = Duration::from_secs(1);
 /// The longest the service waits between two attempts to start its engine.
 /// A whole number of [`TICK_INTERVAL`]s.
 pub const STORE_RETRY_MAX: Duration = Duration::from_secs(30);
+
+/// How long the service waits before trying again to set or put back the
+/// browser policies after it couldn't. A whole number of [`TICK_INTERVAL`]s.
+pub const POLICY_RETRY: Duration = Duration::from_secs(30);
 
 /// Why the service stops.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -116,7 +135,9 @@ impl fmt::Display for StopReason {
 /// The process monitor ends `owner`'s blocked processes; with no `owner`,
 /// as when console mode can't read its own user, it doesn't run, and
 /// nothing is ended. `extension` says which programs are the browsers and
-/// the heartbeat's times: the defaults in service mode.
+/// the heartbeat's times: the defaults in service mode. `policies` is where
+/// the browser policies are written: `HKEY_LOCAL_MACHINE` in service mode,
+/// never in console mode.
 ///
 /// With no `data_dir`, as when `%ProgramData%` isn't set, there is never an
 /// engine: the pipe answers every request with the `internal` error (see
@@ -128,6 +149,7 @@ pub fn run(
     data_dir: Option<&Path>,
     owner: Option<Owner>,
     extension: &ExtensionSettings,
+    policies: &PolicyRoot,
 ) -> StopReason {
     run_on(
         PIPE_NAME,
@@ -136,11 +158,13 @@ pub fn run(
         data_dir,
         owner.as_ref(),
         extension,
+        Some(policies),
     )
 }
 
 /// [`run`], serving `handler` on the pipe `pipe_name`: the unit tests
-/// serve a name of their own, and ask `handler` directly.
+/// serve a name of their own, ask `handler` directly, and write no
+/// browser policies (`policies` `None`).
 fn run_on(
     pipe_name: &str,
     handler: &Arc<EngineSlot>,
@@ -148,6 +172,7 @@ fn run_on(
     data_dir: Option<&Path>,
     owner: Option<&Owner>,
     extension: &ExtensionSettings,
+    policies: Option<&PolicyRoot>,
 ) -> StopReason {
     tracing::info!("running");
     if data_dir.is_none() {
@@ -179,6 +204,7 @@ fn run_on(
     let mut engine: Option<Arc<ServiceEngine>> = None;
     let mut monitor: Option<ProcessMonitor> = None;
     let mut monitor_failed = false;
+    let mut policies = policies.cloned().map(PolicyKeeper::start);
     let reason = loop {
         // The pipe first, so that its name is held while the store opens.
         if !events.is_serving() && pipe_retry.is_due() {
@@ -234,6 +260,14 @@ fn run_on(
             }
             if let Some(monitor) = monitor.as_mut() {
                 monitor.check_progress();
+            }
+            if let Some(policies) = policies.as_mut() {
+                let hold = engine
+                    .enforcement()
+                    .session_has_a_website_at(engine.clock());
+                if catch_unwind(AssertUnwindSafe(|| policies.follow(hold))).is_err() {
+                    tracing::error!("keeping the browser policies in step panicked");
+                }
             }
         }
         if catch_unwind(AssertUnwindSafe(|| extensions.expire())).is_err() {
@@ -380,6 +414,168 @@ fn start_monitor(
             *failed = true;
             None
         }
+    }
+}
+
+/// Keeps the browser policies in step with the session (T-5.1): held while
+/// the session's blocklist has a website target, put back otherwise. It
+/// does nothing until told which, so that what an earlier run left set stays
+/// set until the engine knows whether a restored session needs it: then it
+/// either puts it back or sets what is missing, never both.
+#[derive(Debug)]
+struct PolicyKeeper {
+    /// The policies.
+    policies: BrowserPolicies,
+    /// What the last attempt aimed for: `Some(true)` to set them,
+    /// `Some(false)` to put them back; `None` before the first.
+    aim: Option<bool>,
+    /// When to try again after the last attempt failed.
+    retry: Retry,
+    /// What asks Windows to refresh Group Policy after a change, for the
+    /// machine's own policies only: `None` under `--console`, whose root no
+    /// browser reads.
+    refresher: Option<GroupPolicyRefresher>,
+}
+
+impl PolicyKeeper {
+    /// The keeper of the policies under `root`. It adds the released
+    /// extension to the browsers' force-install lists, and logs a failure.
+    fn start(root: PolicyRoot) -> Self {
+        let policies = BrowserPolicies::new(root);
+        tracing::info!("the browser policies are written under {}", policies.root());
+        if let Err(error) = policies.ensure_forcelist(&RELEASE_EXTENSION_IDS) {
+            tracing::warn!(
+                "couldn't add the extension to the browsers' force-install policies: {}",
+                error_chain(&error)
+            );
+        }
+        let refresher = policies.is_machine_wide().then(GroupPolicyRefresher::start);
+        Self {
+            policies,
+            aim: None,
+            retry: Retry::default(),
+            refresher,
+        }
+    }
+
+    /// Sets the policies if `hold`, puts them back otherwise, when that
+    /// changed since the last attempt, or when the last attempt failed and
+    /// [`POLICY_RETRY`] has passed. Only the first failure of a row is
+    /// logged as a warning. If that changed a value of the machine's
+    /// policies, even when another failed, it asks Windows to refresh Group
+    /// Policy, off the main loop, so that running browsers read them at once.
+    fn follow(&mut self, hold: bool) {
+        if self.aim == Some(hold) {
+            if self.retry.failures == 0 || !self.retry.is_due() {
+                return;
+            }
+        } else {
+            self.retry.succeeded();
+        }
+        self.aim = Some(hold);
+        let (done, outcome) = if hold {
+            ("set", self.policies.apply_counted())
+        } else {
+            ("put back", self.policies.restore_counted())
+        };
+        if outcome.changed > 0
+            && let Some(refresher) = &self.refresher
+        {
+            refresher.request();
+        }
+        match outcome.result {
+            Ok(()) if self.retry.failures > 0 => {
+                tracing::info!(
+                    failures = self.retry.failures,
+                    "the browser policies are {done} now"
+                );
+                self.retry.succeeded();
+            }
+            Ok(()) => tracing::info!("the browser policies are {done}"),
+            Err(error) if self.retry.failures == 0 => {
+                tracing::warn!(
+                    "couldn't {done} every browser policy, trying again every {} s: {}",
+                    POLICY_RETRY.as_secs(),
+                    error_chain(&error)
+                );
+                self.retry.failed(POLICY_RETRY);
+            }
+            Err(error) => {
+                tracing::debug!(
+                    "still couldn't {done} every browser policy: {}",
+                    error_chain(&error)
+                );
+                self.retry.failed(POLICY_RETRY);
+            }
+        }
+    }
+}
+
+/// Asks Windows to refresh the computer's Group Policy on a thread of its
+/// own, after the service changed the machine's browser policies (T-5.1).
+///
+/// Chromium-based browsers don't watch their policy keys: they read them
+/// again on Group Policy's machine notification, or on a timer of about 15
+/// minutes, so without a refresh a running browser could go on without the
+/// session's policies for most of a focus block. The refresh is a
+/// synchronous call to the Group Policy service, so it runs on this thread,
+/// never on the main loop. At most one request waits, as a refresh reads the
+/// policies as they are when it runs. A failure is logged and changes
+/// nothing else: the policies are already written, and the browsers read
+/// them at their next start or timer.
+#[derive(Debug)]
+struct GroupPolicyRefresher {
+    /// Where the requests go; `None` if the thread couldn't start, and then
+    /// the refresh runs on the caller's thread.
+    requests: Option<SyncSender<()>>,
+}
+
+impl GroupPolicyRefresher {
+    /// Starts the thread, or falls back to refreshing on the caller's
+    /// thread if it can't, which is logged.
+    fn start() -> Self {
+        let (requests, received) = mpsc::sync_channel::<()>(1);
+        let spawned = thread::Builder::new()
+            .name("group policy refresh".to_owned())
+            .spawn(move || {
+                // Ends once the keeper, and with it the sender, is dropped.
+                while received.recv().is_ok() {
+                    refresh_group_policy();
+                }
+            });
+        match spawned {
+            Ok(_) => Self {
+                requests: Some(requests),
+            },
+            Err(error) => {
+                tracing::warn!(
+                    "couldn't start the thread that refreshes Group Policy after the browser                      policies change, so the service's main loop refreshes it: {}",
+                    error_chain(&error)
+                );
+                Self { requests: None }
+            }
+        }
+    }
+
+    /// Asks for a refresh, without waiting for it.
+    fn request(&self) {
+        match self.requests.as_ref().map(|requests| requests.try_send(())) {
+            // Sent, or a refresh that hasn't started yet is already asked
+            // for, which reads the policies as they will be.
+            Some(Ok(()) | Err(TrySendError::Full(()))) => {}
+            Some(Err(TrySendError::Disconnected(()))) | None => refresh_group_policy(),
+        }
+    }
+}
+
+/// Asks Windows to refresh the computer's Group Policy, and logs a failure.
+fn refresh_group_policy() {
+    match keitora_sys::group_policy::refresh_machine_policy() {
+        Ok(()) => tracing::debug!("asked Windows to refresh Group Policy for the browser policies"),
+        Err(error) => tracing::warn!(
+            "couldn't ask Windows to refresh Group Policy, so running browsers may read the              changed browser policies only at their next start or within about 15 minutes: {}",
+            error_chain(&error)
+        ),
     }
 }
 
@@ -692,7 +888,8 @@ mod tests {
                 &receiver,
                 None,
                 None,
-                &ExtensionSettings::default()
+                &ExtensionSettings::default(),
+                None
             ),
             StopReason::StdinClosed
         );
@@ -709,7 +906,8 @@ mod tests {
                 &receiver,
                 None,
                 None,
-                &ExtensionSettings::default()
+                &ExtensionSettings::default(),
+                None
             ),
             StopReason::NoStopSource
         );
@@ -736,7 +934,7 @@ mod tests {
 
     #[test]
     fn the_retries_are_whole_ticks() {
-        for delay in [PIPE_RETRY, STORE_RETRY_FIRST, STORE_RETRY_MAX] {
+        for delay in [PIPE_RETRY, STORE_RETRY_FIRST, STORE_RETRY_MAX, POLICY_RETRY] {
             assert!(delay >= TICK_INTERVAL);
             assert_eq!(delay.subsec_nanos(), 0);
         }
@@ -751,6 +949,35 @@ mod tests {
         assert_eq!(delays, vec![1, 2, 4, 8, 16, 30, 30, 30]);
         assert_eq!(store_retry_delay(u32::MAX), STORE_RETRY_MAX);
         assert_eq!(store_retry_delay(0), STORE_RETRY_FIRST);
+    }
+
+    #[test]
+    fn the_browser_policies_are_tried_again_only_after_their_retry() {
+        // A NUL makes every registry call fail before it is made, so this
+        // test writes nothing.
+        let root = PolicyRoot::current_user("Software\0Keitora-test").expect("no empty part");
+        let mut keeper = PolicyKeeper::start(root);
+        assert_eq!(keeper.aim, None, "nothing is done until told");
+        assert!(
+            keeper.refresher.is_none(),
+            "only the machine's own policies refresh Group Policy"
+        );
+
+        keeper.follow(true);
+        assert_eq!((keeper.aim, keeper.retry.failures), (Some(true), 1));
+        for _ in 1..ticks(POLICY_RETRY) {
+            keeper.follow(true);
+        }
+        assert_eq!(keeper.retry.failures, 1, "not tried again before the retry");
+        keeper.follow(true);
+        assert_eq!(keeper.retry.failures, 2, "tried again once it is due");
+
+        keeper.follow(false);
+        assert_eq!(
+            (keeper.aim, keeper.retry.failures),
+            (Some(false), 1),
+            "a change is tried at once, as a first attempt"
+        );
     }
 
     #[test]
@@ -1030,6 +1257,7 @@ mod tests {
                     Some(data_dir),
                     None,
                     &ExtensionSettings::default(),
+                    None,
                 )
             });
             // The first attempt fails: the request waits for it, then gets
