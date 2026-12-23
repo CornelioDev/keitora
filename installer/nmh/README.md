@@ -1,6 +1,6 @@
 # Native messaging manifests
 
-Templates of the native messaging host manifests that tell Chrome and Edge
+Templates of the native messaging host manifests that tell Chrome and Edge (and Brave, which reads Chrome's registry key)
 how to start `keitora-nmh.exe` and which extension may talk to it
 ([ADR-0004](../../docs/adr/0004-native-messaging-bridge.md)):
 
