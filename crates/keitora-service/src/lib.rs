@@ -40,6 +40,7 @@ pub mod extension;
 pub mod logging;
 pub mod monitor;
 pub mod pipe;
+pub mod policies;
 pub mod runtime;
 pub mod service;
 pub mod store;
