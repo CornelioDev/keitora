@@ -27,7 +27,8 @@
 //! and data) is recorded under `<root>\`[`RECORD_KEY`], unless a record is
 //! already there, as after a crash, so that the service's own values are
 //! never taken for the originals. [`BrowserPolicies::restore`] puts back
-//! exactly what is recorded and forgets each record it put back, so a value
+//! exactly what is recorded (only a string stored without its NUL may come
+//! back with one, as Windows reads it so) and forgets each record it put back, so a value
 //! it couldn't put back is tried again later, at the latest at the next
 //! start. Nothing else in the policy keys is ever touched.
 //!

@@ -136,8 +136,10 @@ impl Access {
 pub struct Value {
     /// The value's type (`REG_*`).
     pub kind: u32,
-    /// The value's data, unchanged: a string's NUL is kept if it was stored,
-    /// and a `REG_EXPAND_SZ` isn't expanded.
+    /// The value's data, byte for byte: a `REG_EXPAND_SZ` isn't expanded.
+    /// The one change [`Key::query`] may bring is Windows': a string stored
+    /// without its NUL (`REG_SZ`, `REG_EXPAND_SZ` or `REG_MULTI_SZ`) may be
+    /// read with one added.
     pub data: Vec<u8>,
 }
 
@@ -241,6 +243,7 @@ impl Key {
 
     /// The value `name` of the key, of any type, with `RegQueryValueExW`;
     /// `None` if it doesn't exist. An empty name is the key's default value.
+    /// `RegQueryValueExW` may add a NUL to a string stored without one.
     ///
     /// # Errors
     ///
@@ -516,7 +519,8 @@ mod tests {
             kind: REG_BINARY,
             data: vec![1, 2, 3],
         };
-        // A string stored without its NUL stays so.
+        // A string stored without its NUL, which Windows may add when it
+        // is read.
         let text = Value {
             kind: REG_SZ,
             data: vec![b'h', 0, b'i', 0],
@@ -540,7 +544,12 @@ mod tests {
             .expect("exists");
         assert_eq!(reopened.query("Number").expect("reads"), Some(dword(7)));
         assert_eq!(reopened.query("Bytes").expect("reads"), Some(binary));
-        assert_eq!(reopened.query("Text").expect("reads"), Some(text));
+        let read = reopened.query("Text").expect("reads").expect("exists");
+        assert_eq!(read.kind, REG_SZ);
+        assert!(
+            read.data == text.data || read.data == [b'h', 0, b'i', 0, 0, 0],
+            "{read:?}"
+        );
         assert_eq!(reopened.query("Empty").expect("reads"), Some(empty));
         assert_eq!(reopened.query("Large").expect("reads"), Some(large));
         let mut names = reopened.value_names().expect("lists");
