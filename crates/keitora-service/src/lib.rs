@@ -19,7 +19,9 @@
 //! [`pipe`], and the [`monitor`] ends the programs its session blocks.
 //! The browser extension's heartbeat ([`extension`]) tells which browsers
 //! have an active extension; the monitor treats one that hasn't, during a
-//! session that blocks a website, as a blocked app.
+//! session that blocks a website, as a blocked app. While the session's
+//! blocklist has a website, the service also sets browser policies that
+//! close the ways around the extension ([`policies`]).
 //!
 //! This crate contains no `unsafe` code: Win32 calls go through the safe
 //! wrappers of `keitora-sys` (ADR-0012).

@@ -2104,6 +2104,23 @@ mod tests {
     }
 
     #[test]
+    fn a_website_session_holds_the_browser_policies_through_its_breaks() {
+        let h = harness("enforcement-policies");
+        let holds = |h: &Harness| h.engine.enforcement().session_has_a_website_at(&*h.clock);
+        assert!(!holds(&h), "nothing before a session");
+        h.start(
+            PomodoroPreset::new(1, 1, 1, 1).expect("valid"),
+            LockKind::None,
+        );
+        assert!(holds(&h), "focus");
+        h.clock.advance(Duration::from_secs(61));
+        assert_eq!(enforced(&h), None, "a break that doesn't block");
+        assert!(holds(&h), "but the policies stay through it");
+        h.clock.advance(Duration::from_secs(60));
+        assert!(!holds(&h), "the schedule ran out, even before a tick");
+    }
+
+    #[test]
     fn a_block_is_recorded_and_published() {
         let h = harness("record-block");
         let _ = h.events.take();
