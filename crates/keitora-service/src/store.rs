@@ -7,14 +7,23 @@
 //! [`Store::open`] creates the file if needed and brings its schema up to
 //! date with the migrations of `rusqlite_migration`. Every value is stored
 //! as plain UTF-8 text or an integer, with no compression or encryption: its
-//! integrity rests on who may write the data folder, which T-5.3 restricts
-//! to `SYSTEM` and Administrators (ADR-0011).
+//! integrity rests on who may write the data folder, which service mode
+//! restricts to `SYSTEM` and Administrators (ADR-0011, T-5.3).
+//!
+//! # Who may have written the files
+//!
+//! Before the service opens the store, [`StoreFiles`] holds the data folder
+//! and the store's files and checks, from those handles, that only `SYSTEM`
+//! and Administrators can have written them ([`check_security`]); in
+//! service mode, files that fail aren't opened at all (`crate::runtime`,
+//! ADR-0032).
 //!
 //! # Stored data is untrusted
 //!
-//! Until T-5.3, any standard user can plant the file before the service
-//! creates it, or inject pages into it through a planted journal, so the
-//! store checks everything it reads as it checks what it is given:
+//! Console mode's files are its user's own, and before T-5.3 any standard
+//! user could plant the file before the service created it, or inject pages
+//! into it through a planted journal, so the store checks everything it
+//! reads as it checks what it is given:
 //!
 //! - A blocklist passes [`Blocklist::validate`] before it is stored and
 //!   again whenever it is read; one that fails on reading is
@@ -88,7 +97,8 @@ mod schema;
 mod wall_time;
 
 pub use error::StoreError;
-pub(crate) use file_trust::{Distrust, Stage, check_store_files};
+pub(crate) use file_trust::is_admin_account;
+pub use file_trust::{Distrust, StoreFiles, check_security};
 
 /// The database's file name inside the data folder
 /// ([`crate::data_dir`]).
@@ -936,21 +946,6 @@ impl Store {
             return Err(error.into());
         }
         Ok(found)
-    }
-
-    /// Whether `keitora.db` and its rollback journal can only have been
-    /// written by `SYSTEM` or Administrators: owned by one of them, with no
-    /// write access for any other account, and neither they nor the data
-    /// folder a reparse point (ADR-0019). A restored session's stored
-    /// starter is trusted in service mode only then, and if
-    /// [`check_store_files`] passed before the store was opened.
-    ///
-    /// # Errors
-    ///
-    /// Why not, naming no account.
-    pub(crate) fn check_files(&self) -> Result<(), Distrust> {
-        let data_dir = self.path.parent().ok_or(Distrust::Unreadable)?;
-        check_store_files(data_dir, Stage::AfterOpen)
     }
 
     /// The stored engine snapshot with the id of the blocklist its session

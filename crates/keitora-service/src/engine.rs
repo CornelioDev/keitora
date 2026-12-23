@@ -217,9 +217,11 @@ pub enum EngineStartError {
     LoadBlocklist(#[source] StoreError),
 }
 
-/// Which starter a restored session may keep (ADR-0019). Until T-5.3 any
-/// user can plant the store's files and write a snapshot naming another
-/// user, whose programs the service, as `SYSTEM`, would then end.
+/// Which starter a restored session may keep (ADR-0019). Whoever can write
+/// the store's files can write a snapshot naming another user, whose
+/// programs the service, as `SYSTEM`, would then end; since T-5.3, service
+/// mode doesn't open files anyone but `SYSTEM` and Administrators could
+/// have written (ADR-0032), so it only uses [`OwnerTrust::Any`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum OwnerTrust {
