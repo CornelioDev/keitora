@@ -1,15 +1,19 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! Drives and files: what kind of drive a root is, the long, normalized
-//! name of a local file, and directories listed and read without following
-//! reparse points.
+//! name of a local file, directories listed and read without following
+//! reparse points, a file or directory held open as itself with its
+//! attributes and link count, and a directory created with a security
+//! descriptor.
 
 use std::ffi::{OsStr, OsString, c_void};
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 use std::io;
 use std::mem::offset_of;
 use std::os::windows::ffi::{OsStrExt as _, OsStringExt as _};
+use std::os::windows::fs::OpenOptionsExt as _;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::path::Path;
 use std::ptr;
 
 use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
@@ -22,12 +26,16 @@ use windows_sys::Win32::Foundation::{
     RtlNtStatusToDosError, STATUS_OPLOCK_BREAK_IN_PROGRESS, UNICODE_STRING,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_ACCESS_RIGHTS, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FULL_DIR_INFO,
-    FILE_LIST_DIRECTORY, FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES, FILE_READ_DATA,
-    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FileFullDirectoryInfo, GetDriveTypeW,
-    GetFileInformationByHandleEx, GetFinalPathNameByHandleW, SYNCHRONIZE, VOLUME_NAME_DOS,
+    BY_HANDLE_FILE_INFORMATION, CreateDirectoryW, FILE_ACCESS_RIGHTS, FILE_ATTRIBUTE_DIRECTORY,
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+    FILE_FULL_DIR_INFO, FILE_LIST_DIRECTORY, FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES,
+    FILE_READ_DATA, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FileFullDirectoryInfo,
+    GetDriveTypeW, GetFileInformationByHandle, GetFileInformationByHandleEx,
+    GetFinalPathNameByHandleW, READ_CONTROL, SYNCHRONIZE, VOLUME_NAME_DOS, WRITE_DAC,
 };
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
+
+use crate::security::SecurityDescriptor;
 use windows_sys::Win32::System::WindowsProgramming::{
     DRIVE_CDROM, DRIVE_FIXED, DRIVE_RAMDISK, DRIVE_REMOTE, DRIVE_REMOVABLE,
 };
@@ -506,6 +514,127 @@ impl LocalFile {
     }
 }
 
+/// What a handle from [`open_itself`] may do with its file or directory.
+///
+/// Both include `FILE_READ_DATA` (`FILE_LIST_DIRECTORY` on a directory),
+/// though nothing is read through the handle: Windows only applies a
+/// handle's share mode to others while it holds a right to the data, so
+/// without it the handle wouldn't keep anyone from deleting or renaming its
+/// file (measured on Windows 11).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ItselfAccess {
+    /// Read its owner and DACL (`READ_CONTROL`) and its attributes and link
+    /// count (`FILE_READ_ATTRIBUTES`).
+    ReadSecurity,
+    /// The same, and replace its DACL (`WRITE_DAC`).
+    ChangeDacl,
+}
+
+/// Opens the existing file or directory at `path` itself, from `CreateFileW`
+/// (through the standard library's `OpenOptions`):
+///
+/// - if it is a reparse point, such as a symbolic link or a junction, the
+///   link itself is opened, never what it leads to
+///   (`FILE_FLAG_OPEN_REPARSE_POINT`); reparse points in the folders above
+///   it are still followed, as in any path;
+/// - a directory opens like a file (`FILE_FLAG_BACKUP_SEMANTICS`);
+/// - it shares reading and writing, but not deleting: while the handle is
+///   open, no one can delete or rename the file or directory, so its path
+///   keeps leading to it, and others, such as SQLite, can still open it to
+///   read and write;
+/// - nothing is read or written through it, so it takes no part in
+///   anyone's byte-range locks, such as SQLite's.
+///
+/// # Errors
+///
+/// The Win32 error, such as `ERROR_FILE_NOT_FOUND`, `ERROR_ACCESS_DENIED`
+/// if its DACL doesn't grant these rights, or `ERROR_SHARING_VIOLATION` if
+/// someone has it open without sharing reading and writing, or with the
+/// right to delete it.
+pub fn open_itself(path: &Path, access: ItselfAccess) -> io::Result<File> {
+    let rights = match access {
+        ItselfAccess::ReadSecurity => FILE_READ_DATA | READ_CONTROL | FILE_READ_ATTRIBUTES,
+        ItselfAccess::ChangeDacl => {
+            FILE_READ_DATA | READ_CONTROL | FILE_READ_ATTRIBUTES | WRITE_DAC
+        }
+    };
+    OpenOptions::new()
+        .access_mode(rights)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)
+}
+
+/// What [`file_information`] reads of a file or directory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FileInformation {
+    /// Its attributes (`FILE_ATTRIBUTE_*`).
+    pub attributes: u32,
+    /// How many names (hard links) it has: 1 for a file no one linked.
+    pub links: u32,
+}
+
+impl FileInformation {
+    /// Whether it is a directory (`FILE_ATTRIBUTE_DIRECTORY`), a junction
+    /// included.
+    #[must_use]
+    pub fn is_directory(self) -> bool {
+        self.attributes & FILE_ATTRIBUTE_DIRECTORY != 0
+    }
+
+    /// Whether it is a reparse point (`FILE_ATTRIBUTE_REPARSE_POINT`), such
+    /// as a symbolic link or a junction.
+    #[must_use]
+    pub fn is_reparse_point(self) -> bool {
+        self.attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    }
+}
+
+/// The attributes and link count of the file or directory `file` holds
+/// open, from `GetFileInformationByHandle`. The handle needs
+/// `FILE_READ_ATTRIBUTES`, which [`open_itself`] gives it.
+///
+/// # Errors
+///
+/// The Win32 error, such as `ERROR_ACCESS_DENIED`.
+pub fn file_information(file: &File) -> io::Result<FileInformation> {
+    let mut information = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: `file` is an open handle borrowed for the call, and
+    // `information` is a valid place for the structure Windows writes.
+    let read = unsafe { GetFileInformationByHandle(file.as_raw_handle(), &raw mut information) };
+    if read == FALSE {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(FileInformation {
+        attributes: information.dwFileAttributes,
+        links: information.nNumberOfLinks,
+    })
+}
+
+/// Creates the directory `path`, protected by `descriptor`, from
+/// `CreateDirectoryW`. Its parent must exist. Its owner is the creator's
+/// default owner unless `descriptor` names one; its DACL is the
+/// descriptor's, and a protected DACL (`P` in SDDL) inherits nothing from
+/// the parent.
+///
+/// # Errors
+///
+/// [`io::ErrorKind::InvalidInput`] if `path` has a NUL; otherwise the Win32
+/// error, such as `ERROR_ALREADY_EXISTS` or `ERROR_PATH_NOT_FOUND`.
+pub fn create_directory(path: &Path, descriptor: &SecurityDescriptor) -> io::Result<()> {
+    let wide = to_wide(path.as_os_str())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "a path can't contain NUL"))?;
+    let attributes = descriptor.attributes()?;
+    // SAFETY: `wide` is a NUL-terminated UTF-16 path and `attributes` points
+    // to the descriptor, which `descriptor` keeps alive; both live past the
+    // call, which only reads them.
+    let created = unsafe { CreateDirectoryW(wide.as_ptr(), &raw const attributes) };
+    if created == FALSE {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 /// The Win32 error of the NT status `status`, from `RtlNtStatusToDosError`.
 fn status_error(status: NTSTATUS) -> io::Error {
     // SAFETY: a pure translation of a status code; it reads no memory of
@@ -796,5 +925,87 @@ mod tests {
         assert!(open_without_reparse(&nt_path(&volume, &missing)).is_err());
         let error = open_without_reparse(OsStr::new("\\Device\\a\0b")).expect_err("a NUL");
         assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    }
+    #[test]
+    fn a_file_held_as_itself_cant_be_deleted_or_renamed_but_opens_for_writing() {
+        let root = scratch("itself-file");
+        let file = root.join("held.bin");
+        std::fs::write(&file, b"x").expect("a file");
+        let held = open_itself(&file, ItselfAccess::ReadSecurity).expect("opens");
+        let information = file_information(&held).expect("reads");
+        assert_eq!(information.links, 1);
+        assert!(!information.is_directory() && !information.is_reparse_point());
+
+        let deleted = std::fs::remove_file(&file);
+        let renamed = std::fs::rename(&file, root.join("moved.bin"));
+        let written = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&file)
+            .map(drop);
+        std::fs::hard_link(&file, root.join("second-name.bin")).expect("a hard link");
+        let links = file_information(&held).expect("reads").links;
+        drop(held);
+        let _ = std::fs::remove_dir_all(&root);
+
+        // ERROR_SHARING_VIOLATION
+        assert_eq!(deleted.expect_err("held").raw_os_error(), Some(32));
+        assert_eq!(renamed.expect_err("held").raw_os_error(), Some(32));
+        written.expect("others still read and write it");
+        assert_eq!(links, 2, "the link count is read from the handle");
+    }
+
+    #[test]
+    fn a_junction_opens_as_itself_and_a_folder_as_a_directory() {
+        let root = scratch("itself-junction");
+        let target = root.join("target");
+        std::fs::create_dir(&target).expect("a folder");
+        let link = root.join("link");
+        junction(&link, &target);
+
+        let folder = open_itself(&target, ItselfAccess::ReadSecurity)
+            .and_then(|held| file_information(&held));
+        let itself =
+            open_itself(&link, ItselfAccess::ReadSecurity).and_then(|held| file_information(&held));
+        let missing = open_itself(&root.join("missing"), ItselfAccess::ReadSecurity);
+        let _ = std::fs::remove_dir(&link);
+        let _ = std::fs::remove_dir_all(&root);
+
+        let folder = folder.expect("a folder opens");
+        assert!(folder.is_directory() && !folder.is_reparse_point());
+        let itself = itself.expect("a junction opens");
+        assert!(
+            itself.is_reparse_point() && itself.is_directory(),
+            "the junction itself, not its target: {itself:?}"
+        );
+        assert_eq!(missing.expect_err("missing").raw_os_error(), Some(2));
+    }
+
+    #[test]
+    fn a_directory_is_created_with_its_descriptor() {
+        use std::os::windows::io::AsHandle as _;
+
+        use crate::security::{current_process_sid, handle_file_security};
+
+        let root = scratch("create-directory");
+        let sid = current_process_sid().expect("a SID");
+        let descriptor =
+            SecurityDescriptor::from_sddl(&format!("D:P(A;OICI;FA;;;{sid})")).expect("valid SDDL");
+        let dir = root.join("made");
+        create_directory(&dir, &descriptor).expect("creates");
+        let again = create_directory(&dir, &descriptor);
+        let security = open_itself(&dir, ItselfAccess::ReadSecurity)
+            .and_then(|held| handle_file_security(held.as_handle()));
+        let nul = create_directory(Path::new("a\0b"), &descriptor);
+        let _ = std::fs::remove_dir_all(&root);
+
+        // ERROR_ALREADY_EXISTS
+        assert_eq!(again.expect_err("exists").raw_os_error(), Some(183));
+        let dacl = security.expect("reads").dacl.expect("a DACL");
+        // One ACE, not inherited (flags OI | CI only): nothing from the
+        // parent.
+        assert_eq!(u16::from_le_bytes([dacl[4], dacl[5]]), 1, "{dacl:?}");
+        assert_eq!(dacl[9], 0x03, "{dacl:?}");
+        assert_eq!(nul.expect_err("NUL").kind(), io::ErrorKind::InvalidInput);
     }
 }

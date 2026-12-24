@@ -16,7 +16,8 @@
 //! value has its own column.
 //!
 //! A file is only used if its schema is exactly the one its version should
-//! have ([`verify`]): until T-5.3 any user can replace it, and an object
+//! have ([`verify`]): console mode's file is its user's, before T-5.3 any
+//! user could replace the service's, and an object
 //! planted in it, such as a view or a trigger named like a store table or a
 //! virtual table running SQLite's FTS or R-Tree code, could make writes
 //! vanish or run code the store doesn't expect. Its format and the root
@@ -130,7 +131,8 @@ const PAGE_SIZE: i64 = 4096;
 ///   included); it runs once per open.
 ///
 /// It can't tell changed data in valid rows from real data: the store's
-/// readers check each value, and T-5.3 stops users from writing the file.
+/// readers check each value, and since T-5.3 no user can write the service's
+/// file.
 ///
 /// # Errors
 ///

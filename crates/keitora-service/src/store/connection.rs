@@ -109,8 +109,8 @@ pub(super) fn open(path: &Path) -> Result<Connection, StoreError> {
             | OpenFlags::SQLITE_OPEN_CREATE
             | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
-    // Until T-5.3 any user can replace the file, so nothing in it is
-    // trusted, set before the first read parses its schema: SQL in the
+    // Console mode's file is its user's, and before T-5.3 any user could
+    // replace the service's, so nothing in it is trusted, set before the first read parses its schema: SQL in the
     // schema can't call functions with side effects, the schema can't be
     // edited through SQL, and triggers and views never run (the store has
     // none, and `schema::verify` refuses any).

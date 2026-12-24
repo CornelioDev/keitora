@@ -1,40 +1,51 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! Whether the store's files can only have been written by `SYSTEM` or
-//! Administrators: the condition for trusting the starter's SID a restored
-//! session names (ADR-0019).
+//! Administrators, checked race-free before the store opens (T-5.3,
+//! ADR-0032, amending ADR-0019).
 //!
-//! Until T-5.3 restricts the data folder, any standard user can plant
-//! `keitora.db` or its journal and write a snapshot that names another
-//! user's SID; the service, as `SYSTEM`, would then end that user's
-//! programs. So a stored starter is trusted only if both files are owned by
-//! `SYSTEM` or Administrators and their DACLs give no other account a right
-//! that changes them, and neither they nor the data folder is a reparse
-//! point. The service checks before it opens the store, as opening plays
-//! back and deletes a hot journal a user could have planted, and again
-//! after, as opening creates the files. This is the part of T-5.3's file
-//! check that T-2.7 needs: it reads each file by its path, so a file
-//! swapped between the check and the open isn't caught, and link counts and
-//! the folder's own owner and DACL aren't checked; T-5.3 holds a handle
-//! across the check and the open.
+//! SQLite plays back a hot journal at the first read, and keeps whatever
+//! file is there as the store's journal (`journal_mode = PERSIST`). So a
+//! `keitora.db-journal` someone else could write would let them change the
+//! database through `SYSTEM`, at any time while the service runs, and a
+//! planted `keitora.db` could name another user's SID as a restored
+//! session's starter, whose programs the service would then end
+//! (ADR-0013, ADR-0019). In service mode the store is therefore only opened
+//! if:
 //!
-//! The decision is pure ([`check`]): it reads the owner's SID and the DACL's
-//! bytes, as `keitora_sys::security::file_security` returns them, so it is
-//! tested without real files.
+//! - the data folder is a directory, not a reparse point, owned by `SYSTEM`
+//!   or Administrators, and no other account may add, delete or change what
+//!   is in it;
+//! - each of `keitora.db`, `keitora.db-journal`, `keitora.db-wal` and
+//!   `keitora.db-shm` is absent, or a regular file (not a directory, not a
+//!   reparse point) with one name (no other hard link through which it could
+//!   be changed), owned by `SYSTEM` or Administrators, and writable by no
+//!   other account.
+//!
+//! The check is race-free: [`StoreFiles::hold`] opens the folder and each
+//! file that exists as itself, never following a reparse point, and keeps
+//! the handles, which don't share deleting, so nothing held can be deleted,
+//! renamed or replaced until they close; [`StoreFiles::check`] reads the
+//! attributes, link count, owner and DACL from those handles, never by path
+//! again. The runtime holds them across the check and the store's open
+//! (`runtime::open_store`). T-2.7's interim check read each file by its path,
+//! so a file swapped between the check and the open wasn't caught.
+//!
+//! The decisions themselves are pure ([`check_security`], `judge_folder`
+//! and `judge_file`): they read an owner's SID, a DACL's bytes and a file's
+//! attributes, as `keitora-sys` returns them, so they are tested without
+//! real files.
 
 use std::fmt;
-use std::fs;
+use std::fs::File;
 use std::io;
-use std::os::windows::fs::MetadataExt as _;
+use std::os::windows::io::AsHandle as _;
 use std::path::Path;
 
-use keitora_sys::security::{FileSecurity, file_security};
+use keitora_sys::file_system::{FileInformation, ItselfAccess, file_information, open_itself};
+use keitora_sys::security::{FileSecurity, handle_file_security};
 
 use super::DB_FILE_NAME;
-
-/// `FILE_ATTRIBUTE_REPARSE_POINT`: a symbolic link, a junction or another
-/// reparse point.
-const REPARSE_POINT: u32 = 0x400;
 
 /// `SYSTEM`.
 const SYSTEM: &str = "S-1-5-18";
@@ -42,13 +53,16 @@ const SYSTEM: &str = "S-1-5-18";
 /// `BUILTIN\Administrators`.
 const ADMINISTRATORS: &str = "S-1-5-32-544";
 
-/// The accounts that may own and write a trusted file.
+/// The accounts that may own and write a trusted file. No other account
+/// gets write access to the data folder (`crate::data_dir::DATA_DIR_DACL`),
+/// so no other one needs to be trusted (#177).
 const ADMIN_ACCOUNTS: [&str; 2] = [SYSTEM, ADMINISTRATORS];
 
 /// Every access right that changes a file, its attributes, its security or
 /// whether it exists: `FILE_WRITE_DATA`, `FILE_APPEND_DATA`,
 /// `FILE_WRITE_EA`, `FILE_WRITE_ATTRIBUTES`, `DELETE`, `WRITE_DAC`,
-/// `WRITE_OWNER`, `MAXIMUM_ALLOWED`, `GENERIC_ALL` and `GENERIC_WRITE`.
+/// `WRITE_OWNER`, `MAXIMUM_ALLOWED`, `GENERIC_ALL` and `GENERIC_WRITE`. On a
+/// folder, the first two are the rights to add a file and a subfolder.
 const WRITE_RIGHTS: u32 = 0x0000_0002
     | 0x0000_0004
     | 0x0000_0010
@@ -59,6 +73,10 @@ const WRITE_RIGHTS: u32 = 0x0000_0002
     | 0x0200_0000
     | 0x1000_0000
     | 0x4000_0000;
+
+/// `FILE_DELETE_CHILD`: on a folder, the right to delete anything in it,
+/// whatever the item's own DACL says.
+const DELETE_CHILD: u32 = 0x0000_0040;
 
 /// `ACCESS_ALLOWED_ACE_TYPE`.
 const ACCESS_ALLOWED: u8 = 0x0;
@@ -79,24 +97,44 @@ const ACL_HEADER_LEN: usize = 8;
 /// The size of an `ACE_HEADER`.
 const ACE_HEADER_LEN: usize = 4;
 
-/// Why a file isn't trusted. It names no account, so it can be logged.
+/// What follows `keitora.db` in the names of the store's files: the
+/// database itself, its rollback journal, and the write-ahead log and its
+/// index, which this build's SQLite never opens (it has no WAL) but a
+/// future one could.
+const STORE_FILE_SUFFIXES: [&str; 4] = ["", JOURNAL_SUFFIX, "-wal", "-shm"];
+
+/// What follows `keitora.db` in the rollback journal's name.
+const JOURNAL_SUFFIX: &str = "-journal";
+
+/// Why the store's files aren't trusted. It names no account and no path, so
+/// it can be logged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Distrust {
-    /// Its owner isn't `SYSTEM` or Administrators.
+pub enum Distrust {
+    /// A store file, or the data folder, isn't owned by `SYSTEM` or
+    /// Administrators, so its owner can change its DACL.
     Owner,
-    /// It has a null DACL, which lets everyone write it.
+    /// A store file, or the data folder, has a null DACL, which lets
+    /// everyone write it.
     NullDacl,
-    /// Its DACL couldn't be decoded.
+    /// A DACL couldn't be decoded.
     MalformedDacl,
-    /// Its DACL has an allowing ACE of a type this check doesn't decode.
+    /// A DACL has an allowing ACE of a type this check doesn't decode.
     UnknownAce,
-    /// Its DACL lets another account change it.
+    /// A DACL lets another account change a store file, or add, delete or
+    /// change what is in the data folder.
     WritableByOthers,
-    /// It, or the data folder, is a reparse point, such as a symbolic link
-    /// or a junction, which can lead to a file the check didn't read.
+    /// A store file, or the data folder, is a reparse point, such as a
+    /// symbolic link or a junction, which can lead to a file the check
+    /// didn't read.
     ReparsePoint,
-    /// Its security, or whether it exists, couldn't be read. The only
-    /// reason that may not last: see [`Distrust::is_definite`].
+    /// A store file has more than one name (hard link), through which it can
+    /// be changed from another folder.
+    LinkCount,
+    /// A store file is a folder, or the data folder isn't one.
+    NotAFile,
+    /// The data folder or a store file couldn't be opened, or its security
+    /// or attributes read. The only reason that may not last: see
+    /// [`Distrust::is_definite`].
     Unreadable,
 }
 
@@ -104,7 +142,8 @@ impl Distrust {
     /// Whether the files are known to be untrusted, rather than unread: every
     /// reason but [`Distrust::Unreadable`], which a later attempt may not
     /// meet.
-    pub(crate) fn is_definite(self) -> bool {
+    #[must_use]
+    pub fn is_definite(self) -> bool {
         self != Self::Unreadable
     }
 }
@@ -112,87 +151,199 @@ impl Distrust {
 impl fmt::Display for Distrust {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::Owner => "a store file isn't owned by SYSTEM or Administrators",
-            Self::NullDacl => "a store file has no DACL, so everyone can write it",
-            Self::MalformedDacl => "a store file's DACL can't be decoded",
-            Self::UnknownAce => "a store file's DACL has an access entry the check doesn't know",
-            Self::WritableByOthers => "a store file can be written by other accounts",
+            Self::Owner => {
+                "a store file or the data folder isn't owned by SYSTEM or Administrators"
+            }
+            Self::NullDacl => {
+                "a store file or the data folder has no DACL, so everyone can write it"
+            }
+            Self::MalformedDacl => "a store file's or the data folder's DACL can't be decoded",
+            Self::UnknownAce => {
+                "a store file's or the data folder's DACL has an access entry the check doesn't \
+                 know"
+            }
+            Self::WritableByOthers => {
+                "a store file or the data folder can be written by other accounts"
+            }
             Self::ReparsePoint => "the data folder or a store file is a reparse point",
-            Self::Unreadable => "a store file's owner and DACL can't be read",
+            Self::LinkCount => "a store file has more than one hard link",
+            Self::NotAFile => "a store file is a folder, or the data folder isn't one",
+            Self::Unreadable => {
+                "the data folder or a store file couldn't be opened, or its security read"
+            }
         })
     }
 }
 
-/// When the store's files are checked.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Stage {
-    /// Before the store is opened: the data folder and the database may not
-    /// exist yet, as on the first start.
-    BeforeOpen,
-    /// After it is opened: the database must exist.
-    AfterOpen,
+/// The data folder and the store's files that exist, each held open as
+/// itself (`keitora_sys::file_system::open_itself`): never through a reparse
+/// point, and without sharing deleting, so that none of them can be deleted,
+/// renamed or replaced while held, though SQLite can still open them to read
+/// and write. The handles close when it is dropped.
+#[derive(Debug)]
+pub struct StoreFiles {
+    /// The data folder.
+    folder: File,
+    /// Each store file that exists, with whether it is the rollback journal.
+    files: Vec<HeldFile>,
 }
 
-/// Checks the data folder `data_dir`, its database and the database's
-/// rollback journal: `Ok` only if neither is a reparse point and each file
-/// that exists is owned by `SYSTEM` or Administrators and no other account
-/// may change it. Missing files pass, but for the database at
-/// [`Stage::AfterOpen`].
-///
-/// # Errors
-///
-/// The first [`Distrust`] found; [`Distrust::Unreadable`] if whether a
-/// file exists, or its security, can't be read, or if the database is
-/// missing after the store was opened.
-pub(crate) fn check_store_files(data_dir: &Path, stage: Stage) -> Result<(), Distrust> {
-    let opened = stage == Stage::AfterOpen;
-    if !exists_as_itself(data_dir, opened)? {
-        return Ok(());
-    }
-    check_file(&data_dir.join(DB_FILE_NAME), opened)?;
-    check_file(&data_dir.join(format!("{DB_FILE_NAME}-journal")), false)
+/// One store file [`StoreFiles`] holds.
+#[derive(Debug)]
+struct HeldFile {
+    /// Whether it is `keitora.db-journal`.
+    journal: bool,
+    /// The handle.
+    file: File,
 }
 
-/// Whether `path` exists, read without following a reparse point; a missing
-/// one is an error only if it is `required`.
-///
-/// # Errors
-///
-/// [`Distrust::ReparsePoint`] if it is one, [`Distrust::Unreadable`] if it
-/// can't be read or is required and missing.
-fn exists_as_itself(path: &Path, required: bool) -> Result<bool, Distrust> {
-    match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.file_attributes() & REPARSE_POINT != 0 => {
-            Err(Distrust::ReparsePoint)
+impl StoreFiles {
+    /// Opens and holds the data folder `data_dir` and each of `keitora.db`,
+    /// `keitora.db-journal`, `keitora.db-wal` and `keitora.db-shm` in it that
+    /// exists. Who owns them and their DACLs don't matter here:
+    /// [`StoreFiles::check`] judges them. If the folder is a reparse point or
+    /// not a directory, a path through it could lead anywhere, so nothing in
+    /// it is opened, and the check refuses it.
+    ///
+    /// # Errors
+    ///
+    /// [`Distrust::Unreadable`] if the folder is missing, or it or a file
+    /// that exists can't be opened, for instance because its DACL denies
+    /// reading it, or someone has it open without sharing reading and
+    /// writing.
+    pub fn hold(data_dir: &Path) -> Result<Self, Distrust> {
+        let folder =
+            open_itself(data_dir, ItselfAccess::ReadSecurity).map_err(|_| Distrust::Unreadable)?;
+        let mut held = Self {
+            folder,
+            files: Vec::new(),
+        };
+        let information = file_information(&held.folder).map_err(|_| Distrust::Unreadable)?;
+        if information.is_reparse_point() || !information.is_directory() {
+            return Ok(held);
         }
-        Ok(_) => Ok(true),
-        Err(error) if !required && error.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(_) => Err(Distrust::Unreadable),
+        for suffix in STORE_FILE_SUFFIXES {
+            let path = data_dir.join(format!("{DB_FILE_NAME}{suffix}"));
+            match open_itself(&path, ItselfAccess::ReadSecurity) {
+                Ok(file) => held.files.push(HeldFile {
+                    journal: suffix == JOURNAL_SUFFIX,
+                    file,
+                }),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(_) => return Err(Distrust::Unreadable),
+            }
+        }
+        Ok(held)
+    }
+
+    /// Judges what is held, reading everything from the handles: `Ok` only
+    /// if the data folder is a directory, not a reparse point, owned by
+    /// `SYSTEM` or Administrators and with a DACL that lets no other account
+    /// add, delete or change what is in it, and each store file held is a
+    /// regular file with one link, owned by `SYSTEM` or Administrators and
+    /// writable by no other account. The folder is judged first.
+    ///
+    /// # Errors
+    ///
+    /// The first [`Distrust`] found; [`Distrust::Unreadable`] if attributes
+    /// or security can't be read.
+    pub fn check(&self) -> Result<(), Distrust> {
+        judge_folder(read(&self.folder)?)?;
+        for held in &self.files {
+            judge_file(read(&held.file)?)?;
+        }
+        Ok(())
+    }
+
+    /// Closes the rollback journal's handle, if one is held, and keeps the
+    /// others.
+    ///
+    /// SQLite plays back a hot journal at the first read and then, in the
+    /// default `DELETE` mode it opens in, deletes it, which a held journal
+    /// would refuse: the store couldn't open after a crash. So the runtime
+    /// releases the journal just before the store opens, once the check has
+    /// passed. In service mode that leaves no gap: the data folder, still
+    /// held and judged above, lets only `SYSTEM` and Administrators create,
+    /// delete or rename a file in it, so no one else can put another journal
+    /// in its place meanwhile.
+    pub(crate) fn release_journal(&mut self) {
+        self.files.retain(|held| !held.journal);
     }
 }
 
-/// Checks one file; a missing one passes unless it is `required`.
-fn check_file(path: &Path, required: bool) -> Result<(), Distrust> {
-    if !exists_as_itself(path, required)? {
-        return Ok(());
-    }
-    match file_security(path) {
-        Ok(security) => check(&security),
-        Err(error) if !required && error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(_) => Err(Distrust::Unreadable),
-    }
-}
-
-/// Whether `security` is that of a file only `SYSTEM` and Administrators
-/// can own and change. Inherit-only ACEs don't apply to a file and denying
-/// ones never make it writable, so both are skipped; an allowing ACE of any
-/// type but the two decoded fails the check.
+/// The attributes and security of the file or folder `file` holds open.
 ///
 /// # Errors
 ///
-/// What makes the file untrusted.
-pub(crate) fn check(security: &FileSecurity) -> Result<(), Distrust> {
-    if !ADMIN_ACCOUNTS.contains(&security.owner.as_str()) {
+/// [`Distrust::Unreadable`] if either can't be read.
+fn read(file: &File) -> Result<(FileInformation, FileSecurity), Distrust> {
+    let information = file_information(file).map_err(|_| Distrust::Unreadable)?;
+    let security = handle_file_security(file.as_handle()).map_err(|_| Distrust::Unreadable)?;
+    Ok((information, security))
+}
+
+/// Whether the data folder, with these attributes and security, can only
+/// have been changed by `SYSTEM` or Administrators: a directory, not a
+/// reparse point, owned by one of them, and no other account may add,
+/// delete or change what is in it.
+///
+/// # Errors
+///
+/// What makes it untrusted: what it is before who owns it.
+fn judge_folder((information, security): (FileInformation, FileSecurity)) -> Result<(), Distrust> {
+    if information.is_reparse_point() {
+        return Err(Distrust::ReparsePoint);
+    }
+    if !information.is_directory() {
+        return Err(Distrust::NotAFile);
+    }
+    check_rights(&security, WRITE_RIGHTS | DELETE_CHILD)
+}
+
+/// Whether a store file, with these attributes and security, can only have
+/// been written by `SYSTEM` or Administrators: a regular file, not a reparse
+/// point, with one link, and passing [`check_security`].
+///
+/// # Errors
+///
+/// What makes it untrusted: what it is before who owns it.
+fn judge_file((information, security): (FileInformation, FileSecurity)) -> Result<(), Distrust> {
+    if information.is_reparse_point() {
+        return Err(Distrust::ReparsePoint);
+    }
+    if information.is_directory() {
+        return Err(Distrust::NotAFile);
+    }
+    if information.links != 1 {
+        return Err(Distrust::LinkCount);
+    }
+    check_security(&security)
+}
+
+/// Whether `security`, an owner and a DACL as
+/// `keitora_sys::security::file_security` reads them, is that of a file
+/// only `SYSTEM` and Administrators can own and change. Inherit-only ACEs
+/// don't apply to a file and denying ones never make it writable, so both
+/// are skipped; an allowing ACE of any type but the two decoded fails the
+/// check.
+///
+/// # Errors
+///
+/// What makes the file untrusted, naming no account.
+pub fn check_security(security: &FileSecurity) -> Result<(), Distrust> {
+    check_rights(security, WRITE_RIGHTS)
+}
+
+/// Whether `sid` is `SYSTEM` or Administrators, the accounts that may own
+/// and write the service's files.
+pub(crate) fn is_admin_account(sid: &str) -> bool {
+    ADMIN_ACCOUNTS.contains(&sid)
+}
+
+/// [`check_security`], with `write_rights` as the rights no other account
+/// may have.
+fn check_rights(security: &FileSecurity, write_rights: u32) -> Result<(), Distrust> {
+    if !is_admin_account(&security.owner) {
         return Err(Distrust::Owner);
     }
     let dacl = security.dacl.as_deref().ok_or(Distrust::NullDacl)?;
@@ -212,7 +363,7 @@ pub(crate) fn check(security: &FileSecurity) -> Result<(), Distrust> {
             .get(4..)
             .and_then(sid_text)
             .ok_or(Distrust::MalformedDacl)?;
-        if mask & WRITE_RIGHTS != 0 && !ADMIN_ACCOUNTS.contains(&sid.as_str()) {
+        if mask & write_rights != 0 && !is_admin_account(&sid) {
             return Err(Distrust::WritableByOthers);
         }
     }
@@ -380,26 +531,32 @@ mod tests {
 
     #[test]
     fn a_file_only_admins_can_change_is_trusted() {
-        assert_eq!(check(&security(SYSTEM, Some(service_dacl()))), Ok(()));
         assert_eq!(
-            check(&security(ADMINISTRATORS, Some(service_dacl()))),
+            check_security(&security(SYSTEM, Some(service_dacl()))),
+            Ok(())
+        );
+        assert_eq!(
+            check_security(&security(ADMINISTRATORS, Some(service_dacl()))),
             Ok(())
         );
         // An empty DACL grants nothing.
-        assert_eq!(check(&security(SYSTEM, Some(acl(&[])))), Ok(()));
+        assert_eq!(check_security(&security(SYSTEM, Some(acl(&[])))), Ok(()));
     }
 
     #[test]
     fn a_file_another_account_owns_is_not_trusted() {
         assert_eq!(
-            check(&security("S-1-5-21-1-2-3-1001", Some(service_dacl()))),
+            check_security(&security("S-1-5-21-1-2-3-1001", Some(service_dacl()))),
             Err(Distrust::Owner)
         );
     }
 
     #[test]
     fn a_file_with_a_null_dacl_is_not_trusted() {
-        assert_eq!(check(&security(SYSTEM, None)), Err(Distrust::NullDacl));
+        assert_eq!(
+            check_security(&security(SYSTEM, None)),
+            Err(Distrust::NullDacl)
+        );
     }
 
     #[test]
@@ -423,7 +580,7 @@ mod tests {
             ] {
                 let dacl = service_dacl_and(ace(kind, 0, right, &who));
                 assert_eq!(
-                    check(&security(SYSTEM, Some(dacl))),
+                    check_security(&security(SYSTEM, Some(dacl))),
                     Err(Distrust::WritableByOthers),
                     "{right:#x}"
                 );
@@ -435,10 +592,14 @@ mod tests {
     fn denies_and_inherit_only_entries_dont_count() {
         for kind in DENYING {
             let dacl = service_dacl_and(ace(kind, 0, FULL, &a_user()));
-            assert_eq!(check(&security(SYSTEM, Some(dacl))), Ok(()), "{kind}");
+            assert_eq!(
+                check_security(&security(SYSTEM, Some(dacl))),
+                Ok(()),
+                "{kind}"
+            );
         }
         let dacl = service_dacl_and(ace(ACCESS_ALLOWED, INHERIT_ONLY | 0x01, FULL, &a_user()));
-        assert_eq!(check(&security(SYSTEM, Some(dacl))), Ok(()));
+        assert_eq!(check_security(&security(SYSTEM, Some(dacl))), Ok(()));
     }
 
     #[test]
@@ -447,7 +608,7 @@ mod tests {
         for kind in [0x5, 0x4] {
             let dacl = service_dacl_and(ace(kind, 0, READ_EXECUTE, &a_user()));
             assert_eq!(
-                check(&security(SYSTEM, Some(dacl))),
+                check_security(&security(SYSTEM, Some(dacl))),
                 Err(Distrust::UnknownAce),
                 "{kind}"
             );
@@ -475,7 +636,7 @@ mod tests {
             ("a SID that isn't revision 1", bad_sid_revision),
         ] {
             assert_eq!(
-                check(&security(SYSTEM, Some(dacl))),
+                check_security(&security(SYSTEM, Some(dacl))),
                 Err(Distrust::MalformedDacl),
                 "{name}"
             );
@@ -499,6 +660,138 @@ mod tests {
         assert_eq!(sid_text(&cut), None);
     }
 
+    /// Every reason.
+    const REASONS: [Distrust; 9] = [
+        Distrust::Owner,
+        Distrust::NullDacl,
+        Distrust::MalformedDacl,
+        Distrust::UnknownAce,
+        Distrust::WritableByOthers,
+        Distrust::ReparsePoint,
+        Distrust::LinkCount,
+        Distrust::NotAFile,
+        Distrust::Unreadable,
+    ];
+
+    /// `FILE_ATTRIBUTE_ARCHIVE`, `FILE_ATTRIBUTE_DIRECTORY` and
+    /// `FILE_ATTRIBUTE_REPARSE_POINT`.
+    const ARCHIVE: u32 = 0x20;
+    const DIRECTORY: u32 = 0x10;
+    const REPARSE: u32 = 0x400;
+
+    fn info(attributes: u32, links: u32) -> FileInformation {
+        FileInformation { attributes, links }
+    }
+
+    /// What the data folder's DACL hands down to a folder.
+    fn folder_dacl() -> Vec<u8> {
+        acl(&[
+            ace(ACCESS_ALLOWED, 0x03, FULL, &system()),
+            ace(ACCESS_ALLOWED, 0x03, FULL, &admins()),
+        ])
+    }
+
+    #[test]
+    fn a_store_file_is_judged_by_what_it_is_before_who_owns_it() {
+        let trusted = || security(SYSTEM, Some(service_dacl()));
+        assert_eq!(judge_file((info(ARCHIVE, 1), trusted())), Ok(()));
+        assert_eq!(
+            judge_file((info(ARCHIVE | REPARSE, 1), trusted())),
+            Err(Distrust::ReparsePoint)
+        );
+        // A junction is a directory and a reparse point: a reparse point.
+        assert_eq!(
+            judge_file((info(DIRECTORY | REPARSE, 1), trusted())),
+            Err(Distrust::ReparsePoint)
+        );
+        assert_eq!(
+            judge_file((info(DIRECTORY, 1), trusted())),
+            Err(Distrust::NotAFile)
+        );
+        for links in [0, 2, u32::MAX] {
+            assert_eq!(
+                judge_file((info(ARCHIVE, links), trusted())),
+                Err(Distrust::LinkCount),
+                "{links}"
+            );
+        }
+        assert_eq!(
+            judge_file((
+                info(ARCHIVE | REPARSE, 2),
+                security("S-1-5-21-1-2-3-1001", None)
+            )),
+            Err(Distrust::ReparsePoint)
+        );
+        assert_eq!(
+            judge_file((info(ARCHIVE, 1), security("S-1-5-21-1-2-3-1001", None))),
+            Err(Distrust::Owner)
+        );
+    }
+
+    #[test]
+    fn the_data_folder_is_judged_like_a_file_and_by_who_may_delete_in_it() {
+        let trusted = || security(ADMINISTRATORS, Some(folder_dacl()));
+        assert_eq!(judge_folder((info(DIRECTORY, 1), trusted())), Ok(()));
+        assert_eq!(
+            judge_folder((info(DIRECTORY | REPARSE, 1), trusted())),
+            Err(Distrust::ReparsePoint)
+        );
+        assert_eq!(
+            judge_folder((info(ARCHIVE, 1), trusted())),
+            Err(Distrust::NotAFile)
+        );
+        assert_eq!(
+            judge_folder((
+                info(DIRECTORY, 1),
+                security("S-1-5-21-1-2-3-1001", Some(folder_dacl()))
+            )),
+            Err(Distrust::Owner)
+        );
+        // What `C:\ProgramData` hands down: Users may add files and
+        // subfolders in it.
+        let mut aces = vec![
+            ace(ACCESS_ALLOWED, 0x13, FULL, &system()),
+            ace(ACCESS_ALLOWED, 0x13, READ_EXECUTE, &users()),
+        ];
+        aces.push(ace(ACCESS_ALLOWED, 0x12, 0x0000_0116, &users()));
+        assert_eq!(
+            judge_folder((info(DIRECTORY, 1), security(SYSTEM, Some(acl(&aces))))),
+            Err(Distrust::WritableByOthers)
+        );
+        // Deleting what is in it is enough on a folder, not on a file.
+        let delete_child = acl(&[ace(ACCESS_ALLOWED, 0, DELETE_CHILD, &users())]);
+        assert_eq!(
+            judge_folder((
+                info(DIRECTORY, 1),
+                security(SYSTEM, Some(delete_child.clone()))
+            )),
+            Err(Distrust::WritableByOthers)
+        );
+        assert_eq!(
+            judge_file((info(ARCHIVE, 1), security(SYSTEM, Some(delete_child)))),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn only_an_unreadable_file_may_pass_later() {
+        for reason in REASONS {
+            assert_eq!(
+                reason.is_definite(),
+                reason != Distrust::Unreadable,
+                "{reason:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn reasons_name_no_account() {
+        for reason in REASONS {
+            let text = reason.to_string();
+            assert!(!text.is_empty() && !text.contains("S-1-"), "{text}");
+        }
+    }
+
     /// A fresh folder named after a test, under the system's temporary
     /// folder, deleted when dropped.
     struct Sandbox(std::path::PathBuf);
@@ -508,62 +801,57 @@ mod tests {
             let dir = std::env::temp_dir()
                 .join("keitora-file-trust-unit-tests")
                 .join(format!("{test_name}-{}", std::process::id()));
-            let _ = fs::remove_dir_all(&dir);
-            fs::create_dir_all(&dir).expect("creates the sandbox");
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).expect("creates the sandbox");
             Self(dir)
         }
     }
 
     impl Drop for Sandbox {
         fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
+            let _ = std::fs::remove_dir_all(&self.0);
         }
     }
 
-    /// Tests don't run as `SYSTEM` or with an Administrators-owned token,
-    /// so the files they create are never trusted.
-    fn is_this_users(found: Result<(), Distrust>) -> bool {
-        matches!(found, Err(Distrust::Owner | Distrust::WritableByOthers))
+    /// The journal's name.
+    fn journal() -> String {
+        format!("{DB_FILE_NAME}{JOURNAL_SUFFIX}")
     }
 
     #[test]
-    fn a_missing_store_passes_before_it_is_opened_only() {
+    fn files_this_user_made_are_held_but_not_trusted() {
+        let sandbox = Sandbox::new("this-user");
+        for name in [DB_FILE_NAME.to_owned(), journal()] {
+            std::fs::write(sandbox.0.join(name), b"x").expect("writes");
+        }
+        let held = StoreFiles::hold(&sandbox.0).expect("holds them");
+        assert_eq!(held.files.len(), 2);
+        // Tests don't run as `SYSTEM`; an elevated one's files are owned by
+        // Administrators, but the temporary folder lets this user write
+        // them.
+        let found = held.check();
+        assert!(
+            matches!(found, Err(Distrust::Owner | Distrust::WritableByOthers)),
+            "{found:?}"
+        );
+    }
+
+    #[test]
+    fn a_missing_data_folder_cant_be_held() {
         let sandbox = Sandbox::new("missing");
-        let missing_folder = sandbox.0.join("not-yet");
-        for dir in [&sandbox.0, &missing_folder] {
-            assert_eq!(check_store_files(dir, Stage::BeforeOpen), Ok(()));
-            assert_eq!(
-                check_store_files(dir, Stage::AfterOpen),
-                Err(Distrust::Unreadable)
-            );
-        }
+        assert_eq!(
+            StoreFiles::hold(&sandbox.0.join("not-yet")).map(drop),
+            Err(Distrust::Unreadable)
+        );
     }
 
     #[test]
-    fn a_database_of_this_user_is_not_trusted() {
-        let sandbox = Sandbox::new("database");
-        fs::write(sandbox.0.join(DB_FILE_NAME), b"x").expect("writes");
-        for stage in [Stage::BeforeOpen, Stage::AfterOpen] {
-            let found = check_store_files(&sandbox.0, stage);
-            assert!(is_this_users(found), "{stage:?}: {found:?}");
-        }
-    }
-
-    #[test]
-    fn a_journal_planted_before_the_database_is_not_trusted() {
-        let sandbox = Sandbox::new("journal");
-        fs::write(sandbox.0.join(format!("{DB_FILE_NAME}-journal")), b"x").expect("writes");
-        let found = check_store_files(&sandbox.0, Stage::BeforeOpen);
-        assert!(is_this_users(found), "{found:?}");
-        assert!(found.is_err_and(Distrust::is_definite));
-    }
-
-    #[test]
-    fn a_data_folder_that_is_a_junction_is_not_trusted() {
+    fn a_data_folder_that_is_a_junction_is_held_as_itself_and_refused() {
         let sandbox = Sandbox::new("junction");
         let target = sandbox.0.join("target");
+        std::fs::create_dir_all(&target).expect("creates the target");
+        std::fs::write(target.join(DB_FILE_NAME), b"x").expect("writes");
         let link = sandbox.0.join("link");
-        fs::create_dir_all(&target).expect("creates the target");
         // A junction needs no privilege, unlike a symbolic link.
         let made = std::process::Command::new("cmd")
             .arg("/C")
@@ -575,44 +863,31 @@ mod tests {
             .output()
             .expect("runs cmd");
         assert!(made.status.success(), "{made:?}");
-        for stage in [Stage::BeforeOpen, Stage::AfterOpen] {
-            assert_eq!(
-                check_store_files(&link, stage),
-                Err(Distrust::ReparsePoint),
-                "{stage:?}"
-            );
-        }
+        let held = StoreFiles::hold(&link).expect("holds the junction");
+        assert!(held.files.is_empty(), "nothing is opened through it");
+        assert_eq!(held.check(), Err(Distrust::ReparsePoint));
+        drop(held);
         // Removing the junction leaves its target alone.
-        fs::remove_dir(&link).expect("removes the junction");
+        std::fs::remove_dir(&link).expect("removes the junction");
     }
 
     #[test]
-    fn only_an_unreadable_file_may_pass_later() {
-        for reason in [
-            Distrust::Owner,
-            Distrust::NullDacl,
-            Distrust::MalformedDacl,
-            Distrust::UnknownAce,
-            Distrust::WritableByOthers,
-            Distrust::ReparsePoint,
-        ] {
-            assert!(reason.is_definite(), "{reason:?}");
+    fn releasing_the_journal_keeps_the_rest_held() {
+        let sandbox = Sandbox::new("release");
+        for name in [DB_FILE_NAME.to_owned(), journal()] {
+            std::fs::write(sandbox.0.join(name), b"x").expect("writes");
         }
-        assert!(!Distrust::Unreadable.is_definite());
-    }
-
-    #[test]
-    fn reasons_name_no_account() {
-        for reason in [
-            Distrust::Owner,
-            Distrust::NullDacl,
-            Distrust::MalformedDacl,
-            Distrust::UnknownAce,
-            Distrust::WritableByOthers,
-            Distrust::ReparsePoint,
-            Distrust::Unreadable,
-        ] {
-            assert!(!reason.to_string().contains("S-1-"), "{reason}");
-        }
+        let mut held = StoreFiles::hold(&sandbox.0).expect("holds them");
+        assert!(
+            std::fs::rename(sandbox.0.join(journal()), sandbox.0.join("moved")).is_err(),
+            "a held journal can't be moved"
+        );
+        held.release_journal();
+        std::fs::rename(sandbox.0.join(journal()), sandbox.0.join("moved"))
+            .expect("a released journal can be moved");
+        assert!(
+            std::fs::remove_file(sandbox.0.join(DB_FILE_NAME)).is_err(),
+            "the database is still held"
+        );
     }
 }

@@ -17,13 +17,15 @@
 //! 2. It opens the store in the data folder and creates the
 //!    [`ServiceEngine`] with the service's one [`SystemClock`], the only
 //!    clock it ever creates; the engine restores the stored session before
-//!    it is served. A restored session keeps the starter its snapshot names
-//!    only if the store's files can only have been written by `SYSTEM` or
-//!    Administrators, checked both before the store is opened and after
-//!    (`open_store`); otherwise, only the console's own user under
-//!    `--console`, and nobody in service mode ([`OwnerTrust`]). If the store
-//!    can't be opened, or its snapshot or the restored session's blocklists
-//!    read, there is no engine: the pipe goes on answering `internal`,
+//!    it is served. The data folder and the store's files are held and
+//!    checked before the store opens, and checked again after
+//!    (`open_store`, [`StoreFiles`], ADR-0032): in service mode, files
+//!    anyone but `SYSTEM` or Administrators could have written aren't
+//!    used, so a foreign journal is never played back. Under `--console`
+//!    they are, and a restored session then keeps its starter only if it is
+//!    the console's own user ([`OwnerTrust`]). If the files are refused,
+//!    the store can't be opened, or its snapshot or the restored session's
+//!    blocklists read, there is no engine: the pipe goes on answering `internal`,
 //!    nothing writes the store, and it tries again after
 //!    [`STORE_RETRY_FIRST`], a delay that doubles after each failure up to
 //!    [`STORE_RETRY_MAX`]. Once the engine exists, the pipe's handler serves
@@ -89,7 +91,7 @@ use crate::extension::{ExtensionSettings, Extensions, identify};
 use crate::monitor::{Owner, ProcessMonitor};
 use crate::pipe::{ClientIdentity, PIPE_NAME, PipeServer, Reporter, RequestHandler};
 use crate::policies::{BrowserPolicies, PolicyRoot, RELEASE_EXTENSION_IDS};
-use crate::store::{Distrust, Stage, Store, check_store_files};
+use crate::store::{Distrust, Store, StoreFiles};
 
 /// How often the engine is ticked.
 pub const TICK_INTERVAL: Duration = Duration::from_secs(1);
@@ -347,21 +349,54 @@ fn start_engine(
     }
 }
 
-/// Opens the store in `data_dir`, and tells which starter a restored
-/// session may keep, from the store's files checked both before it is
-/// opened, as opening plays back and deletes a hot journal a user could
-/// have planted, and after, as opening creates them (ADR-0019).
+/// Opens the store in `data_dir`, once its files are checked, and tells
+/// which starter a restored session may keep (ADR-0019, ADR-0032).
+///
+/// The data folder and the store's files are held ([`StoreFiles`]) and
+/// checked before the store opens, as opening plays back a hot journal, and
+/// keeps the journal file as the store's; they stay held until it has
+/// opened, so none can be swapped in between, but for the journal, released
+/// just before (see [`StoreFiles::release_journal`]). They are checked
+/// again after, as opening may create them. In service mode, files that
+/// fail either check aren't used: before the open, the store isn't opened
+/// at all, so a foreign journal is never played back; after it, the store
+/// is closed again. Under `--console` nothing is refused: what the checks
+/// find only limits which starter a restored session keeps.
 ///
 /// # Errors
 ///
-/// Why it couldn't, described for the logs: the store couldn't be opened,
-/// or, in service mode, its files' security couldn't be read.
+/// Why it couldn't, described for the logs with no account and no path:
+/// the store couldn't be opened, or, in service mode, its files failed a
+/// check or couldn't be checked.
 fn open_store(data_dir: &Path, owner: Option<&Owner>) -> Result<(Store, OwnerTrust), String> {
-    let before = check_store_files(data_dir, Stage::BeforeOpen);
+    let mut held = StoreFiles::hold(data_dir);
+    let before = held
+        .as_ref()
+        .map_err(|reason| *reason)
+        .and_then(StoreFiles::check);
+    if let (Some(Owner::InteractiveUser), Err(reason)) = (owner, before) {
+        return Err(refusal(reason));
+    }
+    if let Ok(files) = held.as_mut() {
+        files.release_journal();
+    }
     let store = Store::open(data_dir)
         .map_err(|error| format!("couldn't open the database ({})", engine::describe(&error)))?;
-    let trust = owner_trust(either_distrusted(before, store.check_files()), owner)?;
+    let after = StoreFiles::hold(data_dir).and_then(|files| files.check());
+    drop(held);
+    let trust = owner_trust(either_distrusted(before, after), owner)?;
     Ok((store, trust))
+}
+
+/// Why service mode doesn't use the store's files, for the logs.
+fn refusal(reason: Distrust) -> String {
+    if reason.is_definite() {
+        format!(
+            "the store's files aren't trusted, so the store isn't opened ({reason}); an              administrator should move the data folder away, then restart the service"
+        )
+    } else {
+        format!("couldn't check who may write the store's files ({reason})")
+    }
 }
 
 /// The worse of the two checks of the store's files: a definite reason
@@ -376,18 +411,19 @@ fn either_distrusted(
     }
 }
 
-/// Which starter a restored session may keep, given what the check of the
-/// store's files found (ADR-0019): any, if they can only have been written
-/// by `SYSTEM` or Administrators. Otherwise, under `--console`
-/// (`Owner::User`), only the console's own user, whose processes are the
-/// only ones its monitor ever ends; and in service mode, or with no owner,
+/// Which starter a restored session may keep, given what the checks of the
+/// store's files found (ADR-0019, ADR-0032): any, if they can only have
+/// been written by `SYSTEM` or Administrators. Otherwise, under
+/// `--console` (`Owner::User`), only the console's own user, whose
+/// processes are the only ones its monitor ever ends; with no owner,
 /// nobody. The engine logs a starter it drops, with `files`' reason.
 ///
 /// # Errors
 ///
-/// In service mode, if the files' security couldn't be read
-/// ([`Distrust::Unreadable`]): that may not last, so the service tries
-/// again rather than run the whole time without its restored starter.
+/// In service mode, whatever the reason: the service doesn't use files
+/// that fail the check, and tries again later, which helps if their
+/// security couldn't be read ([`Distrust::Unreadable`]), which may not
+/// last.
 fn owner_trust(files: Result<(), Distrust>, owner: Option<&Owner>) -> Result<OwnerTrust, String> {
     let Err(reason) = files else {
         return Ok(OwnerTrust::Any);
@@ -397,10 +433,8 @@ fn owner_trust(files: Result<(), Distrust>, owner: Option<&Owner>) -> Result<Own
             sid: sid.clone(),
             reason: reason.to_string(),
         }),
-        Some(Owner::InteractiveUser) if !reason.is_definite() => Err(format!(
-            "couldn't check who may write the store's files ({reason})"
-        )),
-        _ => Ok(OwnerTrust::Nobody {
+        Some(Owner::InteractiveUser) => Err(refusal(reason)),
+        None => Ok(OwnerTrust::Nobody {
             reason: reason.to_string(),
         }),
     }
@@ -1181,7 +1215,7 @@ mod tests {
     }
 
     #[test]
-    fn untrusted_files_trust_nobody_but_the_console_user() {
+    fn untrusted_files_are_refused_in_service_mode_and_trust_only_the_console_user() {
         for reason in [
             Distrust::Owner,
             Distrust::NullDacl,
@@ -1189,12 +1223,13 @@ mod tests {
             Distrust::UnknownAce,
             Distrust::WritableByOthers,
             Distrust::ReparsePoint,
+            Distrust::LinkCount,
+            Distrust::NotAFile,
         ] {
-            assert_eq!(
-                owner_trust(Err(reason), Some(&Owner::InteractiveUser)),
-                nobody(reason),
-                "the service never trusts a starter from files a user could write"
-            );
+            let refused = owner_trust(Err(reason), Some(&Owner::InteractiveUser))
+                .expect_err("the service doesn't use files a user could write");
+            assert!(refused.contains("aren't trusted"), "{refused}");
+            assert!(refused.contains(&reason.to_string()), "{refused}");
             assert_eq!(owner_trust(Err(reason), None), nobody(reason));
             assert_eq!(
                 owner_trust(Err(reason), Some(&console())),
@@ -1211,6 +1246,7 @@ mod tests {
         let unreadable = Err(Distrust::Unreadable);
         let failure = owner_trust(unreadable, Some(&Owner::InteractiveUser))
             .expect_err("the service tries again");
+        assert_eq!(refusal(Distrust::Unreadable), failure);
         assert!(failure.contains("couldn't check"), "{failure}");
         assert!(matches!(
             owner_trust(unreadable, Some(&console())),
@@ -1244,15 +1280,33 @@ mod tests {
     }
 
     #[test]
-    fn a_journal_planted_before_the_store_opens_trusts_nobody_in_service_mode() {
+    fn a_journal_planted_before_the_store_opens_is_never_opened_in_service_mode() {
         let sandbox = Sandbox::new("planted-journal");
         let data_dir = sandbox.0.join("data");
         std::fs::create_dir_all(&data_dir).expect("creates the folder");
-        // An empty journal, as one planted before the database exists.
-        std::fs::write(data_dir.join("keitora.db-journal"), b"").expect("plants it");
-        let (store, trust) = open_store(&data_dir, Some(&Owner::InteractiveUser)).expect("opens");
+        // A journal planted before the database exists: this test's user
+        // owns it, or, elevated, may write it.
+        let journal = data_dir.join("keitora.db-journal");
+        std::fs::write(&journal, b"planted").expect("plants it");
+        let refused = open_store(&data_dir, Some(&Owner::InteractiveUser))
+            .map(drop)
+            .expect_err("the store isn't opened");
+        assert!(refused.contains("aren't trusted"), "{refused}");
+        assert!(
+            !refused.contains(&data_dir.display().to_string()),
+            "no path is logged: {refused}"
+        );
+        assert!(
+            !data_dir.join("keitora.db").exists(),
+            "SQLite never created the database"
+        );
+        assert_eq!(std::fs::read(&journal).expect("reads"), b"planted");
+
+        // Under --console the same files are opened, trusting only the
+        // console's user.
+        let (store, trust) = open_store(&data_dir, Some(&console())).expect("opens");
         drop(store);
-        assert!(matches!(trust, OwnerTrust::Nobody { .. }), "{trust:?}");
+        assert!(matches!(trust, OwnerTrust::Only { .. }), "{trust:?}");
     }
 
     #[test]

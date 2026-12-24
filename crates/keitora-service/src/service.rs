@@ -7,8 +7,12 @@
 //! from a terminal for example, connecting fails at once and [`run`] returns
 //! an error, having written nothing. Under the SCM, the service:
 //!
-//! 1. sets up logging in `%ProgramData%\Keitora\logs` ([`crate::logging`]),
-//!    the first time it writes anything;
+//! 1. secures its data folder, `%ProgramData%\Keitora`
+//!    ([`crate::data_dir::secure_data_dir`], T-5.3), before it writes
+//!    anything there, then sets up logging in its `logs` folder
+//!    ([`crate::logging`]). If the folder is refused, or can't be secured,
+//!    it logs why on stderr only, never in that folder, and runs without its
+//!    engine: every request is answered with an error;
 //! 2. refuses to run if restricting the DLL search order to `System32`
 //!    failed at the start of `main`: it logs why and reports itself stopped
 //!    with an error, because a process running as `SYSTEM` must not load
@@ -22,10 +26,11 @@
 //!
 //! Console mode never changes the SCM's configuration.
 
+use std::error::Error;
 use std::ffi::OsString;
 use std::io;
 use std::panic::catch_unwind;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::mpsc::{self, Sender};
 use std::time::Duration;
@@ -36,7 +41,7 @@ use windows_service::service::{
 use windows_service::service_control_handler::{self, ServiceControlHandlerResult};
 use windows_service::{define_windows_service, service_dispatcher};
 
-use crate::data_dir::{default_data_dir, logs_dir};
+use crate::data_dir::{default_data_dir, logs_dir, secure_data_dir};
 use crate::extension::ExtensionSettings;
 use crate::monitor::Owner;
 use crate::policies::PolicyRoot;
@@ -84,11 +89,19 @@ pub fn run(dll_search_restricted: io::Result<()>) -> windows_service::Result<()>
 fn service_main(_arguments: Vec<OsString>) {
     // The arguments of a start request are ignored: whoever may start the
     // service doesn't get to configure it.
-    let data_dir = default_data_dir();
+    // Secured before anything is written there, logs included: a folder it
+    // refuses is left as it is, and the service runs without it.
+    let data_dir: Result<PathBuf, Box<dyn Error>> = match default_data_dir() {
+        Ok(data_dir) => match secure_data_dir(&data_dir) {
+            Ok(()) => Ok(data_dir),
+            Err(refused) => Err(refused.into()),
+        },
+        Err(error) => Err(error.into()),
+    };
     // Held until this function returns, which writes the last records.
     let _logs = match &data_dir {
         Ok(data_dir) => logging::init(&logs_dir(data_dir)),
-        Err(error) => logging::init_without_files(error),
+        Err(error) => logging::init_without_files(error.as_ref()),
     };
     tracing::info!(
         "Keitora service {} starting as a Windows service",
