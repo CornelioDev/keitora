@@ -26,7 +26,14 @@
   status (useExtensionStatus, T-4.6), and what happens to a browser
   without it during a focus.
 
-  Blocking service: whether the service answers (useServiceStatus).
+  Blocking service: whether the service answers (useServiceStatus), and
+  the service's setting that makes strict sessions also close Task Manager
+  and the service management tools (T-5.6). It is one of the settings
+  `get_settings` reads, so a change is sent at once with `update_settings`,
+  with the rest of the stored settings, and kept nowhere in the app. Strict
+  mode doesn't lock it: the service reads it when a strict session starts,
+  so a change only reaches the next one. A refused change is announced and
+  the switch shows the stored value again.
 
   Select triggers: what a trigger shows goes inside `SelectValue`, as on
   the Timer page (TimerPage.vue, "Select triggers"): without it, the open
@@ -112,6 +119,8 @@ const ids = {
   strictDescription: useId(),
   languageLabel: useId(),
   themeLabel: useId(),
+  systemToolsLabel: useId(),
+  systemToolsDescription: useId(),
 };
 
 // --- Browser extension ---------------------------------------------------------
@@ -191,7 +200,10 @@ const saved = ref(false);
 /** Why the last save failed, translated. */
 const saveError = ref<string | null>(null);
 
-/** The message key, under `settings.timer.saveErrors`, for a failure. */
+/**
+ * The message key, under `settings.timer.saveErrors` or
+ * `settings.service.systemToolsErrors`, for a failure.
+ */
 function saveErrorKey(error: unknown): string {
   switch (errorCode(error)) {
     case "service_unavailable":
@@ -238,6 +250,39 @@ const onSubmit = handleSubmit(async (values) => {
     saving.value = false;
   }
 });
+
+// --- Blocking service ----------------------------------------------------------
+
+/** The value just chosen for the system tools, while it is being sent. */
+const systemToolsChoice = ref<boolean | null>(null);
+/** Why the last change of the system tools failed, translated. */
+const systemToolsError = ref<string | null>(null);
+
+/** What the switch shows: the value being sent, or else the stored one. */
+const blockSystemTools = computed(
+  () => systemToolsChoice.value ?? settings.value?.block_system_tools ?? false,
+);
+
+/**
+ * Sends the system tools setting with the rest of the stored settings. On
+ * a refusal the switch goes back to the stored value, with a message.
+ */
+async function onBlockSystemTools(value: boolean): Promise<void> {
+  const current = settings.value;
+  if (current === undefined || systemToolsChoice.value !== null) return;
+  systemToolsChoice.value = value;
+  systemToolsError.value = null;
+  try {
+    // The whole settings object, so that nothing else in it changes.
+    await updateSettings({ ...current, block_system_tools: value });
+  } catch (error) {
+    systemToolsError.value = t(
+      `settings.service.systemToolsErrors.${saveErrorKey(error)}`,
+    );
+  } finally {
+    systemToolsChoice.value = null;
+  }
+}
 
 // --- Behavior ----------------------------------------------------------------
 
@@ -538,18 +583,50 @@ function onThemeChosen(value: unknown): void {
               {{ t("settings.service.title") }}
             </h2>
           </CardHeader>
-          <CardContent class="flex flex-col gap-1">
-            <p class="text-muted-foreground">
-              {{ t("settings.service.status") }}
-            </p>
-            <p class="flex items-center gap-2 text-base">
-              <span
-                class="size-2 shrink-0 rounded-full"
-                :class="SERVICE_STATUS_DOT[serviceStatus]"
-                aria-hidden="true"
-              />
-              <span>{{ t(`settings.service.${serviceStatus}`) }}</span>
-            </p>
+          <CardContent class="flex flex-col gap-6">
+            <div class="flex flex-col gap-1">
+              <p class="text-muted-foreground">
+                {{ t("settings.service.status") }}
+              </p>
+              <p class="flex items-center gap-2 text-base">
+                <span
+                  class="size-2 shrink-0 rounded-full"
+                  :class="SERVICE_STATUS_DOT[serviceStatus]"
+                  aria-hidden="true"
+                />
+                <span>{{ t(`settings.service.${serviceStatus}`) }}</span>
+              </p>
+            </div>
+
+            <div class="flex flex-col gap-2">
+              <div class="flex items-start justify-between gap-4">
+                <div class="flex min-w-0 flex-col gap-1">
+                  <p :id="ids.systemToolsLabel" class="font-medium">
+                    {{ t("settings.service.blockSystemTools") }}
+                  </p>
+                  <p
+                    :id="ids.systemToolsDescription"
+                    class="text-muted-foreground"
+                  >
+                    {{ t("settings.service.blockSystemToolsDescription") }}
+                  </p>
+                </div>
+                <Switch
+                  :model-value="blockSystemTools"
+                  :aria-labelledby="ids.systemToolsLabel"
+                  :aria-describedby="ids.systemToolsDescription"
+                  class="mt-0.5"
+                  @update:model-value="onBlockSystemTools"
+                />
+              </div>
+              <p
+                v-if="systemToolsError !== null"
+                role="alert"
+                class="text-destructive text-sm"
+              >
+                {{ systemToolsError }}
+              </p>
+            </div>
           </CardContent>
         </Card>
       </div>
