@@ -27,6 +27,7 @@ A strict session can't be stopped through Keitora, and since T-5.2 a killed serv
 ## Consequences
 
 - It is a deterrent, not a barrier: an administrator can still stop the service with PowerShell's `Stop-Service`, WMI or a renamed copy of a tool, and a renamed tool isn't matched. The threat model records it as such.
+- It closes the tools that stay open. A one-shot command, such as `sc stop`, `net stop` or `taskkill`, is ended only if a scan sees it, every 500 ms, before it is done, and it usually is done first (T-5.7 review; the service still accepts the stop request itself, [#298](https://github.com/CornelioDev/keitora/issues/298)). Resource Monitor isn't covered yet: `resmon.exe` exits at once and the monitor goes on as `perfmon.exe /res`, which isn't on the list ([#299](https://github.com/CornelioDev/keitora/issues/299)).
 - With the setting on, a strict session closes `mmc.exe`, so every management console (Event Viewer, Disk Management…) closes too, and `net.exe` closes for network commands as well. The setting's description says it closes these tools.
 - The longest snapshot grows from 552 to 578 bytes, well within the 2,048-byte slot.
 - `keitora_service::store::Settings` is `#[non_exhaustive]`, so later settings can be added without breaking code outside the crate that builds it from `Settings::default()`.

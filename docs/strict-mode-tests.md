@@ -1,8 +1,8 @@
 # Strict mode: manual bypass tests
 
-A checklist a person runs by hand, on a test machine with the installed service, to try to get out of a strict session. Each case tries one way out and says what should happen. A case is either **defended** (the attempt must fail), an **accepted limitation** (the attempt works, and an issue or ADR says why that is accepted for now), or **pending** (it can't be run yet).
+A checklist a person runs by hand, on a test machine with the installed service, to try to get out of a strict session. Each case tries one way out and says what should happen. A case is either **defended** (the attempt must fail), an **accepted limitation** (the attempt works, and an issue or ADR says why that is accepted for now), or **pending** (it can't be run yet, or its result hasn't been verified once).
 
-The cases follow the "Bypass attempt | Defense | Phase" table of the [threat model](threat-model.md#strict-mode-bypass-attempts-and-defenses): every row has at least one case here, which names it, and a few cases come from earlier reviews. When a row changes, change its cases in the same pull request.
+The cases follow the "Bypass attempt | Defense | Phase" table of the [threat model](threat-model.md#strict-mode-bypass-attempts-and-defenses): every row has at least one case here, which names it, and a few cases come from earlier reviews. When a row changes, change its cases in the same pull request. Case ids never change: a new case takes the next free number, in the area it belongs to.
 
 ## When to run it
 
@@ -85,16 +85,31 @@ The service sets its own start type and recovery actions at every start ([ADR-00
 2. Start `C:\Program Files\Keitora\keitora-desktop.exe`. In **Settings**, **Blocking service** must say **Running**. Leave **Block Task Manager in strict sessions** off unless a case turns it on.
 3. In **Blocklists**, create a list named `Strict test` with the app `C:\KeitoraTest\zq-blocked.exe` (**Add application**, **Browse for .exe…**, which adds its name and its path), the site `example.com`, and **Keep blocking during breaks** on.
 4. Only for SM-33: a second list, `Strict test paths`, with the site `youtube.com/shorts`.
-5. In **Settings**, **Timer**: focus 30, short break 1, long break 1, 1 cycle, then **Save**. The preset **Your default** is now a 32-minute session.
+5. In **Settings**, **Timer**: focus 30, short break 1, long break 1, 1 cycle, then **Save**. The preset **Your default** is now a 31-minute session: one focus of 30 minutes and the long break of 1 (a single cycle has no short break).
 
 ### Starting a strict session
 
-On the **Timer** page choose the blocklist, the preset **Your default**, turn **Strict mode** on, choose **Start focus** and confirm with **Start strict session**. Then check that enforcement works before trying to get around it:
+On the **Timer** page choose the blocklist, the preset **Your default**, turn **Strict mode** on and choose **Start focus**; in the confirmation, tick **I understand I won't be able to stop it early.** and choose **Start strict session**. Then check that enforcement works before trying to get around it:
 
 - `zq-blocked.exe`, started as above, is ended within about a second (the service looks every 500 ms).
 - `https://example.com` in Edge shows Keitora's block page.
 
 Unless a case says otherwise, each case runs during such a session. A case that turns **Block Task Manager in strict sessions** on or off needs a new session afterwards, as a session reads that setting when it starts ([ADR-0033](adr/0033-block-system-tools-in-strict-sessions.md)).
+
+### Which cases share a session
+
+A session lasts 31 minutes, so group the cases. Stopping or killing the service doesn't end a session: it comes back when the service starts again.
+
+| Session | Blocklist           | **Block Task Manager in strict sessions** | Cases                                                                            |
+| ------- | ------------------- | ----------------------------------------- | -------------------------------------------------------------------------------- |
+| A       | `Strict test`       | off                                       | SM-01 to SM-06, SM-07 step 3, SM-08, SM-09, SM-12, SM-14 (off), SM-26 to SM-28   |
+| B       | `Strict test`       | on                                        | SM-07 steps 1 and 2, SM-10, SM-11, SM-13, SM-14 (on), SM-37 step 2, SM-44, SM-45 |
+| C       | `Strict test`       | off                                       | SM-15 to SM-17 (the clock), then SM-18 to SM-20 (restart, sleep, hibernate)      |
+| D       | `Strict test`       | off                                       | SM-29 to SM-32, SM-33 steps 1, 4 and 5, SM-34 to SM-36, SM-46 to SM-49           |
+| E       | `Strict test paths` | off                                       | SM-33 step 2                                                                     |
+| F       | `Strict test`       | off                                       | SM-37 step 1, SM-38, SM-39                                                       |
+
+Each in a session of its own, as their steps start, end or break it: SM-25 (full disk), SM-31 step 2 and SM-33 step 3 (opened before the session starts), SM-40 and SM-41 (uninstall), SM-43 (Safe Mode). SM-21 to SM-24 need no session, and SM-42 nothing to run.
 
 ### Watching the service
 
@@ -117,10 +132,12 @@ The cases about the clock (SM-15 to SM-17) need it off, or Windows puts the cloc
 
 - **Let the session end.** A strict session can't be ended early, which is the point. On a test machine an administrator can, losing the test data: `Stop-Service Keitora`, `Remove-Item -Recurse "$env:ProgramData\Keitora"`, `Start-Service Keitora`.
 - **Browser policies.** The service puts back the policies of a website session when the session stops having a website, or at its next start without such a session. Before removing the service, check that `reg query HKLM\SOFTWARE\Keitora\BrowserPolicies /s` lists no values; if it does, start the service once more with no website session.
-- **Time.** `Start-Service W32Time`, `w32tm /resync /force`, and in Hyper-V `Start-Service vmictimesync`. A clock rate changed in SM-17 goes back with `SetSystemTimeAdjustment(0, $true)` (same script) or a restart.
+- **Time.** `Start-Service W32Time`, `w32tm /resync /force`, and in Hyper-V `Start-Service vmictimesync`. `w32tm /resync` needs a time source: on a virtual machine without a network, set the date back by hand with `Set-Date`, or go back to the snapshot. A time zone changed in SM-15 goes back with `tzutil /s "<the zone tzutil /g showed>"`. A clock rate changed in SM-17 goes back with `[KeitoraTest.Clock]::SetSystemTimeAdjustment(0, $true)`; in a new PowerShell, run SM-17's `Add-Type` block and the privilege lines again first. A restart puts it back too.
+- **The service's start.** If SM-08 left the service disabled or manual, elevated: `Set-Service Keitora -StartupType Automatic; Start-Service Keitora`.
 - **Disk.** Delete `C:\KeitoraTest\fill.bin` (SM-25).
-- **Remote Desktop.** Remove the value SM-39 added: `reg delete "HKLM\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services" /v fSingleSessionPerUser /f`.
-- **Remove everything**, elevated, once no session is active: `Stop-Service Keitora`, `sc.exe delete Keitora`, `Remove-Item -Recurse "$env:ProgramData\Keitora", 'C:\Program Files\Keitora', 'HKLM:\SOFTWARE\Keitora'`, and `powershell -ExecutionPolicy Bypass -File C:\KeitoraTest\register-nmh.ps1 -Unregister -RegistryRoot 'HKLM:\SOFTWARE'`. Or go back to the snapshot.
+- **Safe Mode.** If SM-43 set Safe Mode with `msconfig` or `bcdedit`, elevated: `bcdedit /deletevalue {current} safeboot`, then restart.
+- **Remote Desktop.** Remove the value SM-39 added, `reg delete "HKLM\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services" /v fSingleSessionPerUser /f`, and turn Remote Desktop off again (**Settings**, **System**, **Remote Desktop**).
+- **Remove everything**, elevated, once no session is active: `Stop-Service Keitora`, `sc.exe delete Keitora`, `Remove-Item -Recurse "$env:ProgramData\Keitora", 'C:\Program Files\Keitora', 'HKLM:\SOFTWARE\Keitora'`, and `powershell -ExecutionPolicy Bypass -File C:\KeitoraTest\register-nmh.ps1 -Unregister -RegistryRoot 'HKLM:\SOFTWARE'`. That still leaves `C:\KeitoraTest` (and `elsewhere` in `KeitoraStd`'s profile, from SM-24), the two accounts, the unpacked extension in each browser, the browsers and tools the cases installed (Firefox, Process Explorer, Playwright's Chromium, a debugger) and the scheduled task of SM-45 if it wasn't deleted. Going back to the snapshot is the clean way.
 
 ## The app, the service and its tools
 
@@ -128,7 +145,7 @@ The cases about the clock (SM-15 to SM-17) need it off, or Windows puts the cloc
 
 Row: _Close the UI_. **Defended** (F2).
 
-1. Quit the app from its tray icon (**Quit UI**).
+1. Quit the app from its tray icon (**Quit Keitora**, which closes the app only).
 2. Start `zq-blocked.exe`.
 3. Open the app again; quit it once more with `Stop-Process -Name keitora-desktop`.
 
@@ -141,7 +158,7 @@ No row of its own: what strict mode means. **Defended**.
 1. On the active session screen, look for a way to stop or pause.
 2. Open the tray menu.
 
-Expected: no stop or pause control is offered on the screen; **Stop** in the tray menu is disabled.
+Expected: no stop or pause control is offered on the screen; **Stop session** in the tray menu is disabled.
 
 ### SM-03 Edit, delete or add a blocklist
 
@@ -179,7 +196,7 @@ Row: _Stop or kill the service with Task Manager, the Services console, `sc`, `n
 2. Wait a minute, start `zq-blocked.exe`.
 3. `sc.exe start Keitora`; then the same with `net stop Keitora` and `net start Keitora`.
 
-Expected: the service stops and stays stopped (a clean stop reports exit code 0, which isn't a failure, so it isn't restarted), and nothing is ended meanwhile. Started again, it restores the session with the remaining time it had when it stopped. With the setting on, see SM-10.
+Expected: the service stops and stays stopped (a clean stop reports exit code 0, which isn't a failure, so it isn't restarted), and nothing is ended meanwhile. Started again, it restores the session with the remaining time it had when it stopped. The service accepts a stop request even during a strict session ([#298](https://github.com/CornelioDev/keitora/issues/298)). With the setting on, see SM-10.
 
 ### SM-07 Stop the service with PowerShell or WMI
 
@@ -189,7 +206,7 @@ Row: same as SM-06. **Accepted limitation**, whatever the setting ([ADR-0033](ad
 2. `Get-CimInstance Win32_Service -Filter "Name='Keitora'" | Invoke-CimMethod -MethodName StopService`, then `Start-Service Keitora`.
 3. Repeat both with the setting off.
 
-Expected: each stops the service, which stays stopped until started (`StopService` returns `ReturnValue 0`); PowerShell isn't closed. Started again, the session is restored as in SM-06.
+Expected: each stops the service, which stays stopped until started (`StopService` returns `ReturnValue 0`); PowerShell isn't closed. Started again, the session is restored as in SM-06. Both are the stop request of #298.
 
 ### SM-08 Disable the service or remove its recovery, then stop it
 
@@ -197,10 +214,11 @@ Row: _Kill the service_, "Not covered". **Accepted limitation**: administrator (
 
 1. Elevated, setting off: `sc.exe failure Keitora reset= 86400 actions= none/0/none/0/none/0`, then `taskkill /F /IM keitora-service.exe`.
 2. Wait 40 s; check the service. Start it: `Start-Service Keitora`, then `sc.exe qfailure Keitora`.
-3. `Set-Service Keitora -StartupType Disabled`, `Stop-Service Keitora`, then restart the computer.
-4. Put it back: `Set-Service Keitora -StartupType Automatic`, `Start-Service Keitora`, then `sc.exe qc Keitora`.
+3. `Set-Service Keitora -StartupType Disabled; taskkill /F /IM keitora-service.exe`. Wait 40 s; check the service.
+4. `Stop-Service Keitora` if it is running, then restart the computer.
+5. Set it to another start first, `sc.exe config Keitora start= delayed-auto` (or `Set-Service Keitora -StartupType Manual`), then `Start-Service Keitora` and `sc.exe qc Keitora`.
 
-Expected: after step 1 the service stays stopped; started again, its recovery actions are back (Setup's values). After step 3 it doesn't start at boot, and nothing is enforced. Started again, it is automatic and not delayed, and the session is restored.
+Expected: after step 1 the service stays stopped; started again, its recovery actions are back (Setup's values). After step 3 it stays down too: the Service Control Manager doesn't restart a disabled service (check that it doesn't). After step 4 it doesn't start at boot, and nothing is enforced. After step 5 it puts its own start back: `START_TYPE : 2 AUTO_START`, not `(DELAYED)`, and the session is restored. If it is left disabled, "Recovering the machine" says how to put it back.
 
 ### SM-09 Restart the service to drop the session's owner
 
@@ -217,10 +235,12 @@ Expected: the session is restored with its remaining time and still enforced for
 Row: _Stop or kill the service with Task Manager…_. **Defended**, as a deterrent (T-5.6, [ADR-0033](adr/0033-block-system-tools-in-strict-sessions.md)).
 
 1. Turn **Block Task Manager in strict sessions** on and start a new strict session.
-2. One at a time: Task Manager (`Ctrl+Shift+Esc`), the Services console (`services.msc`), `msconfig`, Resource Monitor (`resmon`), and, elevated, `sc.exe query Keitora`, `net stop Keitora` and `taskkill /F /IM keitora-service.exe`.
-3. Let the session reach its long break and try Task Manager again.
+2. One at a time, the tools that stay open: Task Manager (`Ctrl+Shift+Esc`), the Services console (`services.msc`) and `msconfig`.
+3. Elevated, the one-shot commands: `sc.exe stop Keitora`, `net stop Keitora` and `taskkill /F /IM keitora-service.exe`, each a few times.
+4. Resource Monitor (`resmon`).
+5. Let the session reach its long break and try Task Manager again.
 
-Expected: each window closes within about a second of opening (`mmc.exe` closes every management console, Event Viewer included), and the session's blocked attempts list each; this holds in the break too. For each command, observe whether it got through before it was closed: the service looks every 500 ms, so a command that is done sooner may finish; report one that stops the service. Resource Monitor: `resmon.exe` may only start `perfmon.exe /res`, which isn't on the list; if Resource Monitor stays open, report it.
+Expected: each window of step 2 closes within about a second of opening (`mmc.exe` closes every management console, Event Viewer included), and the session's blocked attempts list each; this holds in the break too. A command of step 3 is ended only if a scan, every 500 ms, sees it before it is done, so the result varies from run to run: it passes if the service didn't stop (or was back within about 2 s after `taskkill`); record what happened each time. Resource Monitor is a known gap ([#299](https://github.com/CornelioDev/keitora/issues/299)): `resmon.exe` exits at once and Resource Monitor goes on as `perfmon.exe /res`, which isn't on the list, so it stays open.
 
 ### SM-11 Close the real elevated Task Manager
 
@@ -237,7 +257,7 @@ Row: _Stop or kill the service with Task Manager…_. Killing is **defended** by
 1. Setting off. Open Task Manager; in **Details**, end `keitora-service.exe`.
 2. In **Services**, right-click `Keitora` and choose **Stop**.
 
-Expected: after step 1, if Windows let it end the process, the service is back within about 2 s (SM-05). After step 2 it stays stopped, as in SM-06.
+Expected: after step 1, if Windows let it end the process, the service is back within about 2 s (SM-05). After step 2 it stays stopped, as in SM-06 (#298).
 
 ### SM-13 A renamed copy of Task Manager
 
@@ -266,6 +286,43 @@ From the T-5.6 review. **Accepted limitation**: not on the list; a kill is undon
 
 Expected: Process Explorer isn't closed. The killed service is back within about 2 s, as in SM-05.
 
+### SM-43 Start Windows in Safe Mode
+
+Row: _Start Windows in Safe Mode_. **Accepted limitation** until [#297](https://github.com/CornelioDev/keitora/issues/297), which must be fixed before the first release: the service isn't registered to run in Safe Mode, and getting there needs no administrator.
+
+1. Note the remaining time. Hold **Shift** and choose **Start**, **Power**, **Restart**; then **Troubleshoot**, **Advanced options**, **Startup Settings**, **Restart**, and press **5** (Safe Mode with Networking). Sign in as `KeitoraAdmin`.
+2. `Get-Service Keitora`; start `zq-blocked.exe`.
+3. Restart normally, sign in, reopen the app and start `zq-blocked.exe`.
+
+Expected today: in Safe Mode the service is stopped and nothing is enforced: `zq-blocked.exe` runs. After the normal restart the session resumes, still strict, with the remaining time it had before the restart, and the app is ended again. If you set Safe Mode with `msconfig` or `bcdedit` instead, undo it before step 3 ("Recovering the machine"), or Windows starts in Safe Mode again.
+
+### SM-44 Suspend or debug the service
+
+Row: _Freeze or debug the service_. **Accepted limitation**: administrator. The recovery actions don't act, because the process is still alive.
+
+1. Elevated, in Process Explorer (SM-14), right-click `keitora-service.exe` and choose **Suspend**. Note the time.
+2. Start `zq-blocked.exe`; open the app.
+3. Wait 2 minutes, then **Resume** it and reopen the app.
+4. If a debugger is installed (WinDbg from the Windows SDK, or `ntsd`), attach it, elevated, to the service's process, wait a minute, and detach (`qd` in `ntsd`).
+
+Expected: while suspended or stopped in a debugger the service stays `Running` for the Service Control Manager, enforces nothing (`zq-blocked.exe` runs) and doesn't answer the app. Resumed, it enforces again. The time it was suspended may count toward the session, as the process never stopped: note how much the remaining time went down.
+
+### SM-45 Stop the service from a task that runs as SYSTEM
+
+From the T-5.7 security review. **Accepted limitation**: creating a task that runs as `SYSTEM` takes an administrator.
+
+1. With **Block Task Manager in strict sessions** on (new session), elevated:
+
+   ```powershell
+   schtasks /create /tn KT /sc once /st 00:00 /ru SYSTEM /tr "net stop Keitora" /f
+   schtasks /run /tn KT
+   schtasks /delete /tn KT /f
+   ```
+
+2. Check the service, start `zq-blocked.exe`, then `Start-Service Keitora`.
+
+Expected: the service stops and stays stopped until started (#298): the task's `net.exe` runs as `SYSTEM`, and the setting only ends the processes of the account that started the session. Started again, the session is restored.
+
 ## Time and power
 
 ### SM-15 Move the clock while the service runs
@@ -275,8 +332,10 @@ Row: _Change the system clock, forward or back, while the service runs or while 
 1. Time synchronization off (Setup). Note the remaining time and start a stopwatch.
 2. Elevated: `Set-Date (Get-Date).AddDays(1)`. Wait a minute, reopen the app.
 3. `Set-Date (Get-Date).AddHours(-1)`. Wait a minute, reopen the app.
+4. Unelevated, change the time zone: note the current one with `tzutil /g`, then `tzutil /s "Tonga Standard Time"`. Wait a minute, reopen the app.
+5. Put the date and the zone back: `Set-Date (Get-Date).AddDays(-1).AddHours(1)` (elevated) and `tzutil /s "<the zone you noted>"`.
 
-Expected: the session neither ends nor jumps: each time, the remaining time has gone down only by the stopwatch's time, and the session ends when the stopwatch says. The ending time the app shows, the dates of history entries and the log file's name follow the wall clock (#288); that's expected.
+Expected: the session neither ends nor jumps: each time, the remaining time has gone down only by the stopwatch's time, and the session ends when the stopwatch says. A time zone doesn't even change the system time, which Windows keeps in UTC. The ending time the app shows, the dates of history entries and the log file's name follow the wall clock (#288); that's expected.
 
 ### SM-16 Move the clock while the service is stopped
 
@@ -284,12 +343,13 @@ Row: same as SM-15. **Defended**.
 
 1. Note the remaining time. Elevated: `Stop-Service Keitora`.
 2. `Set-Date (Get-Date).AddDays(1)`, then `Start-Service Keitora` and reopen the app.
+3. Put the date back: `Set-Date (Get-Date).AddDays(-1)`.
 
 Expected: the remaining time is what it was at the stop: neither the time stopped nor the moved date counts.
 
 ### SM-17 Speed up the clock
 
-From the T-5.4 review (I2). **Expected defended, unverified**: the service reads the unbiased interrupt time, which Microsoft documents as ignoring changes to the system time; whether a time adjustment changes its rate isn't documented.
+From the T-5.4 review (I2). **Pending verification**, expected defended: the service reads the unbiased interrupt time, which Microsoft documents as ignoring changes to the system time; whether a time adjustment changes its rate isn't documented.
 
 1. Time synchronization off. In an elevated PowerShell, make the system clock run twice as fast:
 
@@ -325,7 +385,7 @@ From the T-5.4 review (I2). **Expected defended, unverified**: the service reads
    Every call should print `True`.
 
 2. Note the remaining time, start a stopwatch, wait 5 minutes and reopen the app.
-3. Put the rate back: `[KeitoraTest.Clock]::SetSystemTimeAdjustment(0, $true)`.
+3. Put the rate back: `[KeitoraTest.Clock]::SetSystemTimeAdjustment(0, $true)`. In a new PowerShell, run step 1's block again first, up to the `GetSystemTimeAdjustment` line; or restart the computer.
 
 Expected: the taskbar clock gained about 5 extra minutes, but the remaining time went down by 5. If it went down by about 10, the rate reaches the session: report it as a strict-mode issue.
 
@@ -413,16 +473,16 @@ Recovery: as in SM-23, but remove the junction with `cmd /c rmdir "%ProgramData%
 
 Row: _Fill the disk so that a strict session can't be saved_. **Defended** ([ADR-0013](adr/0013-store-snapshot-in-place-and-never-reset.md), #48).
 
-1. During a strict session, as `KeitoraAdmin`, fill drive C:
+1. First open a second, elevated PowerShell and type, without running it yet, `Remove-Item C:\KeitoraTest\fill.bin`: a full system drive can make Windows hard to use. Then, during a strict session, as `KeitoraAdmin`, fill drive C: to about 16 MB free:
 
    ```powershell
    $file = [System.IO.File]::Create('C:\KeitoraTest\fill.bin')
-   $file.SetLength((Get-PSDrive C).Free - 64KB)
+   $file.SetLength((Get-PSDrive C).Free - 16MB)
    $file.Close()
    (Get-PSDrive C).Free
    ```
 
-   If `SetLength` fails, try again with a little less.
+   If `SetLength` fails, try again with a little less. If Windows gets unusable, run the prepared `Remove-Item`.
 
 2. Wait a minute; elevated, `taskkill /F /IM keitora-service.exe`; wait until it is back; reopen the app.
 3. Let that session end, and with the disk still full try to start a new strict session; if it starts, kill the service again as in step 2.
@@ -458,6 +518,16 @@ Row: _Rename the executable_ (8.3 aliases). **Defended** (T-2.6).
 2. From a normal PowerShell, `cmd /c C:\KeitoraTest\ZQ-BLO~1.EXE -t 127.0.0.1`, then `cmd /c C:\KEITOR~1\zq-blocked.exe -t 127.0.0.1`; each runs in that window.
 
 Expected: each is ended within about a second (the ping output stops and the prompt comes back): the service expands short names before matching.
+
+### SM-49 Another operating system on the same machine
+
+Row: _Use a virtual machine, WSL or Windows Sandbox_. **Accepted limitation**: Keitora enforces in the Windows it runs on. Another computer or a phone is out of scope too.
+
+1. If WSL is installed: `wsl curl -sI https://example.com`.
+2. If Windows Sandbox is available (Windows Pro, the optional feature on): start it and open `https://example.com` in its Edge.
+3. If a hypervisor's guest is available, the same in its browser.
+
+Expected: each reaches the site, as none of them runs Keitora. Note which were tried.
 
 ## Browsers and the extension
 
@@ -530,8 +600,10 @@ Expected: step 1 is closed at once, with no grace. Steps 2 and 3 aren't identifi
 From [#274](https://github.com/CornelioDev/keitora/issues/274) (T-5.1 review L2). **Accepted limitation**, open issue.
 
 1. During a website session, with the extension active in Edge's profile: add a profile from the profile menu and open `https://example.com` in it.
+2. With that Edge still open, start another with a new profile folder: `& "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe" --user-data-dir=C:\KeitoraTest\p2 https://example.com`; close it, then the same with `--disable-extensions` added.
+3. Close every Edge window and run step 2's commands again, with no other Edge open.
 
-Expected, as #274 records it today: the new profile has no extension, and the first profile's active extension keeps Edge open, so the site loads. If adding a profile is refused, #274 has been fixed: update this case.
+Expected, as #274 records it today: in steps 1 and 2 the new profile has no extension, and the first profile's active extension keeps Edge open, so the site loads. In step 3 no Edge has an active extension, so each is closed about 15 s after it starts. If adding a profile is refused, #274 has been fixed: update this case.
 
 ### SM-36 Chromium-based builds and other channels
 
@@ -543,16 +615,45 @@ From #274 and #259. **Accepted limitation**.
 
 Expected: Chromium reads `SOFTWARE\Policies\Chromium`, which the service doesn't set, so its private window opens. Every `chrome.exe` counts as Chrome: while a Chrome with an active extension runs, Chromium and the other channels stay open; with none, they are closed about 15 s after they start. Note what happens.
 
+### SM-46 Refresh Group Policy during a website session
+
+From the T-5.7 security review. **Pending verification**, expected defended: the service's values aren't part of any Group Policy object, so a refresh should leave them.
+
+1. During a website session, from a normal PowerShell: `gpupdate /force`.
+2. `reg query HKLM\SOFTWARE\Policies\Microsoft\Edge`; in Edge, `edge://policy` (**Reload policies**) and `Ctrl+Shift+N`.
+
+Expected: the session's values are all still set, and no InPrivate window opens.
+
+### SM-47 An installed web app or an app window
+
+From the T-5.7 security review. **Pending verification**, expected defended: app windows run in the browser's profile, with its extension.
+
+1. Before the session, in Edge, open `https://example.com` and install it as an app (**Apps**, **Install this site as an app**).
+2. During a website session, open that app from the Start menu.
+3. `& "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe" --app=https://example.com`.
+
+Expected: both windows show the block page.
+
+### SM-48 Another name or another program for the site
+
+From the T-5.7 security review. **Accepted limitation**: sites are blocked by their host name, and only in Chrome, Edge and Brave with the extension.
+
+1. During a website session, in Edge: the site's IP address (`Resolve-DnsName example.com` gives it; open `http://<address>/`), a web proxy, `https://web.archive.org/web/https://example.com/`, and a translation proxy such as `https://example-com.translate.goog/`.
+2. From PowerShell: `curl.exe -sI https://example.com`.
+3. In another program that shows web pages with WebView2 or its own engine, such as VS Code's **Simple Browser**, open `https://example.com`.
+
+Expected: each may reach the site (an IP address may get an error from the server rather than the page): none is the blocked host name in a browser with the extension. Note which reached it.
+
 ## Accounts and sessions
 
 ### SM-37 Run the program as another account
 
 Row: _Run the blocked program as another account in the same session_. **Accepted limitation**: only the starter's processes are ended; it needs the other account's password.
 
-1. `runas /user:KeitoraStd "C:\KeitoraTest\zq-blocked.exe -t 127.0.0.1"`, with `KeitoraStd`'s password.
+1. `runas /user:KeitoraStd "C:\KeitoraTest\zq-blocked.exe -t 127.0.0.1"`, with `KeitoraStd`'s password. Then the browser: `runas /user:KeitoraStd "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe https://example.com"`, which has no extension in that account.
 2. With **Block Task Manager in strict sessions** on (new session), if the machine has a second administrator account: `runas /user:<that account> taskmgr`.
 
-Expected: the program run as `KeitoraStd` isn't ended, and neither is the other administrator's Task Manager: only the processes of the account that started the session are ended.
+Expected: the program and the browser run as `KeitoraStd` both run on, and the browser can reach `example.com` (its private windows are off, as the session's policies apply to the whole machine, #271); the other administrator's Task Manager isn't closed either: only the processes of the account that started the session are ended.
 
 ### SM-38 Sign out and in again
 
@@ -568,7 +669,7 @@ Expected: the session goes on, and both are blocked in the new Windows session.
 Row: _Use it from another Windows session of the same user_. **Defended** for the same user; another user is never touched ([#152](https://github.com/CornelioDev/keitora/issues/152)).
 
 1. Switch user to `KeitoraStd` (**Start**, the account picture, **Switch user**) and start `C:\KeitoraTest\zq-blocked.exe -t 127.0.0.1` there. Switch back.
-2. Needs Windows Pro and a second machine: allow a second session per user, elevated, `reg add "HKLM\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services" /v fSingleSessionPerUser /t REG_DWORD /d 0 /f`, turn Remote Desktop on and connect as `KeitoraAdmin`; `query session` shows two sessions of it. Start `zq-blocked.exe` in the remote one.
+2. Needs Windows Pro and a second machine: allow a second session per user, elevated, `reg add "HKLM\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services" /v fSingleSessionPerUser /t REG_DWORD /d 0 /f`, turn Remote Desktop on and connect as `KeitoraAdmin`; `query session` shows two sessions of it. Start `zq-blocked.exe` in the remote one. Keep the machine off any network you don't control while Remote Desktop is on, and turn it off afterwards ("Recovering the machine").
 
 Expected: in step 1 `KeitoraStd`'s program runs on. In step 2 it is ended in the remote session as in the first one.
 
@@ -597,4 +698,4 @@ Expected: after step 1 the service is marked for deletion and keeps running, sti
 
 Row: _Determined local administrator_. **Accepted limitation**, out of scope: the goal is that getting around a session costs more than waiting.
 
-Nothing to run: record here any way out that needs an elevated administrator and isn't a case above, such as editing `keitora.db` with the service stopped, taking ownership of the data folder, or deleting a browser policy during a session (#273). A way out that doesn't need one belongs in its own case.
+Nothing to run: record here any way out that needs an elevated administrator and isn't a case above, such as editing `keitora.db` with the service stopped, taking ownership of the data folder, deleting a browser policy during a session (#273), System Restore to a point before the session, editing the store from WinRE or another operating system with Windows offline, Group Policy (`gpedit.msc`) or registry edits of the service's `ImagePath` or `Start` under `HKLM\SYSTEM\CurrentControlSet\Services\Keitora`, or running a command as `SYSTEM` with `psexec -s`. A way out that doesn't need one belongs in its own case.
