@@ -46,6 +46,8 @@ Because the service runs as `SYSTEM` and accepts input from user-level processes
 
 ## Strict mode: bypass attempts and defenses
 
+Each row has at least one case in the manual checklist, [strict-mode-tests.md](strict-mode-tests.md), run before every release; change a row and its cases together.
+
 | Bypass attempt | Defense | Phase |
 |---|---|---|
 | Close the UI | Logic lives in the service | F2 |
