@@ -30,7 +30,7 @@ use std::thread;
 
 use crate::data_dir::{console_data_dir, logs_dir};
 use crate::extension::ExtensionSettings;
-use crate::monitor::Owner;
+use crate::monitor::{Owner, SystemTools};
 use crate::policies::PolicyRoot;
 use crate::runtime::{self, StopReason};
 use crate::{error_chain, logging, print_error};
@@ -80,14 +80,18 @@ pub fn run(data_dir: Option<PathBuf>, dll_search_restricted: io::Result<()>) -> 
     // The development settings of T-4.6 (which programs are the browsers,
     // the grace, the reports' expiry), read in debug builds only.
     let extension = ExtensionSettings::from_dev_env();
+    // The development setting of T-5.6 (which programs are the system
+    // tools), read in debug builds only.
+    let system_tools = SystemTools::from_dev_env();
     // Never HKEY_LOCAL_MACHINE: HKEY_CURRENT_USER\Software\Keitora-dev, or
     // the development root, which no browser reads (T-5.1).
     let policies = PolicyRoot::from_dev_env();
-    runtime::run(
+    runtime::run_with_system_tools(
         &stop_requests,
         data_dir.ok().as_deref(),
         owner,
         &extension,
+        &system_tools,
         &policies,
     );
 

@@ -90,6 +90,19 @@
 //! Sessions that block only apps, breaks that don't block and idle never
 //! touch them, nor `msedgewebview2.exe`, which runs the desktop app.
 //!
+//! # System tools (T-5.6)
+//!
+//! While a strict session that started with the setting
+//! `block_system_tools` on is active, in focus or in a break
+//! ([`Enforcement::blocks_system_tools_at`](crate::engine::Enforcement::blocks_system_tools_at)),
+//! a scan also ends [`SYSTEM_TOOLS`] (Task Manager and the service
+//! management tools), by the file name of their image in any folder, as
+//! soon as they are seen, with the same owner, protected and PPL rules,
+//! whatever the session's blocklist holds. Each is recorded with its name
+//! in [`SYSTEM_TOOLS`]. It is a deterrent against stopping the service on
+//! impulse, not a barrier: an administrator has other ways
+//! (`docs/threat-model.md`).
+//!
 //! # Recording blocks
 //!
 //! Each ended process is queued, without waiting, on a bounded queue; a
@@ -121,12 +134,14 @@ use crate::extension::Extensions;
 mod recorder;
 mod rules;
 mod scan;
+mod system_tools;
 #[cfg(test)]
 mod testing;
 
 use self::recorder::Recorder;
 use self::scan::Scanner;
 pub(crate) use self::scan::{SERVICE_ACCOUNT_SIDS, keitora_exes};
+pub use self::system_tools::{SYSTEM_TOOL_EXE_PREFIX_ENV, SYSTEM_TOOLS, SystemTools};
 
 /// How often the monitor looks at the running processes. A blocked program
 /// is ended within about this long of starting, plus the time of a scan.
@@ -243,21 +258,23 @@ impl ProcessMonitor {
     /// what `engine` publishes on `owner`'s processes, until
     /// [`ProcessMonitor::shutdown`]. The first scan runs at once.
     ///
-    /// It leaves browsers alone whatever their extension's status; the
-    /// service uses [`ProcessMonitor::start_with_extensions`].
+    /// It leaves browsers alone whatever their extension's status, and
+    /// takes the system tools to be [`SYSTEM_TOOLS`]; the service uses
+    /// [`ProcessMonitor::start_with_extensions`].
     ///
     /// # Errors
     ///
     /// [`MonitorError::Spawn`] if a thread can't be started; nothing runs
     /// then.
     pub fn start(engine: Arc<ServiceEngine>, owner: Owner) -> Result<Self, MonitorError> {
-        Self::start_scanner(engine, owner, None)
+        Self::start_scanner(engine, owner, None, SystemTools::default())
     }
 
     /// Like [`ProcessMonitor::start`], and also ends, during a session that
     /// blocks a website, the browsers whose extension `extensions` hasn't
     /// seen active for its whole grace (T-4.6; see the [module
-    /// documentation](self)).
+    /// documentation](self)). `system_tools` says which programs are the
+    /// system tools: [`SystemTools::default`] but in tests.
     ///
     /// # Errors
     ///
@@ -267,8 +284,9 @@ impl ProcessMonitor {
         engine: Arc<ServiceEngine>,
         owner: Owner,
         extensions: Arc<Extensions>,
+        system_tools: SystemTools,
     ) -> Result<Self, MonitorError> {
-        Self::start_scanner(engine, owner, Some(extensions))
+        Self::start_scanner(engine, owner, Some(extensions), system_tools)
     }
 
     /// Starts the threads, with browsers checked through `extensions` if
@@ -277,10 +295,11 @@ impl ProcessMonitor {
         engine: Arc<ServiceEngine>,
         owner: Owner,
         extensions: Option<Arc<Extensions>>,
+        system_tools: SystemTools,
     ) -> Result<Self, MonitorError> {
         let (records, recorder) =
             recorder::start(Arc::clone(&engine)).map_err(MonitorError::Spawn)?;
-        let scanner = Scanner::new(engine, owner, records, extensions);
+        let scanner = Scanner::new(engine, owner, records, extensions, system_tools);
         let (stop, stopped) = mpsc::channel();
         let scans = Arc::new(AtomicU64::new(0));
         let counter = Arc::clone(&scans);

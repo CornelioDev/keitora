@@ -88,7 +88,7 @@ use crate::clock::SystemClock;
 use crate::engine::{self, EngineStartError, EventSink, OwnerTrust, ServiceEngine};
 use crate::error_chain;
 use crate::extension::{ExtensionSettings, Extensions, identify};
-use crate::monitor::{Owner, ProcessMonitor};
+use crate::monitor::{Owner, ProcessMonitor, SystemTools};
 use crate::pipe::{ClientIdentity, PIPE_NAME, PipeServer, Reporter, RequestHandler};
 use crate::policies::{BrowserPolicies, PolicyRoot, RELEASE_EXTENSION_IDS};
 use crate::store::{Distrust, Store, StoreFiles};
@@ -160,27 +160,51 @@ pub fn run(
     extension: &ExtensionSettings,
     policies: &PolicyRoot,
 ) -> StopReason {
+    run_with_system_tools(
+        stop,
+        data_dir,
+        owner,
+        extension,
+        &SystemTools::default(),
+        policies,
+    )
+}
+
+/// [`run`], with `system_tools` saying which programs are the system tools
+/// that a strict session may end (T-5.6): [`SystemTools::default`] in
+/// service mode, and in console mode the development setting's prefixed
+/// names, so that tests never end a real one.
+pub fn run_with_system_tools(
+    stop: &Receiver<StopReason>,
+    data_dir: Option<&Path>,
+    owner: Option<Owner>,
+    extension: &ExtensionSettings,
+    system_tools: &SystemTools,
+    policies: &PolicyRoot,
+) -> StopReason {
     run_on(
         PIPE_NAME,
         &Arc::new(EngineSlot::default()),
         stop,
         data_dir,
         owner.as_ref(),
-        extension,
+        (extension, system_tools),
         Some(policies),
     )
 }
 
-/// [`run`], serving `handler` on the pipe `pipe_name`: the unit tests
-/// serve a name of their own, ask `handler` directly, and write no
-/// browser policies (`policies` `None`).
+/// [`run_with_system_tools`], serving `handler` on the pipe `pipe_name`:
+/// the unit tests serve a name of their own, ask `handler` directly, and
+/// write no browser policies (`policies` `None`). The settings of the
+/// programs the monitor ends by file name, the browsers' and the system
+/// tools', come as one pair.
 fn run_on(
     pipe_name: &str,
     handler: &Arc<EngineSlot>,
     stop: &Receiver<StopReason>,
     data_dir: Option<&Path>,
     owner: Option<&Owner>,
-    extension: &ExtensionSettings,
+    (extension, system_tools): (&ExtensionSettings, &SystemTools),
     policies: Option<&PolicyRoot>,
 ) -> StopReason {
     tracing::info!("running");
@@ -276,7 +300,13 @@ fn run_on(
             if monitor.is_none()
                 && let Some(owner) = owner
             {
-                monitor = start_monitor(engine, owner, &extensions, &mut monitor_failed);
+                monitor = start_monitor(
+                    engine,
+                    owner,
+                    &extensions,
+                    system_tools,
+                    &mut monitor_failed,
+                );
             }
             if catch_unwind(AssertUnwindSafe(|| engine.tick())).is_err() {
                 tracing::error!("a tick of the engine panicked; the next one runs as usual");
@@ -452,6 +482,7 @@ fn start_monitor(
     engine: &Arc<ServiceEngine>,
     owner: &Owner,
     extensions: &Arc<Extensions>,
+    system_tools: &SystemTools,
     failed: &mut bool,
 ) -> Option<ProcessMonitor> {
     let attempt = catch_unwind(AssertUnwindSafe(|| {
@@ -459,6 +490,7 @@ fn start_monitor(
             Arc::clone(engine),
             owner.clone(),
             Arc::clone(extensions),
+            system_tools.clone(),
         )
     }));
     let failure = match attempt {
@@ -955,7 +987,7 @@ mod tests {
                 &receiver,
                 None,
                 None,
-                &ExtensionSettings::default(),
+                (&ExtensionSettings::default(), &SystemTools::default()),
                 None
             ),
             StopReason::StdinClosed
@@ -973,7 +1005,7 @@ mod tests {
                 &receiver,
                 None,
                 None,
-                &ExtensionSettings::default(),
+                (&ExtensionSettings::default(), &SystemTools::default()),
                 None
             ),
             StopReason::NoStopSource
@@ -1343,7 +1375,7 @@ mod tests {
                     &receiver,
                     Some(data_dir),
                     None,
-                    &ExtensionSettings::default(),
+                    (&ExtensionSettings::default(), &SystemTools::default()),
                     None,
                 )
             });
