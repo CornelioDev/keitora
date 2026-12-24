@@ -59,7 +59,7 @@ T-2.6 adds the process monitor: during focus it ends the programs the session's 
 
 ## Consequences
 
-- A blocked program lives up to about 500 ms plus one scan, phase changes included.
+- A blocked program lives up to about 500 ms, phase changes included: each scan starts 500 ms after the previous one started (at least 50 ms after it finished, when a scan takes longer) and looks at the newest processes first, as `K32EnumProcesses` lists them, in practice, oldest first (T-5.6 fix).
 - Each scan opens every process once while an app can be blocked; ETW stays the path if that cost becomes measurable.
 - Under a sustained flood of blocks while the store is held, some block events are dropped and only counted in the logs.
 - Only the starter's processes are ended, in every Windows session of theirs (sign-out and sign-in, Remote Desktop, fast user switching): another account's programs, even in the same session (`runas`), are left alone ([threat model](../threat-model.md)).

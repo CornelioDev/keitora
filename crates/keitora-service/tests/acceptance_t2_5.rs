@@ -1076,6 +1076,7 @@ fn updating_settings_during_a_strict_session_doesnt_touch_it() {
 
     let shortest = Settings {
         default_preset: preset(1, 1, 1, 1),
+        block_system_tools: false,
     };
     h.ok(Request::UpdateSettings {
         settings: shortest.clone(),
@@ -1760,6 +1761,7 @@ fn settings_start_at_the_default_and_can_be_updated() {
         Response::Settings {
             settings: Settings {
                 default_preset: PomodoroPreset::default(),
+                block_system_tools: false,
             },
         }
     );
@@ -1768,6 +1770,7 @@ fn settings_start_at_the_default_and_can_be_updated() {
     h.ok(Request::UpdateSettings {
         settings: Settings {
             default_preset: longer.clone(),
+            block_system_tools: false,
         },
     });
     assert_eq!(
@@ -1775,6 +1778,7 @@ fn settings_start_at_the_default_and_can_be_updated() {
         Response::Settings {
             settings: Settings {
                 default_preset: longer.clone(),
+                block_system_tools: false,
             },
         }
     );

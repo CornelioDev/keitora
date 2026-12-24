@@ -84,8 +84,24 @@
 //! The core engine decides what a strict session refuses: stopping,
 //! pausing, skipping, starting over it ([`EngineError::StrictSession`]), and
 //! editing any blocklist ([`Engine::can_edit_blocklist`], T-1.6). Each refusal
-//! is [`ProtocolError::StrictSessionLocked`]. Settings only hold the preset
-//! of later sessions, so they can be changed during a strict session.
+//! is [`ProtocolError::StrictSessionLocked`]. Settings only hold what later
+//! sessions start with (the default preset, and whether a strict session
+//! also ends the system tools), so they can be changed during a strict
+//! session.
+//!
+//! # System tools (T-5.6)
+//!
+//! A strict session reads the setting `block_system_tools` when it starts
+//! and keeps that value for its whole life: it is saved in its snapshot and
+//! restored with it, and a later change of the setting, in either
+//! direction, only reaches the next strict session. While such a session is
+//! active (focus or break) and its value is on,
+//! [`Enforcement::blocks_system_tools_at`] is true, and the process monitor
+//! ends Task Manager and the service management tools of the session's
+//! starter (`monitor::SYSTEM_TOOLS`). Unlocked and `RandomText` sessions
+//! never capture it. A strict start whose settings can't be read is refused
+//! with [`ProtocolError::Internal`], rather than run without what the user
+//! asked for.
 //!
 //! A `RandomText` session gets a text from the operating system's secure
 //! random source when it starts; stopping it needs that exact text,
@@ -337,6 +353,10 @@ struct Session {
     /// The text that stops a `RandomText` session. Never saved: a restored
     /// session gets a new one.
     stop_text: Option<StopText>,
+    /// Whether it also ends the system tools: the setting as it was when a
+    /// strict session started, false for any other session. Saved with
+    /// every snapshot, never read from the settings again.
+    block_system_tools: bool,
 }
 
 /// The part of the state whose change a tick publishes.
@@ -589,8 +609,14 @@ impl ServiceEngine {
             Some(Session {
                 blocklist,
                 owner: Some(owner),
+                block_system_tools,
                 ..
-            }) => Enforcement::session(state.engine.clone(), blocklist.clone(), owner.clone()),
+            }) => Enforcement::session(
+                state.engine.clone(),
+                blocklist.clone(),
+                owner.clone(),
+                *block_system_tools,
+            ),
             _ => Enforcement::idle(),
         };
         self.enforcement.publish(enforcement);
@@ -758,6 +784,7 @@ impl ServiceEngine {
             blocklist_id: None,
             owner: None,
             started_at: None,
+            block_system_tools: false,
         };
         let snapshot = match &state.session {
             Some(session) if !snapshot.state.is_idle() => BoundSnapshot {
@@ -767,6 +794,7 @@ impl ServiceEngine {
                     session_id: owner.session_id,
                 }),
                 started_at: Some(session.started_at),
+                block_system_tools: session.block_system_tools,
                 ..snapshot
             },
             _ => snapshot,
@@ -828,6 +856,14 @@ impl ServiceEngine {
             tracing::warn!("a session start was refused: its client couldn't be identified");
             return Err(ProtocolError::Internal);
         };
+        // Captured now, for the whole session (T-5.6); only a strict session
+        // ever ends the system tools.
+        let block_system_tools = matches!(lock, LockKind::UntilTimerEnds)
+            && state
+                .store
+                .settings()
+                .map_err(|error| internal("couldn't read the settings", &error))?
+                .block_system_tools;
 
         let before = state.engine.clone();
         let checkpoint_before = state.checkpoint;
@@ -843,6 +879,7 @@ impl ServiceEngine {
             started_at: self.clock.wall(),
             stop_text,
             owner: Some(owner),
+            block_system_tools,
         });
         // Before the save, which may wait on the store (ADR-0018, M1).
         self.publish_enforcement(state);
@@ -1071,6 +1108,7 @@ impl RequestHandler for ServiceEngine {
                     .map(|settings| Response::Settings {
                         settings: IpcSettings {
                             default_preset: settings.default_preset,
+                            block_system_tools: settings.block_system_tools,
                         },
                     })
                     .map_err(|error| internal("couldn't read the settings", &error)),
@@ -1078,6 +1116,7 @@ impl RequestHandler for ServiceEngine {
                     .store
                     .put_settings(&Settings {
                         default_preset: settings.default_preset,
+                        block_system_tools: settings.block_system_tools,
                     })
                     .map(|()| Response::Ok)
                     .map_err(|error| internal("couldn't store the settings", &error)),
@@ -1230,6 +1269,7 @@ fn restore(
         lock,
         started_at: bound.started_at.unwrap_or_else(|| clock.wall()),
         stop_text,
+        block_system_tools: bound.block_system_tools,
     };
     Ok((engine, Some(session)))
 }
@@ -1754,6 +1794,7 @@ mod tests {
             blocklist_id: Some("work".to_owned()),
             owner: None,
             started_at: None,
+            block_system_tools: false,
         }
     }
 
@@ -1964,6 +2005,50 @@ mod tests {
         assert!(!second.lock().checkpoint.owed);
         second.tick();
         assert_eq!(h.stored(), stored, "the idle engine saved nothing over it");
+    }
+
+    #[test]
+    fn a_strict_start_whose_settings_cant_be_read_is_refused() {
+        let h = harness("unreadable-settings");
+        let _ = h.engine.handle(Request::UpdateSettings {
+            settings: IpcSettings {
+                default_preset: PomodoroPreset::default(),
+                block_system_tools: true,
+            },
+        });
+        // In the store's own journal mode: in the default one, this
+        // connection would try to delete the journal the store keeps open.
+        rusqlite::Connection::open(h.dir.join(crate::store::DB_FILE_NAME))
+            .expect("opens the file directly")
+            .execute_batch(
+                "PRAGMA journal_mode = PERSIST; UPDATE settings SET json = 'not settings';",
+            )
+            .expect("tampers");
+        let start = |lock| {
+            h.engine.handle(Request::StartSession {
+                blocklist_id: "work".to_owned(),
+                preset: PomodoroPreset::default(),
+                lock,
+            })
+        };
+        assert_eq!(
+            start(LockKind::UntilTimerEnds),
+            Response::Error {
+                error: ProtocolError::Internal
+            },
+            "not run without what the user asked for"
+        );
+        assert!(h.stored().is_none_or(|bound| bound.state.is_idle()));
+        assert_eq!(
+            start(LockKind::None),
+            Response::Ok,
+            "an unlocked session never reads the setting"
+        );
+        assert!(
+            !h.engine
+                .enforcement()
+                .blocks_system_tools_at(&*h.clock as &(dyn Clock + Send + Sync))
+        );
     }
 
     #[test]

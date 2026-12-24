@@ -82,6 +82,11 @@ use keitora_sys::named_pipe::{CLIENT_ACCESS, open_client};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::windows::named_pipe::NamedPipeClient;
 
+use self::spawn::{Started, start};
+
+#[path = "spawn.rs"]
+mod spawn;
+
 /// The roadmap's limit (T-2.6): a blocked app closes in under this.
 pub(crate) const LIMIT: Duration = Duration::from_secs(1);
 
@@ -259,45 +264,37 @@ fn dummy_test_name() -> String {
 /// A running dummy, killed when dropped if it still runs.
 #[derive(Debug)]
 pub(crate) struct Dummy {
-    child: Child,
+    /// Its process, or that the service ended it while Windows was still
+    /// starting it (#202).
+    process: Started,
     /// When its process existed: `spawn` had returned.
     launched: Instant,
     /// Its path, for messages.
     path: PathBuf,
 }
 
-impl Drop for Dummy {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
 impl Dummy {
     /// Starts the dummy program at `path` (made with [`Sandbox::dummy`]).
     pub(crate) fn launch(path: &Path) -> Self {
-        let child = Command::new(path)
+        let mut command = Command::new(path);
+        command
             .arg(dummy_test_name())
             .args(["--exact", "--ignored", "--test-threads=1", "-q"])
             .env(DUMMY_ENV, "1")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap_or_else(|error| panic!("couldn't start the dummy {}: {error}", path.display()));
+            .stderr(Stdio::null());
+        let (process, launched) = start(&mut command, &format!("the dummy {}", path.display()));
         Self {
-            child,
-            launched: Instant::now(),
+            process,
+            launched,
             path: path.to_path_buf(),
         }
     }
 
     /// Whether the dummy has exited.
     fn exited(&mut self) -> bool {
-        self.child
-            .try_wait()
-            .expect("couldn't check the dummy")
-            .is_some()
+        self.process.ended().is_some()
     }
 
     /// How long after `from` the dummy was seen to exit, or `None` if it
@@ -348,9 +345,9 @@ impl Dummy {
 
     /// Fails the test if the dummy has already exited.
     pub(crate) fn assert_running(&mut self, what: &str) {
-        if let Some(status) = self.child.try_wait().expect("couldn't check the dummy") {
+        if let Some(how) = self.process.ended() {
             panic!(
-                "{what}: {} exited ({status}) but should still be running",
+                "{what}: {} exited ({how}) but should still be running",
                 self.path.display()
             );
         }
@@ -358,7 +355,7 @@ impl Dummy {
 
     /// Ends the dummy, as the test itself.
     pub(crate) fn end(&mut self) {
-        self.child.kill().expect("the test ends its own dummy");
+        self.process.end();
     }
 }
 

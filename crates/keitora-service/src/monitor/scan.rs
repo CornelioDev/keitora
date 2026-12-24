@@ -3,8 +3,9 @@
 //! One scan of the running processes: find the session owner's processes
 //! that the published blocklist blocks and, while it blocks a website, the
 //! browsers whose extension isn't active and the browsers the extension
-//! can't run in, and end them. See the [parent module](super) for the rules
-//! each step follows.
+//! can't run in, and, while a strict session ends them, the system tools,
+//! and end them. See the [parent module](super) for the rules each step
+//! follows.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -25,6 +26,7 @@ use keitora_sys::system_information::system_windows_directory;
 use super::Owner;
 use super::recorder::{BlockRecord, RecordSender};
 use super::rules::{Decision, Rules};
+use super::system_tools::SystemTools;
 use crate::engine::{Enforcement, ServiceEngine};
 use crate::extension::{Extensions, display_name};
 use crate::pipe::ClientIdentity;
@@ -111,6 +113,33 @@ enum Next {
 /// process once the first one ends.
 type ProcessKey = (u32, u64);
 
+/// Why a process is to be ended, so that the check right before ending it
+/// asks whether that reason still holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reason {
+    /// What the session's blocklist blocks now: an app target, or a browser
+    /// while it blocks a website.
+    Blocklist,
+    /// A system tool, while the session ends them (T-5.6).
+    SystemTool,
+}
+
+/// What one scan enforces, read once at its start.
+#[derive(Debug)]
+struct Scope<'a> {
+    /// The rules of the blocklist, while it blocks now.
+    rules: Option<&'a Rules>,
+    /// Which browsers to end, while the blocklist blocks a website.
+    browsers: Option<BrowserCheck<'a>>,
+    /// The protected programs, while the session ends the system tools;
+    /// `None` while it doesn't.
+    system_tools: Option<&'a ProtectedProcesses>,
+    /// Whose processes may be ended.
+    candidates: &'a Candidates,
+    /// The published copy the scan started with.
+    enforcement: &'a Arc<Enforcement>,
+}
+
 /// Which browsers a scan ends, when the session blocks a website: the
 /// unsupported ones at once, and the supported ones whose extension hasn't
 /// been active for the whole grace, read once at the start of the scan.
@@ -170,6 +199,8 @@ pub(super) struct Scanner {
     /// processes after each scan, and emptied while browsers can't be
     /// ended.
     first_seen: RefCell<HashMap<ProcessKey, MonotonicInstant>>,
+    /// Which programs are the system tools.
+    system_tools: SystemTools,
     /// Where blocks go to be recorded.
     records: RecordSender,
     /// Failures already logged, so that a scan every 500 ms doesn't repeat
@@ -197,11 +228,14 @@ impl Scanner {
     /// processes, and sends blocks to `records`. With `extensions`, it
     /// also ends, during a session that blocks a website, the browsers whose
     /// extension isn't active and the browsers the extension can't run in.
+    /// While a strict session ends the system tools, it ends the programs
+    /// that `system_tools` names.
     pub(super) fn new(
         engine: Arc<ServiceEngine>,
         owner: Owner,
         records: RecordSender,
         extensions: Option<Arc<Extensions>>,
+        system_tools: SystemTools,
     ) -> Self {
         Self {
             engine,
@@ -213,6 +247,7 @@ impl Scanner {
             long_forms: RefCell::default(),
             extensions,
             first_seen: RefCell::default(),
+            system_tools,
             records,
             logged: Logged::default(),
         }
@@ -255,28 +290,50 @@ impl Scanner {
     /// blocked, looks at every running process once.
     pub(super) fn scan(&mut self) {
         let enforcement = self.engine.enforcement();
-        let Some(blocking) = enforcement.blocking_at(self.engine.clock()) else {
+        let blocking = enforcement.blocking_at(self.engine.clock());
+        let ends_system_tools = enforcement.blocks_system_tools_at(self.engine.clock());
+        let starter = match &blocking {
+            Some(blocking) => Some(blocking.owner()),
+            None if ends_system_tools => enforcement.owner(),
+            None => None,
+        };
+        let Some(starter) = starter else {
             self.long_forms.get_mut().clear();
             self.first_seen.get_mut().clear();
             return;
         };
-        let Some(candidates) = self.resolve_owner(blocking.owner()) else {
+        let Some(candidates) = self.resolve_owner(starter) else {
             self.first_seen.get_mut().clear();
             return;
         };
-        if !self.update_rules(blocking.blocklist()) {
+        // With no Windows directory nothing is protected, so nothing is
+        // ended, and the next scan tries again.
+        let ready = match &blocking {
+            Some(blocking) => self.update_rules(blocking.blocklist()),
+            None => self.protected().is_some(),
+        };
+        if !ready {
             return;
         }
-        let browsers = self.browser_check(blocking.blocklist());
+        let rules = blocking
+            .as_ref()
+            .and(self.rules.as_ref())
+            .map(|(_, rules)| rules);
+        let browsers = blocking
+            .as_ref()
+            .and_then(|blocking| self.browser_check(blocking.blocklist()));
         if browsers.is_none() {
             self.first_seen.borrow_mut().clear();
         }
-        let Some((_, rules)) = &self.rules else {
-            return;
+        let system_tools = if ends_system_tools {
+            self.protected.as_ref()
+        } else {
+            None
         };
-        if rules.blocks_nothing() && browsers.is_none() {
-            // No app to block and no browser to end: no path is read, no
-            // file opened.
+        let blocks_an_app = rules.is_some_and(|rules| !rules.blocks_nothing());
+        if !blocks_an_app && browsers.is_none() && system_tools.is_none() {
+            // No app to block, no browser and no system tool to end: no
+            // path is read, no file opened.
             self.long_forms.borrow_mut().clear();
             return;
         }
@@ -292,15 +349,23 @@ impl Scanner {
                 return;
             }
         };
-        for &id in &ids {
+        let scope = Scope {
+            rules,
+            browsers,
+            system_tools,
+            candidates: &candidates,
+            enforcement: &enforcement,
+        };
+        // Newest first: `K32EnumProcesses` lists the processes, in practice,
+        // in the order they started, so a program just started is ended at
+        // the start of a scan, not after every other process was looked at.
+        for &id in ids.iter().rev() {
             if SYSTEM_PROCESS_IDS.contains(&id) || id == self.own_id {
                 continue;
             }
             // One process that makes a call panic is skipped; the others
             // are still looked at.
-            let looked = catch_unwind(AssertUnwindSafe(|| {
-                self.enforce_on(id, rules, browsers.as_ref(), &candidates, &enforcement)
-            }));
+            let looked = catch_unwind(AssertUnwindSafe(|| self.enforce_on(id, &scope)));
             match looked {
                 Ok(Next::Continue) => {}
                 Ok(Next::Stop) => break,
@@ -388,25 +453,17 @@ impl Scanner {
         candidates
     }
 
-    /// Looks at the process `id`, and ends it if it is `owner`'s and the
-    /// rules block it, or if it is a browser that `browsers` says to end:
-    /// an unsupported one, or a supported one past its grace.
-    /// Any failure to learn something leaves the process alone.
-    fn enforce_on(
-        &self,
-        id: u32,
-        rules: &Rules,
-        browsers: Option<&BrowserCheck<'_>>,
-        candidates: &Candidates,
-        enforcement: &Arc<Enforcement>,
-    ) -> Next {
+    /// Looks at the process `id`, and ends it if it is one of the scope's
+    /// candidates and [`Scanner::decide`] says to end it. Any failure to
+    /// learn something leaves the process alone.
+    fn enforce_on(&self, id: u32, scope: &Scope<'_>) -> Next {
         // Held until the process is ended: while it is open, Windows can't
         // give `id` to another process, so the second handle opened below,
         // by the same id, is to this very process.
         let Ok(process) = ProcessHandle::open(id, ProcessAccess::Inspect) else {
             return Next::Continue;
         };
-        if !is_candidate(&process, candidates) {
+        if !is_candidate(&process, scope.candidates) {
             return Next::Continue;
         }
         // From the kernel, never from the process's memory; without it the
@@ -416,23 +473,9 @@ impl Scanner {
         };
         let short = image.to_string_lossy();
         let long = self.long_form(&process, id, &short);
-        let target = match rules.decide(&short, long.as_deref()) {
-            Decision::Blocked(target) => target,
-            Decision::Protected => return Next::Continue,
-            Decision::Allowed => {
-                let Some(check) = browsers else {
-                    return Next::Continue;
-                };
-                if let Some(name) = unsupported_browser(check, &short, long.as_deref()) {
-                    name.to_owned()
-                } else if let Some(browser) =
-                    self.browser_to_end(check, &process, id, &short, long.as_deref())
-                {
-                    display_name(browser).to_owned()
-                } else {
-                    return Next::Continue;
-                }
-            }
+        let Some((target, reason)) = self.decide(scope, &process, id, &short, long.as_deref())
+        else {
+            return Next::Continue;
         };
         // A protected (PPL) process is never ended, and one whose protection
         // can't be read counts as protected.
@@ -441,9 +484,12 @@ impl Scanner {
         }
         // A change to the session, or the end of a phase, may have come
         // since the scan began.
-        if !Arc::ptr_eq(&self.engine.enforcement(), enforcement)
-            || enforcement.blocking_at(self.engine.clock()).is_none()
-        {
+        let clock = self.engine.clock();
+        let still_applies = match reason {
+            Reason::Blocklist => scope.enforcement.blocking_at(clock).is_some(),
+            Reason::SystemTool => scope.enforcement.blocks_system_tools_at(clock),
+        };
+        if !Arc::ptr_eq(&self.engine.enforcement(), scope.enforcement) || !still_applies {
             return Next::Stop;
         }
         let Ok(terminator) = ProcessHandle::open(id, ProcessAccess::Terminate) else {
@@ -460,6 +506,46 @@ impl Scanner {
             target,
         });
         Next::Continue
+    }
+
+    /// What to record `process` (`id`), whose image path is `short`, and
+    /// `long` once expanded, as, and why it is to be ended; `None` to leave
+    /// it alone. In this order:
+    ///
+    /// 1. the blocklist's rules: blocked by an app target, or protected,
+    ///    which leaves it alone whatever follows;
+    /// 2. a system tool, while the session ends them, unless protected;
+    /// 3. a browser to end: an unsupported one, or a supported one past its
+    ///    grace.
+    fn decide(
+        &self,
+        scope: &Scope<'_>,
+        process: &ProcessHandle,
+        id: u32,
+        short: &str,
+        long: Option<&str>,
+    ) -> Option<(String, Reason)> {
+        if let Some(rules) = scope.rules {
+            match rules.decide(short, long) {
+                Decision::Blocked(target) => return Some((target, Reason::Blocklist)),
+                Decision::Protected => return None,
+                Decision::Allowed => {}
+            }
+        }
+        if let Some(protected) = scope.system_tools
+            && let Some(tool) =
+                file_names(short, long).find_map(|name| self.system_tools.tool_of_exe(name))
+        {
+            let is_protected = protected.is_protected(short)
+                || long.is_some_and(|long| protected.is_protected(long));
+            return (!is_protected).then(|| (tool.to_owned(), Reason::SystemTool));
+        }
+        let check = scope.browsers.as_ref()?;
+        if let Some(name) = unsupported_browser(check, short, long) {
+            return Some((name.to_owned(), Reason::Blocklist));
+        }
+        let browser = self.browser_to_end(check, process, id, short, long)?;
+        Some((display_name(browser).to_owned(), Reason::Blocklist))
     }
 
     /// The browser that `process` (`id`), whose image path is `short`, and

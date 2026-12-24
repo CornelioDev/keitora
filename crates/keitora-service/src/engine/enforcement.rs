@@ -14,7 +14,8 @@ use crate::pipe::ClientIdentity;
 
 /// The session as enforcement needs it: a copy of the core engine, whose
 /// schedule tells focus from break at any instant of the service's clock;
-/// the session's blocklist; and who started the session.
+/// the session's blocklist; who started the session; and whether it also
+/// ends the system tools (T-5.6).
 ///
 /// It changes only when the session does (a start, a pause, a resume, a
 /// skipped break, a stop or an end, or an edit of an unlocked session's
@@ -36,6 +37,8 @@ struct Enforced {
     blocklist: Option<Arc<Blocklist>>,
     /// Who started the session: only their processes are ended.
     owner: ClientIdentity,
+    /// Whether the session captured the system tools setting on.
+    block_system_tools: bool,
 }
 
 /// What is blocked at one instant: a blocklist, on the processes of one
@@ -70,19 +73,46 @@ impl Enforcement {
         Self::default()
     }
 
-    /// Enforces the session of `engine`, with `blocklist`, for `owner`.
+    /// Enforces the session of `engine`, with `blocklist`, for `owner`,
+    /// and the system tools too if `block_system_tools` and the session is
+    /// strict.
     pub(crate) fn session(
         engine: Engine,
         blocklist: Option<Arc<Blocklist>>,
         owner: ClientIdentity,
+        block_system_tools: bool,
     ) -> Self {
         Self {
             session: Some(Enforced {
                 engine,
                 blocklist,
                 owner,
+                block_system_tools,
             }),
         }
+    }
+
+    /// Who started the session, if there is one. Only their processes may
+    /// be ended.
+    pub(crate) fn owner(&self) -> Option<&ClientIdentity> {
+        self.session.as_ref().map(|session| &session.owner)
+    }
+
+    /// Whether Task Manager and the service management tools are to be
+    /// ended at the instant `clock` reads now (T-5.6).
+    ///
+    /// True while a strict (`UntilTimerEnds`) session is active, in focus or
+    /// in a break, whatever its blocklist holds or its
+    /// `block_during_breaks` says, if it captured the setting on when it
+    /// started. Like [`Enforcement::blocking_at`], it is false once the
+    /// schedule has run out, even before a tick records the end.
+    #[must_use]
+    pub fn blocks_system_tools_at(&self, clock: &(dyn Clock + Send + Sync)) -> bool {
+        self.session.as_ref().is_some_and(|session| {
+            // `can_stop` refuses exactly while a strict session's schedule
+            // runs.
+            session.block_system_tools && session.engine.can_stop(clock).is_err()
+        })
     }
 
     /// What is blocked at the instant `clock` reads now, or `None`.

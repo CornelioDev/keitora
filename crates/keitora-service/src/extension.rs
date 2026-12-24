@@ -280,7 +280,7 @@ impl ExtensionSettings {
 
 /// Whether `prefix` may start the browsers' file names: 1 to 64 ASCII
 /// letters, digits, `-` and `_`, so that it can't name a folder.
-fn is_valid_prefix(prefix: &str) -> bool {
+pub(crate) fn is_valid_prefix(prefix: &str) -> bool {
     !prefix.is_empty()
         && prefix.len() <= MAX_PREFIX_LEN
         && prefix

@@ -617,6 +617,7 @@ fn every_request_that_could_end_or_shorten_a_strict_session_is_refused_over_the_
         // accepted, without touching this one.
         let quick = Settings {
             default_preset: preset(1, 1, 1, 1),
+            block_system_tools: false,
         };
         assert_eq!(
             client

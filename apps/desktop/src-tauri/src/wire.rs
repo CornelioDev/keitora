@@ -101,6 +101,17 @@ pub struct SessionState {
 pub struct Settings {
     /// The preset a new session starts with.
     pub default_preset: PomodoroPreset,
+    /// Whether the next strict sessions also end Task Manager and the
+    /// service management tools. Off when left out, and left out when off.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub block_system_tools: bool,
+}
+
+/// Whether `value` is false, so that serde leaves an off flag out, as the
+/// protocol does. Serde's `skip_serializing_if` passes the field by
+/// reference.
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// Which part of a list a request asks for; `limit` is 1 to 100.
@@ -409,9 +420,12 @@ mod tests {
     #[test]
     fn settings_and_pages_have_the_protocol_s_shape() {
         same_json::<PomodoroPreset>(&preset());
-        same_json::<Settings>(&IpcSettings {
-            default_preset: preset(),
-        });
+        for block_system_tools in [false, true] {
+            same_json::<Settings>(&IpcSettings {
+                default_preset: preset(),
+                block_system_tools,
+            });
+        }
         same_json::<PageRequest>(&IpcPage::new(20, 100).expect("a valid page"));
         for range in [
             IpcRange::Today,

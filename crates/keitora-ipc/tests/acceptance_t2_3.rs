@@ -366,6 +366,7 @@ fn samples() -> Vec<(&'static str, Envelope)> {
             Request::UpdateSettings {
                 settings: Settings {
                     default_preset: preset(),
+                    block_system_tools: false,
                 },
             },
         ),
@@ -410,6 +411,7 @@ fn samples() -> Vec<(&'static str, Envelope)> {
             Response::Settings {
                 settings: Settings {
                     default_preset: preset(),
+                    block_system_tools: false,
                 },
             },
         ),

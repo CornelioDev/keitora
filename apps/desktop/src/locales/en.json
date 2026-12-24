@@ -339,7 +339,14 @@
       "status": "Status",
       "checking": "Checking…",
       "running": "Running",
-      "notConnected": "Not connected"
+      "notConnected": "Not connected",
+      "blockSystemTools": "Block Task Manager in strict sessions",
+      "blockSystemToolsDescription": "From the next strict session, Keitora also closes Task Manager and the tools that stop services and programs, such as the Services console, until the session ends. It makes giving up harder; an administrator can still get around it.",
+      "systemToolsErrors": {
+        "serviceUnavailable": "The Keitora service isn't running, so this setting wasn't changed.",
+        "refused": "The service didn't accept this change, so nothing was changed.",
+        "other": "This setting couldn't be changed. Try again."
+      }
     }
   },
   "extension": {

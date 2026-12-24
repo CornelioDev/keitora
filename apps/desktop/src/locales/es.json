@@ -339,7 +339,14 @@
       "status": "Estado",
       "checking": "Comprobando…",
       "running": "En ejecución",
-      "notConnected": "No conectado"
+      "notConnected": "No conectado",
+      "blockSystemTools": "Bloquear el Administrador de tareas en sesiones estrictas",
+      "blockSystemToolsDescription": "A partir de la próxima sesión estricta, Keitora también cierra el Administrador de tareas y las herramientas que detienen servicios y programas, como la consola de Servicios, hasta que la sesión termine. Hace más difícil rendirse; un administrador aún puede saltárselo.",
+      "systemToolsErrors": {
+        "serviceUnavailable": "El servicio de Keitora no está en ejecución, así que no se cambió este ajuste.",
+        "refused": "El servicio no aceptó este cambio, así que no se cambió nada.",
+        "other": "No se pudo cambiar este ajuste. Inténtalo de nuevo."
+      }
     }
   },
   "extension": {

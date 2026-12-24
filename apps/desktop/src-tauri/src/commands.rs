@@ -368,6 +368,7 @@ mod tests {
     fn every_payload_is_a_request_of_the_protocol() {
         let settings = Settings {
             default_preset: PRESET,
+            block_system_tools: true,
         };
         let list = blocklist("#3366ff");
         let cases = [
@@ -421,6 +422,7 @@ mod tests {
                 Request::UpdateSettings {
                     settings: IpcSettings {
                         default_preset: CorePreset::default(),
+                        block_system_tools: true,
                     },
                 },
             ),

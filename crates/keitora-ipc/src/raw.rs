@@ -83,11 +83,15 @@ fn page(raw: &RawPage) -> Result<PageRequest, ProtocolError> {
 #[derive(Deserialize)]
 struct RawSettings {
     default_preset: RawPreset,
+    /// Missing reads as false; `null` or any other non-boolean is malformed.
+    #[serde(default)]
+    block_system_tools: bool,
 }
 
 fn settings(raw: &RawSettings) -> Result<Settings, ProtocolError> {
     Ok(Settings {
         default_preset: preset(&raw.default_preset, "settings.default_preset")?,
+        block_system_tools: raw.block_system_tools,
     })
 }
 

@@ -38,12 +38,12 @@ export const commands = {
 	/** Deletes a blocklist; a strict session refuses to delete its own. */
 	deleteBlocklist: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_blocklist", { id }, options),
 	/** The user's settings. */
-	getSettings: (options?: InvokeOptions) => __TAURI_INVOKE<Settings>("get_settings", undefined, options),
+	getSettings: (options?: InvokeOptions) => __TAURI_INVOKE<Settings_Serialize>("get_settings", undefined, options),
 	/**
 	 * Replaces the user's settings. They hold the preset of later sessions
 	 * only, never the running one's.
 	 */
-	updateSettings: (settings: Settings, options?: InvokeOptions) => __TAURI_INVOKE<null>("update_settings", { settings }, options),
+	updateSettings: (settings: Settings_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<null>("update_settings", { settings }, options),
 	/** One page of the applications the picker offers. */
 	listInstalledApps: (page: PageRequest, options?: InvokeOptions) => __TAURI_INVOKE<Page_Serialize<InstalledApp_Serialize>>("list_installed_apps", { page }, options),
 	/** One page of the finished sessions in `range`, newest first. */
@@ -571,9 +571,28 @@ export type SessionState_Serialize = {
 };
 
 /**  The user's settings. */
-export type Settings = {
+export type Settings = Settings_Serialize | Settings_Deserialize;
+
+/**  The user's settings. */
+export type Settings_Deserialize = {
 	/**  The preset a new session starts with. */
 	default_preset: PomodoroPreset,
+	/**
+	 *  Whether the next strict sessions also end Task Manager and the
+	 *  service management tools. Off when left out, and left out when off.
+	 */
+	block_system_tools?: boolean,
+};
+
+/**  The user's settings. */
+export type Settings_Serialize = {
+	/**  The preset a new session starts with. */
+	default_preset: PomodoroPreset,
+	/**
+	 *  Whether the next strict sessions also end Task Manager and the
+	 *  service management tools. Off when left out, and left out when off.
+	 */
+	block_system_tools?: boolean,
 };
 
 /**  Something a blocklist blocks: a website or an application. */
