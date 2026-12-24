@@ -170,7 +170,7 @@ MVP phases: **F0 → F6**. Later: **F7 → F9**.
 - [ ] **T-5.5** Uninstall guard: the MSI queries the service and aborts while a strict session is active.
 - [x] **T-5.6** Optional (off by default): block Task Manager and service management tools during strict sessions.
 - [x] **T-5.7** Documented manual bypass test checklist in `docs/strict-mode-tests.md`.
-- [ ] **T-5.8** Review the service against `docs/threat-model.md` (privilege boundary section) and record findings.
+- [~] **T-5.8** Review the service against `docs/threat-model.md` (privilege boundary section) and record findings.
 - [ ] **T-5.9** Fuzzing with `cargo-fuzz` for the IPC parser and the native messaging framing; a short fuzz run in CI on every PR touching `keitora-ipc` or `keitora-nmh`, longer runs nightly.
 
 ## F6 — Packaging and distribution
