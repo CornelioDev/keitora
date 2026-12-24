@@ -27,7 +27,12 @@
 //! "Sync now" (Settings > Time & language > Date & time) fixes it. The
 //! change itself is made by Windows PowerShell calling `SetSystemTime`, as
 //! test code has no `unsafe` (ADR-0012) and the product needs no API to
-//! change the clock. A test that moves the clock holds
+//! change the clock. Before its first move, [`ClockShift`] stops the
+//! services that would put the clock right while the test looks, Hyper-V's
+//! time synchronization (`vmictimesync`, on a virtual machine such as CI's
+//! runner) and Windows Time (`W32Time`), if they run, and starts them again
+//! once the clock is back, on drop too; Windows Time then synchronizes the
+//! clock again. A test that moves the clock holds
 //! [`harness::one_at_a_time`], so no two of them move it at once; Cargo
 //! runs test binaries one after another, so no other suite sees the moved
 //! clock.
@@ -94,7 +99,7 @@
 #[expect(dead_code, reason = "this file uses part of the harness")]
 mod harness;
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::process::Command;
 use std::thread;
@@ -169,6 +174,31 @@ $code = [ZqKeitoraT54.Clock]::Shift([long]$env:KEITORA_T54_TICKS)
 if ($code -ne 0) { [Console]::Error.WriteLine('SetSystemTime failed with Windows error ' + $code); exit 3 }
 ";
 
+/// The services that would put a moved clock right while a test looks:
+/// Hyper-V's time synchronization, on a virtual machine such as CI's
+/// runner, and Windows Time.
+const TIME_SYNC_SERVICES: [&str; 2] = ["vmictimesync", "W32Time"];
+
+/// The PowerShell that stops the service named in `KEITORA_T54_SERVICE` if
+/// it exists and isn't stopped, and then writes `stopped`.
+const STOP_SERVICE_SCRIPT: &str = "
+$ErrorActionPreference = 'Stop'
+$service = Get-Service -Name $env:KEITORA_T54_SERVICE -ErrorAction SilentlyContinue
+if ($null -ne $service -and $service.Status -ne 'Stopped') {
+    Stop-Service -InputObject $service -Force
+    $service.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30))
+    [Console]::Out.Write('stopped')
+}
+# A service that doesn't exist leaves $? false, which would exit with 1.
+exit 0
+";
+
+/// The PowerShell that starts the service named in `KEITORA_T54_SERVICE`.
+const START_SERVICE_SCRIPT: &str = "
+$ErrorActionPreference = 'Stop'
+Start-Service -Name $env:KEITORA_T54_SERVICE
+";
+
 // ---------------------------------------------------------------------------
 // Moving the system clock
 // ---------------------------------------------------------------------------
@@ -213,29 +243,31 @@ fn may_move_the_clock(test: &str) -> bool {
     true
 }
 
-/// Moves the system clock by `ms` milliseconds (back if negative) from its
-/// current reading. `Err` says why it couldn't.
-fn move_system_clock_by(ms: i64) -> Result<(), String> {
-    let ticks = ms.checked_mul(10_000).ok_or("a shift too large")?;
+/// Runs `script` in Windows PowerShell with the variables `env`, and
+/// returns what it wrote; `Err` says why it failed.
+fn run_powershell(script: &str, env: &[(&str, &str)]) -> Result<String, String> {
     let powershell = system32(r"WindowsPowerShell\v1.0\powershell.exe");
-    let output = Command::new(powershell)
+    let mut command = Command::new(powershell);
+    command
         .args([
             "-NoProfile",
             "-NonInteractive",
             "-ExecutionPolicy",
             "Bypass",
             "-Command",
-            SET_TIME_SCRIPT,
+            script,
         ])
         // PowerShell 7's module path, inherited from a `pwsh` that runs the
         // tests, breaks Windows PowerShell.
-        .env_remove("PSModulePath")
-        .env("KEITORA_T54_CSHARP", SET_TIME_CSHARP)
-        .env("KEITORA_T54_TICKS", ticks.to_string())
+        .env_remove("PSModulePath");
+    for (name, value) in env {
+        command.env(name, value);
+    }
+    let output = command
         .output()
         .map_err(|error| format!("couldn't run PowerShell: {error}"))?;
     if output.status.success() {
-        Ok(())
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     } else {
         Err(format!(
             "PowerShell failed ({}): {}{}",
@@ -244,6 +276,31 @@ fn move_system_clock_by(ms: i64) -> Result<(), String> {
             String::from_utf8_lossy(&output.stderr)
         ))
     }
+}
+
+/// Moves the system clock by `ms` milliseconds (back if negative) from its
+/// current reading. `Err` says why it couldn't.
+fn move_system_clock_by(ms: i64) -> Result<(), String> {
+    let ticks = ms.checked_mul(10_000).ok_or("a shift too large")?;
+    run_powershell(
+        SET_TIME_SCRIPT,
+        &[
+            ("KEITORA_T54_CSHARP", SET_TIME_CSHARP),
+            ("KEITORA_T54_TICKS", &ticks.to_string()),
+        ],
+    )
+    .map(drop)
+}
+
+/// Stops the service `name` if it runs; `Ok(true)` if it did.
+fn stop_service(name: &str) -> Result<bool, String> {
+    run_powershell(STOP_SERVICE_SCRIPT, &[("KEITORA_T54_SERVICE", name)])
+        .map(|written| written.contains("stopped"))
+}
+
+/// Starts the service `name`.
+fn start_service(name: &str) -> Result<(), String> {
+    run_powershell(START_SERVICE_SCRIPT, &[("KEITORA_T54_SERVICE", name)]).map(drop)
 }
 
 /// Signed milliseconds from `truth` to `time`: positive if `time` is later.
@@ -263,6 +320,10 @@ fn signed_ms(time: SystemTime, truth: SystemTime) -> i64 {
 /// on knows the true time from the monotonic `Instant`, so putting the clock
 /// back never depends on the moved wall clock. Dropping it puts the clock
 /// back if it was moved, whether the test passed, failed or timed out.
+///
+/// Before the first move it stops the time synchronization services that
+/// run ([`TIME_SYNC_SERVICES`]), and it starts them again once the clock is
+/// back, on drop too.
 struct ClockShift {
     /// The system time when it was created, taken as true.
     true_at_start: SystemTime,
@@ -270,6 +331,8 @@ struct ClockShift {
     since_start: Instant,
     /// Whether the clock may be away from the true time.
     moved: Cell<bool>,
+    /// The time synchronization services it stopped, to start again.
+    stopped_sync: RefCell<Vec<&'static str>>,
 }
 
 impl ClockShift {
@@ -278,6 +341,7 @@ impl ClockShift {
             true_at_start: SystemTime::now(),
             since_start: Instant::now(),
             moved: Cell::new(false),
+            stopped_sync: RefCell::new(Vec::new()),
         }
     }
 
@@ -314,9 +378,51 @@ impl ClockShift {
     /// Puts the system clock `target_ms` away from the true time, failing
     /// the test if it can't.
     fn set_offset(&self, target_ms: i64, what: &str) {
+        if !self.moved.get() {
+            self.stop_time_sync();
+        }
         self.moved.set(true);
         if let Err(error) = self.try_set_offset(target_ms) {
             panic!("test setup: couldn't move the system clock {what}: {error}");
+        }
+    }
+
+    /// Stops each of [`TIME_SYNC_SERVICES`] that runs, so that nothing puts
+    /// the moved clock right, and remembers it; fails the test if one can't
+    /// be stopped.
+    fn stop_time_sync(&self) {
+        for name in TIME_SYNC_SERVICES {
+            match stop_service(name) {
+                Ok(true) => self.stopped_sync.borrow_mut().push(name),
+                Ok(false) => {}
+                Err(error) => {
+                    // It may have stopped all the same: started again later.
+                    self.stopped_sync.borrow_mut().push(name);
+                    panic!(
+                        "test setup: couldn't stop the time synchronization service {name}, \
+                         which would put the moved clock right during the test: {error}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Starts again the time synchronization services it stopped; `Err`
+    /// names those it couldn't.
+    fn try_start_time_sync(&self) -> Result<(), String> {
+        let stopped = std::mem::take(&mut *self.stopped_sync.borrow_mut());
+        let failed: Vec<String> = stopped
+            .into_iter()
+            .filter_map(|name| {
+                start_service(name)
+                    .err()
+                    .map(|error| format!("{name}: {error}"))
+            })
+            .collect();
+        if failed.is_empty() {
+            Ok(())
+        } else {
+            Err(failed.join("; "))
         }
     }
 
@@ -351,10 +457,24 @@ impl ClockShift {
     /// Puts the system clock back to the true time, failing the test if it
     /// can't.
     fn restore(&self) {
-        if let Err(error) = self.try_restore() {
+        let restored = self.try_restore();
+        let started = self.try_start_time_sync();
+        if let Err(error) = restored {
             panic!("{}", restore_failed(&error));
         }
+        if let Err(error) = started {
+            panic!("{}", start_sync_failed(&error));
+        }
     }
+}
+
+/// What to say when a time synchronization service couldn't be started
+/// again.
+fn start_sync_failed(error: &str) -> String {
+    format!(
+        "COULDN'T START THE TIME SYNCHRONIZATION SERVICES AGAIN ({error}): start them in \
+         services.msc (Windows Time, Hyper-V Time Synchronization Service)"
+    )
 }
 
 /// What to say when the clock couldn't be put back.
@@ -367,16 +487,25 @@ fn restore_failed(error: &str) -> String {
 
 impl Drop for ClockShift {
     fn drop(&mut self) {
-        if !self.moved.get() {
+        let mut problems = Vec::new();
+        if self.moved.get()
+            && let Err(error) = self.try_restore()
+        {
+            problems.push(restore_failed(&error));
+        }
+        // Also when the clock was never moved: stopping may have failed
+        // half-way.
+        if let Err(error) = self.try_start_time_sync() {
+            problems.push(start_sync_failed(&error));
+        }
+        if problems.is_empty() {
             return;
         }
-        if let Err(error) = self.try_restore() {
-            let message = restore_failed(&error);
-            if thread::panicking() {
-                eprintln!("{message}");
-            } else {
-                panic!("{message}");
-            }
+        let message = problems.join("\n");
+        if thread::panicking() {
+            eprintln!("{message}");
+        } else {
+            panic!("{message}");
         }
     }
 }
