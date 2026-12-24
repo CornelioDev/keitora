@@ -793,6 +793,9 @@ mod tests {
         let file = root.join("file.txt");
         std::fs::write(&file, b"x").expect("writes the file");
         let sid = current_process_sid().expect("a SID");
+        // Its creator's default owner: this user, or Administrators when
+        // elevated.
+        let owner_before = file_security(&file).map(|security| security.owner);
         // An ACE flagged as inherited (`ID`) keeps its flag: nothing is
         // recomputed from the parent.
         let descriptor =
@@ -807,7 +810,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
 
         let read = read.expect("sets and reads the DACL");
-        assert_eq!(read.owner, sid, "the owner is left as it was");
+        assert_eq!(
+            read.owner,
+            owner_before.expect("reads the owner before"),
+            "the owner is left as it was"
+        );
         let dacl = read.dacl.clone().expect("a DACL");
         assert_eq!(u16::from_le_bytes([dacl[4], dacl[5]]), 1, "{dacl:?}");
         // ACCESS_ALLOWED_ACE_TYPE, INHERITED_ACE, FILE_ALL_ACCESS.
