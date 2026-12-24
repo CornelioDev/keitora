@@ -12,11 +12,11 @@ use keitora_ipc::MAX_FRAME_LEN;
 
 /// The largest message Chrome accepts from a host: 1 MiB. A longer one makes
 /// it drop the connection, so the host never writes one.
-pub(crate) const BROWSER_MAX: usize = 1_048_576;
+pub const BROWSER_MAX: usize = 1_048_576;
 
 /// Why the browser's input couldn't be read.
 #[derive(Debug)]
-pub(crate) enum ReadError {
+pub enum ReadError {
     /// A message declared a length over [`MAX_FRAME_LEN`]. Its body was
     /// neither read nor allocated.
     TooLong,
@@ -47,7 +47,7 @@ impl fmt::Display for ReadError {
 ///
 /// [`ReadError::TooLong`], [`ReadError::Truncated`] if the input ends inside
 /// the length or the body, and [`ReadError::Io`] if reading fails.
-pub(crate) fn read_message(input: &mut impl Read) -> Result<Option<Vec<u8>>, ReadError> {
+pub fn read_message(input: &mut impl Read) -> Result<Option<Vec<u8>>, ReadError> {
     let mut length = [0_u8; 4];
     let mut filled = 0_usize;
     while let Some(rest) = length.get_mut(filled..).filter(|rest| !rest.is_empty()) {
@@ -80,7 +80,7 @@ pub(crate) fn read_message(input: &mut impl Read) -> Result<Option<Vec<u8>>, Rea
 ///
 /// The error of the write, or [`io::ErrorKind::InvalidInput`] if `body` is
 /// longer than [`BROWSER_MAX`], in which case nothing is written.
-pub(crate) fn write_message(output: &mut impl Write, body: &[u8]) -> io::Result<()> {
+pub fn write_message(output: &mut impl Write, body: &[u8]) -> io::Result<()> {
     if body.len() > BROWSER_MAX {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,

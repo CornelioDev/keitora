@@ -27,13 +27,13 @@ use std::thread;
 use std::time::Duration;
 
 use keitora_ipc::FrameReader;
+use keitora_nmh_lib::native::{self, ReadError};
+use keitora_nmh_lib::route::{self, FromBrowser};
 use keitora_sys::named_pipe::{self, CLIENT_ACCESS};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::windows::named_pipe::NamedPipeClient;
 use tokio::sync::mpsc;
 
-use crate::native::{self, ReadError};
-use crate::route::{self, FromBrowser};
 use crate::target::Target;
 
 /// `ERROR_PIPE_BUSY`: the pipe exists but all its instances are in use,

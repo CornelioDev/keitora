@@ -8,9 +8,23 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+# The package has a library (src/lib.rs: the browser's framing and the
+# routing, which do no I/O of their own) and the host's binary (src/main.rs).
+# The library builds on any platform, so the fuzz targets in fuzz/ can use it
+# on Linux (ADR-0034); only the binary needs Windows. The library has a name
+# of its own so that `cargo doc` documents both: a binary named like its
+# package's library is skipped.
+[lib]
+name = "keitora_nmh_lib"
+
 [dependencies]
 # Decodes what the browser sends and re-encodes what is forwarded.
 keitora-ipc.workspace = true
+
+# Only the binary uses these, and they build only on Windows. Keitora runs
+# only there, so on Windows nothing changes; elsewhere the library still
+# builds without them.
+[target.'cfg(windows)'.dependencies]
 # Opening the pipe and checking who serves it (ADR-0012, ADR-0021).
 keitora-sys.workspace = true
 # One current-thread runtime for the pipe: `net` and `io-util` for the pipe,

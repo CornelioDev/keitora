@@ -17,9 +17,9 @@
 //! - It forwards only `get_state`, `get_blocklist`, `subscribe` and the
 //!   extension's heartbeat, `report_extension` (T-4.6), each
 //!   decoded and re-encoded by `keitora-ipc`, and answers every other
-//!   request with `not_permitted` ([`route`]).
+//!   request with `not_permitted` ([`route`](keitora_nmh_lib::route)).
 //! - It passes the service's frames to the browser unchanged, except those
-//!   over the browser's 1 MiB limit ([`route`]).
+//!   over the browser's 1 MiB limit ([`route`](keitora_nmh_lib::route)).
 //!
 //! It takes no options, and ignores the arguments the browser starts it
 //! with (the extension's origin and `--parent-window=…`). It writes no
@@ -35,8 +35,6 @@
 #![forbid(unsafe_code)]
 
 mod bridge;
-mod native;
-mod route;
 mod target;
 
 use std::process::ExitCode;

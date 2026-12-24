@@ -20,7 +20,7 @@ const BROWSER_MAX_U32: u32 = 1_048_576;
 
 /// What to do with a message from the browser.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum FromBrowser {
+pub enum FromBrowser {
     /// Write this frame, `\n` included, to the pipe.
     Forward(Vec<u8>),
     /// Answer the browser with this message body; the service never sees
@@ -56,7 +56,7 @@ fn is_allowed(request: &Request) -> bool {
 /// - A message that doesn't decode is answered with the decoder's error,
 ///   under its id if it had a valid one, else under `"unknown"`.
 /// - A response or an event is dropped.
-pub(crate) fn from_browser(body: &[u8]) -> FromBrowser {
+pub fn from_browser(body: &[u8]) -> FromBrowser {
     let envelope = match decode(body) {
         Ok(envelope) => envelope,
         Err(rejected) => return answer(&rejected.into_response()),
@@ -78,7 +78,7 @@ pub(crate) fn from_browser(body: &[u8]) -> FromBrowser {
 /// would make the browser drop the connection, so it is never sent: a
 /// response becomes a `frame_too_large` error under its id, so that the
 /// extension isn't left waiting, and anything else is dropped.
-pub(crate) fn from_service(frame: Vec<u8>) -> Option<Vec<u8>> {
+pub fn from_service(frame: Vec<u8>) -> Option<Vec<u8>> {
     if frame.len() <= BROWSER_MAX {
         return Some(frame);
     }
