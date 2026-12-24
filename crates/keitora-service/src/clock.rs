@@ -14,16 +14,18 @@
 //!
 //! # Sleep and hibernation don't count
 //!
-//! The unbiased interrupt time stops while the machine sleeps or hibernates.
-//! So time asleep or hibernated **doesn't count toward a session's active
-//! time** ([ADR-0010]): a focus phase with 10 minutes left before the lid is
-//! closed still has 10 minutes left when the machine wakes up, strict or not.
-//! This matches what happens when the machine is off, where the time between
-//! the last snapshot and the restart isn't credited either ([ADR-0011]);
-//! whether to credit either of them is open in
-//! [#19](https://github.com/CornelioDev/keitora/issues/19). `Instant` was not
-//! used because the standard library doesn't specify whether it counts time
-//! asleep.
+//! The unbiased interrupt time stops while the machine sleeps (S3) or
+//! hibernates. So time asleep or hibernated **doesn't count toward a
+//! session's active time** ([ADR-0010]): a focus phase with 10 minutes left
+//! before the lid is closed still has 10 minutes left when the machine wakes
+//! up, strict or not. This matches what happens when the machine is off,
+//! where the time between the last snapshot and the restart isn't credited
+//! either ([ADR-0011]); [#19](https://github.com/CornelioDev/keitora/issues/19)
+//! decided, in T-5.4, never to credit either. Microsoft doesn't say whether
+//! the unbiased interrupt time advances during Modern Standby (S0 low power
+//! idle); either way is safe, as ADR-0010's T-5.4 addendum explains.
+//! `Instant` was not used because the standard library doesn't specify
+//! whether it counts time asleep.
 //!
 //! # One clock for the whole service
 //!
