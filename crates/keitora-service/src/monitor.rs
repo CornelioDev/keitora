@@ -20,7 +20,13 @@
 //! Every [`POLL_INTERVAL`], on a thread of its own, it reads the copy, and
 //! if a program can be blocked (the blocklist has an app target), looks at
 //! every running process once. A program already running when focus starts
-//! is ended at the next scan, as is one started later. Looking at one
+//! is ended at the next scan, as is one started later. Each scan starts
+//! [`POLL_INTERVAL`] after the previous one started, not after it finished,
+//! and looks at the newest processes first (`K32EnumProcesses` lists them,
+//! in practice, in the order they started): so a program just started is
+//! ended within about [`POLL_INTERVAL`] even on a busy machine where a scan
+//! of every process is slow, rather than within that plus two scans.
+//! Looking at one
 //! process that panics is logged once, and the scan goes on with the next;
 //! a whole scan that panics is logged, and the next one runs as usual, with
 //! its rules built again. Each finished scan moves a counter that the
@@ -124,7 +130,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use keitora_sys::security::Token;
 
@@ -144,8 +150,14 @@ pub(crate) use self::scan::{SERVICE_ACCOUNT_SIDS, keitora_exes};
 pub use self::system_tools::{SYSTEM_TOOL_EXE_PREFIX_ENV, SYSTEM_TOOLS, SystemTools};
 
 /// How often the monitor looks at the running processes. A blocked program
-/// is ended within about this long of starting, plus the time of a scan.
+/// is ended within about this long of starting: scans start this often,
+/// unless one takes longer, and look at the newest processes first.
 pub const POLL_INTERVAL: Duration = Duration::from_millis(500);
+
+/// The shortest wait between two scans, even after one that took longer than
+/// [`POLL_INTERVAL`]: on a machine so busy that a scan takes that long, the
+/// monitor still never scans without a break.
+const MIN_PAUSE: Duration = Duration::from_millis(50);
 
 /// How many calls of [`ProcessMonitor::check_progress`] in a row may see no
 /// scan finish before a stuck scan is logged: about ten seconds at the
@@ -409,11 +421,19 @@ impl Watch {
     }
 }
 
-/// Scans every [`POLL_INTERVAL`] until `stop` receives a message or is
-/// closed, counting each finished scan in `scans`.
+/// How long to wait for the next scan once one took `scan`: what is left
+/// of [`POLL_INTERVAL`], but never less than [`MIN_PAUSE`].
+fn pause_after(scan: Duration) -> Duration {
+    POLL_INTERVAL.saturating_sub(scan).max(MIN_PAUSE)
+}
+
+/// Scans every [`POLL_INTERVAL`], counted from the start of each scan, until
+/// `stop` receives a message or is closed, counting each finished scan in
+/// `scans`.
 fn scan_until_stopped(mut scanner: Scanner, stop: &Receiver<()>, scans: &AtomicU64) {
     let mut panicking = false;
     loop {
+        let started = Instant::now();
         if catch_unwind(AssertUnwindSafe(|| scanner.scan())).is_err() {
             scanner.forget_rules();
             if panicking {
@@ -428,7 +448,7 @@ fn scan_until_stopped(mut scanner: Scanner, stop: &Receiver<()>, scans: &AtomicU
             panicking = false;
         }
         scans.fetch_add(1, Ordering::Relaxed);
-        match stop.recv_timeout(POLL_INTERVAL) {
+        match stop.recv_timeout(pause_after(started.elapsed())) {
             Err(RecvTimeoutError::Timeout) => {}
             Ok(()) | Err(RecvTimeoutError::Disconnected) => break,
         }
@@ -579,5 +599,16 @@ mod tests {
     #[test]
     fn polls_every_half_second() {
         assert_eq!(POLL_INTERVAL, Duration::from_millis(500));
+    }
+
+    #[test]
+    fn the_next_scan_starts_half_a_second_after_the_last_one_started() {
+        assert_eq!(pause_after(Duration::ZERO), POLL_INTERVAL);
+        assert_eq!(
+            pause_after(Duration::from_millis(120)),
+            Duration::from_millis(380)
+        );
+        assert_eq!(pause_after(Duration::from_millis(470)), MIN_PAUSE);
+        assert_eq!(pause_after(Duration::from_secs(3)), MIN_PAUSE);
     }
 }

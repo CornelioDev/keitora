@@ -356,7 +356,10 @@ impl Scanner {
             candidates: &candidates,
             enforcement: &enforcement,
         };
-        for &id in &ids {
+        // Newest first: `K32EnumProcesses` lists the processes, in practice,
+        // in the order they started, so a program just started is ended at
+        // the start of a scan, not after every other process was looked at.
+        for &id in ids.iter().rev() {
             if SYSTEM_PROCESS_IDS.contains(&id) || id == self.own_id {
                 continue;
             }
