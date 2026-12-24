@@ -1,0 +1,1 @@
+{"v":1,"id":"t-res-error-unsupported-version","kind":"response","payload":{"type":"error","error":{"code":"unsupported_version","supported":[1]}}}

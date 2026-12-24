@@ -1,0 +1,1 @@
+{"v":1,"id":"t-req-stop-session-without-text","kind":"request","payload":{"type":"stop_session","text":null}}

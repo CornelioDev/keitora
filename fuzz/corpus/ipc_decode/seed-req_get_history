@@ -1,0 +1,1 @@
+{"v":1,"id":"t-req-get-history","kind":"request","payload":{"type":"get_history","range":"week","page":{"offset":20,"limit":20}}}

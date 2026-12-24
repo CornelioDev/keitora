@@ -1,0 +1,1 @@
+{"v":1,"id":"t-res-history","kind":"response","payload":{"type":"history","items":[{"started_at_unix_ms":1700000000000,"blocklist_id":"work","preset":{"focus_min":25,"short_break_min":5,"long_break_min":15,"cycles":4},"lock":{"kind":"none"},"outcome":"completed","focus_ms":6000000}],"next_offset":null}}

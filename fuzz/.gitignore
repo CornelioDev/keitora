@@ -1,0 +1,10 @@
+# What cargo-fuzz writes: the build, crash and leak inputs, and coverage
+# reports.
+target/
+artifacts/
+coverage/
+# libFuzzer adds every input that finds new code to corpus/<target>/, named by
+# its SHA-1. Only the committed seeds, named `seed-*`, are kept; copy an input
+# worth keeping to a `seed-` name (CONTRIBUTING.md, "Fuzzing").
+corpus/*/*
+!corpus/*/seed-*

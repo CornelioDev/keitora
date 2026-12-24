@@ -1,0 +1,1 @@
+{"v":1,"id":"t-req-get-block-events","kind":"request","payload":{"type":"get_block_events","page":{"offset":20,"limit":20}}}

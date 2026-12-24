@@ -1,0 +1,4 @@
+{"v":1,"id":"t-evt-state-changed","kind":"event","payload":{"type":"state_changed","state":{"phase":"focus","cycle":2,"remaining_ms":1234567,"paused":false,"lock":{"kind":"until_timer_ends"},"blocklist_id":"work","preset":{"focus_min":25,"short_break_min":5,"long_break_min":15,"cycles":4},"started_at_unix_ms":1800000000000,"session_remaining_ms":5734567}}}
+{"v":1,"id":"t-evt-target-blocked","kind":"event","payload":{"type":"target_blocked","event":{"at_unix_ms":1700000001000,"kind":"app","target":"Steam"}}}
+{"v":1,"id":"t-evt-blocklist-changed","kind":"event","payload":{"type":"blocklist_changed","id":"work"}}
+{"v":1,"id":"t-evt-session-ended","kind":"event","payload":{"type":"session_ended","outcome":"stopped"}}

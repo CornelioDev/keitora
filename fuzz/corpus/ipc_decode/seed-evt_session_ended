@@ -1,0 +1,1 @@
+{"v":1,"id":"t-evt-session-ended","kind":"event","payload":{"type":"session_ended","outcome":"stopped"}}

@@ -1,0 +1,60 @@
+# The fuzz targets (cargo-fuzz), in a Cargo workspace of their own: they need
+# a nightly toolchain (rust-toolchain.toml here) and libFuzzer, which the root
+# workspace and `just check` never build. CONTRIBUTING.md ("Fuzzing") says how
+# to run them, and ADR-0034 why they are set up this way.
+
+[package]
+name = "keitora-fuzz"
+description = "Fuzz targets for Keitora's parsers: the IPC frames and the native messaging framing."
+version = "0.0.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+# Tells cargo-fuzz that this is the package that holds the targets.
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+# libFuzzer and the `fuzz_target!` macro. Pinned with `=` so that the
+# libFuzzer that is compiled changes only when this line does.
+libfuzzer-sys = "=0.4.13"
+keitora-core = { path = "../crates/keitora-core" }
+keitora-ipc = { path = "../crates/keitora-ipc" }
+# Only its library (`keitora_nmh_lib`), which builds without Windows.
+keitora-nmh = { path = "../crates/keitora-nmh" }
+
+# Its own workspace, which the root one excludes (`exclude` in ../Cargo.toml).
+[workspace]
+members = ["."]
+
+# Each target is a binary that only cargo-fuzz builds: no tests, docs or
+# benchmarks. `just fuzz <target>` runs one.
+
+[[bin]]
+name = "ipc_frame_reader"
+path = "fuzz_targets/ipc_frame_reader.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ipc_decode"
+path = "fuzz_targets/ipc_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "nmh_from_browser"
+path = "fuzz_targets/nmh_from_browser.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "core_site_matcher"
+path = "fuzz_targets/core_site_matcher.rs"
+test = false
+doc = false
+bench = false

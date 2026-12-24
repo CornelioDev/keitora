@@ -1,0 +1,1 @@
+{"v":1,"id":"t-res-error-validation","kind":"response","payload":{"type":"error","error":{"code":"validation","field":"blocklist.name","kind":"empty"}}}

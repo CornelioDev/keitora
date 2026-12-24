@@ -1,0 +1,6 @@
+
+
+{"v":1,"id":"t-req-get-state","kind":"request","payload":{"type":"get_state"}}
+
+{"v":1,"id":"t-res-ok","kind":"response","payload":{"type":"ok"}}
+{"v":1,"id"

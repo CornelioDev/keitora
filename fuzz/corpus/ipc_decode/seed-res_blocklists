@@ -1,0 +1,1 @@
+{"v":1,"id":"t-res-blocklists","kind":"response","payload":{"type":"blocklists","items":[{"id":"work","name":"Work","color":"#3366ff"}],"next_offset":null}}

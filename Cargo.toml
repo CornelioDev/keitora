@@ -10,6 +10,9 @@ members = [
     "crates/keitora-nmh",
     "apps/desktop/src-tauri",
 ]
+# The fuzz targets are a workspace of their own, built with a nightly
+# toolchain by cargo-fuzz (fuzz/Cargo.toml, ADR-0034).
+exclude = ["fuzz"]
 # A workspace root without a [package] has no edition, so the resolver is set
 # explicitly. Resolver 3 (the edition 2024 default) prefers dependency versions
 # that support our `rust-version`.
