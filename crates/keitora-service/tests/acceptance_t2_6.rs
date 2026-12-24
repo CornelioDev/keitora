@@ -194,6 +194,9 @@
 
 #![cfg(test)]
 
+#[path = "acceptance_t2_9/spawn.rs"]
+mod spawn;
+
 use std::cell::RefCell;
 use std::fs;
 use std::io;
@@ -215,6 +218,7 @@ use keitora_service::store::{DB_FILE_NAME, Store};
 use rusqlite::{Connection, OpenFlags};
 
 use self::fake::TestClock;
+use self::spawn::{Started, start};
 
 /// The id of the blocklist the tests start sessions with.
 const WORK: &str = "work";
@@ -294,23 +298,19 @@ fn dummy_process_waits() {
 
 /// A running dummy, killed when dropped if it is still running.
 struct Dummy {
-    child: Child,
+    /// Its process, or that the monitor ended it while Windows was still
+    /// starting it (#202).
+    process: Started,
     /// When its process existed: `spawn` had returned.
     launched: Instant,
     /// Its path, for messages.
     path: PathBuf,
 }
 
-impl Drop for Dummy {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
 /// Starts the dummy program at `path`.
 fn launch(path: &Path) -> Dummy {
-    let child = Command::new(path)
+    let mut command = Command::new(path);
+    command
         .args([
             "dummy_process_waits",
             "--exact",
@@ -321,12 +321,11 @@ fn launch(path: &Path) -> Dummy {
         .env(DUMMY_ENV, "1")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap_or_else(|error| panic!("couldn't start the dummy {}: {error}", path.display()));
+        .stderr(Stdio::null());
+    let (process, launched) = start(&mut command, &format!("the dummy {}", path.display()));
     Dummy {
-        child,
-        launched: Instant::now(),
+        process,
+        launched,
         path: path.to_path_buf(),
     }
 }
@@ -336,12 +335,7 @@ impl Dummy {
     /// still runs `WAIT` after `from`.
     fn exit_after(&mut self, from: Instant) -> Option<Duration> {
         loop {
-            if self
-                .child
-                .try_wait()
-                .expect("couldn't check the dummy")
-                .is_some()
-            {
+            if self.process.ended().is_some() {
                 return Some(from.elapsed());
             }
             if from.elapsed() > WAIT {
@@ -378,14 +372,19 @@ impl Dummy {
     fn assert_left_running(&mut self, what: &str) {
         let start = Instant::now();
         while start.elapsed() < OBSERVE {
-            if let Some(status) = self.child.try_wait().expect("couldn't check the dummy") {
+            if let Some(how) = self.process.ended() {
                 panic!(
-                    "{what}: {} was ended ({status}) but should have been left alone",
+                    "{what}: {} was ended ({how}) but should have been left alone",
                     self.path.display()
                 );
             }
             thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    /// Ends the dummy, as the test itself.
+    fn end(&mut self) {
+        self.process.end();
     }
 }
 
@@ -821,7 +820,7 @@ fn the_test_dummy_keeps_running_until_it_is_ended() {
     let path = s.dummy(&dummy_name("self-check"));
     let mut dummy = launch(&path);
     dummy.assert_left_running("a dummy with no monitor");
-    dummy.child.kill().expect("the test ends its own dummy");
+    dummy.end();
     assert!(
         dummy.exit_after(Instant::now()).is_some(),
         "the dummy should exit once killed"
