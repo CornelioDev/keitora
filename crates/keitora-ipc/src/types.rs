@@ -259,6 +259,22 @@ pub struct SessionState {
 pub struct Settings {
     /// The preset a new session starts with.
     pub default_preset: PomodoroPreset,
+    /// Whether the next strict sessions also end Task Manager and the
+    /// service management tools. Off by default.
+    ///
+    /// The service reads it when a strict session starts, so a change never
+    /// affects the running session. On the wire it is written only when
+    /// true, so a frame with it off is what it was before it existed, and a
+    /// frame without it reads as false (T-5.6, an additive change that keeps
+    /// protocol version 1).
+    #[serde(skip_serializing_if = "is_false")]
+    pub block_system_tools: bool,
+}
+
+/// Whether `value` is false, so that serde leaves an off flag off the wire.
+/// Serde's `skip_serializing_if` passes the field by reference.
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// A blocklist as listed, without its targets.
