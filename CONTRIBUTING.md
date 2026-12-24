@@ -24,8 +24,9 @@ Requirements (Windows 10 or 11):
 - [`just`](https://github.com/casey/just) 1.59.0, [`cargo-deny`](https://github.com/EmbarkStudios/cargo-deny) 0.20.2 and [`lefthook`](https://github.com/evilmartians/lefthook) 2.2.2.
 - [`cargo-llvm-cov`](https://github.com/taiki-e/cargo-llvm-cov) 0.9.1, only for `just coverage`: `cargo install cargo-llvm-cov --locked --version 0.9.1`. The `llvm-tools` component it needs comes with the pinned toolchain.
 - [`tauri-driver`](https://v2.tauri.app/develop/tests/webdriver/) 2.2.0, only for `just e2e`: `cargo install tauri-driver --locked --version 2.2.0`.
+- [`cargo-fuzz`](https://github.com/rust-fuzz/cargo-fuzz) 0.13.2 and the nightly toolchain of `fuzz/rust-toolchain.toml`, only for `just fuzz` ([Fuzzing](#fuzzing)).
 
-CI installs these same versions of `just`, `cargo-deny`, `cargo-llvm-cov` and `tauri-driver` ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)); change them there and here together. CI doesn't use `lefthook`, so this list is what pins its version.
+CI installs these same versions of `just`, `cargo-deny`, `cargo-llvm-cov` and `tauri-driver` ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)), and of `cargo-fuzz` ([`.github/workflows/fuzz.yml`](.github/workflows/fuzz.yml)); change them there and here together. CI doesn't use `lefthook`, so this list is what pins its version.
 
 ```bash
 git clone https://github.com/CornelioDev/keitora.git
@@ -156,6 +157,34 @@ After the specs it stops what it started, the app with them, and deletes the fol
 - A terminal that isn't elevated (not "Run as administrator"). msedgedriver asks WebView2 for its DevTools port through the `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` environment variable, and WebView2 ignored it on CI, where jobs run elevated: no session starts, with "DevToolsActivePort file doesn't exist". CI sets WebView2's `AdditionalBrowserArguments` policy for `keitora-desktop.exe` instead ([`ci.yml`](.github/workflows/ci.yml)); don't set it on your own machine, where it would apply to every run of the app.
 - A desktop session you leave alone while they run: they drive the app's own window, which opens at its default size, through WebDriver, without moving the mouse or typing system-wide.
 
+### Fuzzing
+
+The parsers that read untrusted bytes have fuzz targets, run with [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) and libFuzzer ([ADR-0034](docs/adr/0034-fuzzing-with-cargo-fuzz.md)). They live in [`fuzz/`](fuzz/), a Cargo workspace of its own with its own `Cargo.lock` and a pinned nightly toolchain in `fuzz/rust-toolchain.toml`; `just check` never builds them.
+
+| Target | What it fuzzes |
+|---|---|
+| `ipc_frame_reader` | `keitora_ipc::FrameReader`: a stream cut into frames, in reads of any size |
+| `ipc_decode` | `keitora_ipc::decode` on one frame, and `encode` of what it returns |
+| `nmh_from_browser` | The native messaging host's stdin: its length-prefixed framing and what it forwards to the service |
+| `core_site_matcher` | `keitora_core::site::SiteMatcher` on a pattern and a URL |
+
+Each file in `fuzz/fuzz_targets/` says what it checks. To set up, once, from the repository root:
+
+```bash
+cd fuzz
+rustup toolchain install          # the nightly of fuzz/rust-toolchain.toml
+cargo install cargo-fuzz --locked --version 0.13.2
+```
+
+On Windows, cargo-fuzz only links with AddressSanitizer, whose runtime, `clang_rt.asan_dynamic-x86_64.dll`, comes with Visual Studio's C++ tools but isn't on `PATH`. Run from a "Developer PowerShell for VS" or an "x64 Native Tools Command Prompt", which have it, or add its folder, `C:\Program Files\Microsoft Visual Studio\<version>\<edition>\VC\Tools\MSVC\<version>\bin\Hostx64\x64`, to `PATH`. Without it a target exits at once with `STATUS_DLL_NOT_FOUND` (`0xc0000135`). CI runs the targets on Linux, where nothing extra is needed.
+
+- **Run a target:** `just fuzz <target> [seconds]`, such as `just fuzz ipc_decode 300`; 60 seconds by default. It runs as CI does, with the target's dictionary from `fuzz/dict/`, and fails on a panic, an allocation over 64 MiB or an input that takes over 10 seconds. The first run builds the target, which takes a minute or two. It ends with `Done <n> runs in <s> second(s)` when nothing was found.
+- **Reproduce a crash:** libFuzzer writes the input to `fuzz/artifacts/<target>/crash-<sha1>` (or `oom-`, `timeout-`) and prints it. From `fuzz/`, `cargo fuzz run <target> artifacts/<target>/crash-<sha1>` runs that input once, and `cargo fuzz tmin <target> artifacts/<target>/crash-<sha1>` shrinks it. CI uploads both as the run's `fuzz-artifacts-<target>` artifact. Fix the bug with a unit test that reproduces it, next to the code, and add the input as a seed.
+- **Add a seed:** copy the input to `fuzz/corpus/<target>/seed-<what it is>` and commit it. libFuzzer adds every input that finds new code to that folder, named by its SHA-1; `fuzz/.gitignore` keeps all but the `seed-` files out of Git. Keep seeds few and small: a nightly run uploads its minimized corpus (`fuzz-corpus-<target>`) to pick from. The first seeds were made from `crates/keitora-ipc/tests/acceptance/wire_v1.json` (one compact frame per file; for `nmh_from_browser`, with a 4-byte little-endian length before it) and `crates/keitora-core/tests/acceptance/site_matcher.json` (a pattern, a newline, a URL).
+- **Add a target:** a file in `fuzz/fuzz_targets/` and a `[[bin]]` in `fuzz/Cargo.toml`, then its row in the `matrix` of [`.github/workflows/fuzz.yml`](.github/workflows/fuzz.yml) and in the table above, and, if it needs a dictionary of its own, in the `fuzz` recipe of the `justfile`. A target can only use code that builds on Linux.
+- **Change a dependency of the fuzzed crates:** `fuzz/Cargo.lock` doesn't follow the root one. Copy the root `Cargo.lock` over it and run `cargo fuzz build` in `fuzz/`, which keeps the shared versions and adds libFuzzer's; CI fails if the lock no longer matches `fuzz/Cargo.toml`.
+- **Move the nightly:** change `channel` in `fuzz/rust-toolchain.toml`, which CI reads too, and run each target for a minute.
+
 ### Manual strict-mode tests
 
 [docs/strict-mode-tests.md](docs/strict-mode-tests.md) is a checklist run by hand, before every release, on a test machine or virtual machine with the installed service: one case or more per row of the [threat model](docs/threat-model.md#strict-mode-bypass-attempts-and-defenses)'s bypass table, each trying to get out of a strict session. It says how to install the service by hand until the MSI exists, and how to put the machine back afterwards. A pull request that changes a row of that table changes its cases too.
@@ -284,6 +313,8 @@ gh pr merge <number> --squash --delete-branch --author-email <email>
 **npm licenses are not checked by CI.** The npm license check is off as a gate during the MVP, by the maintainer's decision (2026-11-02), and must be analyzed before the first public release. Nothing stops a dependency with any license from coming in meanwhile. `just npm-licenses` runs it by hand, with the policy in [`scripts/npm-license-policy.mjs`](scripts/npm-license-policy.mjs), and it fails today on `elkjs` (EPL-2.0). Its result relies on what each package declares in its `package.json`; nothing reads the license texts. Rust licenses are still enforced, by `cargo deny` in `just check`.
 
 [`.github/workflows/release-please.yml`](.github/workflows/release-please.yml) also runs on every push to `main`, and is not a required check: it can fail without blocking a merge ([Releases](#releases)).
+
+[`.github/workflows/fuzz.yml`](.github/workflows/fuzz.yml) runs each [fuzz target](#fuzzing) for a minute, on Linux, on pull requests that change `keitora-core`, `keitora-ipc`, `keitora-nmh`, `fuzz/` or the workflow itself, and for ten minutes every night. It is not a required check, since most pull requests never run it, but a crash it finds is a bug to fix before merging.
 
 The checks in the table, with the `DCO` app's, are required to merge (`Desktop end-to-end` once the maintainer adds it to the `main` ruleset), and a branch must be up to date with `main`. So a new advisory can block every merge until a pull request updates the package or ignores the advisory by ID. To ignore one, add its GHSA ID to `auditConfig.ignoreGhsas` in the `pnpm-workspace.yaml` of the project it affects, with a reason and a review date next to it, and to the list in [`scripts/check-npm-audit.spec.mjs`](scripts/check-npm-audit.spec.mjs). No tool enforces the review date, so it needs someone to look at it.
 

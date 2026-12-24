@@ -33,6 +33,7 @@ keitora/
 ├── apps/desktop/          # Tauri 2 app. `src/` = Vue 3 frontend, `src-tauri/` = Rust IPC client.
 ├── extension/             # Manifest V3 extension for Chrome and Edge (TypeScript).
 ├── installer/             # WiX v4 MSI sources.
+├── fuzz/                  # cargo-fuzz targets: a workspace of its own, on a pinned nightly (ADR-0034).
 ├── docs/                  # Architecture, roadmap, ADRs, threat model, UI stack.
 └── .github/               # CI workflows, issue and PR templates.
 ```
@@ -106,6 +107,8 @@ node --test scripts/check-acceptance-tests.spec.mjs scripts/check-npm-audit.spec
 # Run the service without installing it (development); its files go to %LOCALAPPDATA%\Keitora-dev
 cargo run -p keitora-service -- --console
 ```
+
+`just fuzz <target> [seconds]` is not part of `just check` either: it runs one fuzz target of `fuzz/` (60 seconds by default), and needs the nightly of `fuzz/rust-toolchain.toml` and `cargo-fuzz`, and on Windows the AddressSanitizer runtime of Visual Studio on `PATH` ([CONTRIBUTING.md](CONTRIBUTING.md#fuzzing)). CI fuzzes in `.github/workflows/fuzz.yml`, which is not a required check.
 
 `just e2e` is not part of `just check` either: it builds the app and the service, needs [`tauri-driver`](CONTRIBUTING.md#development-setup), downloads msedgedriver, and needs `\\.\pipe\keitora` free and no Keitora app running: it runs the desktop app's end-to-end tests (`apps/desktop/tests/acceptance-e2e/`) with WebdriverIO against a real `keitora-service --console` ([CONTRIBUTING.md](CONTRIBUTING.md#end-to-end-tests-of-the-desktop-app)).
 
