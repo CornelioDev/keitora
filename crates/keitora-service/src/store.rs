@@ -108,8 +108,8 @@ pub const DB_FILE_NAME: &str = "keitora.db";
 /// JSON.
 ///
 /// The longest snapshot the service writes, bound to its blocklist's id,
-/// its starter and its start time ([`Store::save_bound_snapshot`]), is 552
-/// bytes, so this leaves room for fields later versions may add (ADR-0011,
+/// its starter, its start time and its system tools
+/// ([`Store::save_bound_snapshot`]), is 578 bytes, so this leaves room for fields later versions may add (ADR-0011,
 /// ADR-0019). Every snapshot
 /// is padded with spaces to exactly this length, which keeps each save in
 /// the same place on disk (#48), and fits in one 4 KiB SQLite page, so a
@@ -147,10 +147,22 @@ pub const MAX_BLOCK_EVENTS: usize = 100_000;
 pub const MAX_HISTORY_ENTRIES: usize = 10_000;
 
 /// What the service remembers between runs, apart from blocklists.
+///
+/// It may gain fields, so outside this crate it is built from
+/// [`Settings::default`] and then changed field by field.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct Settings {
     /// The preset a new session starts with unless the user picks another.
     pub default_preset: PomodoroPreset,
+    /// Whether the next strict sessions also end Task Manager and the
+    /// service management tools (T-5.6). Off by default, and off when read
+    /// from settings stored before it existed. A strict session reads it
+    /// when it starts and keeps that value in its snapshot
+    /// ([`BoundSnapshot::block_system_tools`]), so a change applies to later
+    /// sessions only.
+    #[serde(default)]
+    pub block_system_tools: bool,
 }
 
 /// A session that ended, as kept in the history.
@@ -244,10 +256,10 @@ impl TargetKind {
 /// session: the id of the blocklist it enforces (#49), who started it and
 /// when (T-2.7), as [`Store::save_bound_snapshot`] writes them.
 ///
-/// Every field but `state` is `None` when the snapshot has no session, and
-/// may be `None` for a session too: a snapshot saved by
-/// [`Store::save_snapshot`], or by a build before T-2.5 (no id) or T-2.7 (no
-/// starter, no start time), has none of them.
+/// Every field but `state` is `None` (or `false`) when the snapshot has no
+/// session, and may be `None` for a session too: a snapshot saved by
+/// [`Store::save_snapshot`], or by a build before T-2.5 (no id), T-2.7 (no
+/// starter, no start time) or T-5.6 (no system tools), has none of them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BoundSnapshot {
     /// The engine's snapshot.
@@ -261,6 +273,11 @@ pub struct BoundSnapshot {
     /// When the session started, by the wall clock, for its history entry.
     /// Kept to the millisecond, rounded down.
     pub started_at: Option<SystemTime>,
+    /// Whether the session also ends Task Manager and the service
+    /// management tools: [`Settings::block_system_tools`] as it was when the
+    /// session started (T-5.6). Stored only when true, so a snapshot with
+    /// it off is what it was before T-5.6; read as false when absent.
+    pub block_system_tools: bool,
 }
 
 /// Who started a session, as a [`BoundSnapshot`] keeps them.
@@ -835,8 +852,8 @@ impl Store {
     /// (#49), who started it and when (T-2.7).
     ///
     /// Those are written inside the snapshot's own value, as the fields
-    /// `blocklist_id`, `owner_sid`, `owner_session_id` and `started_at_ms`
-    /// next to `session`, so all are saved by the same write and can never
+    /// `blocklist_id`, `owner_sid`, `owner_session_id`, `started_at_ms` and
+    /// `block_system_tools` (only when true) next to `session`, so all are saved by the same write and can never
     /// disagree; only the blocklist's id is stored, never the blocklist.
     /// [`Store::load_snapshot`] still reads the [`EngineState`], which skips
     /// them. Otherwise it is [`Store::save_snapshot`]: `Ok` means it is on
@@ -846,8 +863,9 @@ impl Store {
     /// # Errors
     ///
     /// [`StoreError::InvalidRecord`] if the blocklist id or the owner's SID
-    /// isn't valid, if the start time doesn't fit, or if any of them is
-    /// given for a snapshot with no session; nothing is stored. Otherwise
+    /// isn't valid, if the start time doesn't fit, or if any of them, or
+    /// `block_system_tools` on, is given for a snapshot with no session;
+    /// nothing is stored. Otherwise
     /// those of [`Store::save_snapshot`].
     pub fn save_bound_snapshot(&mut self, snapshot: &BoundSnapshot) -> Result<(), StoreError> {
         let invalid = |what| Err(StoreError::InvalidRecord { what });
@@ -870,12 +888,16 @@ impl Store {
             },
             None => None,
         };
+        if snapshot.block_system_tools && idle {
+            return invalid("system tools");
+        }
         let slot = SnapshotSlot {
             state: &snapshot.state,
             blocklist_id: snapshot.blocklist_id.as_deref(),
             owner_sid: snapshot.owner.as_ref().map(|owner| owner.sid.as_str()),
             owner_session_id: snapshot.owner.as_ref().map(|owner| owner.session_id),
             started_at_ms,
+            block_system_tools: snapshot.block_system_tools,
         };
         self.save_snapshot_json(encode(&slot, "engine snapshot")?)
     }
@@ -959,8 +981,9 @@ impl Store {
     ///
     /// Those of [`Store::load_snapshot`], and [`StoreError::Corrupt`] if the
     /// id isn't a valid blocklist id, the owner's SID isn't a SID, the owner
-    /// is half stored, the start time is out of range, or any of them comes
-    /// with no session.
+    /// is half stored, the start time is out of range, `block_system_tools`
+    /// isn't a boolean, or any of them (`block_system_tools` on) comes with
+    /// no session.
     pub fn load_bound_snapshot(&self) -> Result<Option<BoundSnapshot>, StoreError> {
         let Some(json) = self.load_snapshot_json()? else {
             return Ok(None);
@@ -975,7 +998,8 @@ impl Store {
         let has_any = binding.blocklist_id.is_some()
             || binding.owner_sid.is_some()
             || binding.owner_session_id.is_some()
-            || binding.started_at_ms.is_some();
+            || binding.started_at_ms.is_some()
+            || binding.block_system_tools;
         if state.is_idle() && has_any {
             return Err(corrupt());
         }
@@ -1000,6 +1024,7 @@ impl Store {
             blocklist_id: binding.blocklist_id,
             owner,
             started_at,
+            block_system_tools: binding.block_system_tools,
         }))
     }
 
@@ -1053,6 +1078,15 @@ struct SnapshotSlot<'a> {
     /// When the session started, in milliseconds since the Unix epoch.
     #[serde(skip_serializing_if = "Option::is_none")]
     started_at_ms: Option<i64>,
+    /// Whether the session ends the system tools; written only when true.
+    #[serde(skip_serializing_if = "is_false")]
+    block_system_tools: bool,
+}
+
+/// Whether `value` is false, so that serde leaves an off flag out.
+/// Serde's `skip_serializing_if` passes the field by reference.
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// The binding read back from the snapshot's slot; every other field is
@@ -1071,6 +1105,10 @@ struct SlotBinding {
     /// When the session started, in milliseconds since the Unix epoch.
     #[serde(default)]
     started_at_ms: Option<i64>,
+    /// Whether the session ends the system tools: false when absent, and
+    /// anything but a JSON boolean (`null` included) is corrupt.
+    #[serde(default)]
+    block_system_tools: bool,
 }
 
 /// `target` cut to at most [`MAX_BLOCK_EVENT_TARGET_LEN`] bytes, on a
@@ -2094,6 +2132,7 @@ mod tests {
             blocklist_id: blocklist_id.map(str::to_owned),
             owner: None,
             started_at: None,
+            block_system_tools: false,
         }
     }
 
@@ -2111,6 +2150,7 @@ mod tests {
                     .checked_add(Duration::from_millis(1_800_000_000_123))
                     .expect("in range"),
             ),
+            block_system_tools: true,
         }
     }
 
@@ -2165,7 +2205,7 @@ mod tests {
             .expect("reads");
         assert!(
             json.trim_end().ends_with(
-                r#""blocklist_id":"work","owner_sid":"S-1-5-21-1-2-3-1001","owner_session_id":4,"started_at_ms":1800000000123}"#
+                r#""blocklist_id":"work","owner_sid":"S-1-5-21-1-2-3-1001","owner_session_id":4,"started_at_ms":1800000000123,"block_system_tools":true}"#
             ),
             "{json}"
         );
@@ -2190,11 +2230,12 @@ mod tests {
             owner_session_id: Some(u32::MAX),
             // Longer than any time Windows can hold.
             started_at_ms: Some(i64::MIN),
+            block_system_tools: true,
         };
         let json = encode(&slot, "engine snapshot").expect("encodes");
         assert_eq!(
             json.len(),
-            552,
+            578,
             "the figure in MAX_SNAPSHOT_BYTES's documentation"
         );
         assert!(json.len() <= MAX_SNAPSHOT_BYTES);
@@ -2271,12 +2312,15 @@ mod tests {
         let mut idle_with_owner = bound_in_full(idle.clone());
         idle_with_owner.blocklist_id = None;
         idle_with_owner.started_at = None;
-        let mut idle_with_start = bound_to(idle, None);
+        let mut idle_with_start = bound_to(idle.clone(), None);
         idle_with_start.started_at = Some(SystemTime::UNIX_EPOCH);
+        let mut idle_with_system_tools = bound_to(idle, None);
+        idle_with_system_tools.block_system_tools = true;
         for (snapshot, what) in [
             (bad_owner, "owner"),
             (idle_with_owner, "owner"),
             (idle_with_start, "start time"),
+            (idle_with_system_tools, "system tools"),
         ] {
             let result = store.save_bound_snapshot(&snapshot);
             assert!(
@@ -2306,6 +2350,10 @@ mod tests {
             format!(r#"{{{session},"owner_sid":"S-1-5-21-1-2-3-1001","owner_session_id":-1}}"#),
             format!(r#"{{{session},"started_at_ms":"yesterday"}}"#),
             format!(r#"{{{session},"started_at_ms":{}}}"#, i64::MAX),
+            r#"{"session":null,"block_system_tools":true}"#.to_owned(),
+            format!(r#"{{{session},"block_system_tools":null}}"#),
+            format!(r#"{{{session},"block_system_tools":1}}"#),
+            format!(r#"{{{session},"block_system_tools":"true"}}"#),
         ] {
             let padded = format!("{json:<width$}", width = MAX_SNAPSHOT_BYTES);
             store
