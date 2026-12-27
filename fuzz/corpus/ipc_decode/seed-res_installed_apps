@@ -1,0 +1,1 @@
+{"v":1,"id":"t-res-installed-apps","kind":"response","payload":{"type":"installed_apps","items":[{"name":"Steam","windows_exe":"steam.exe","path":"C:\\Program Files (x86)\\Steam\\steam.exe","running":true}],"next_offset":20}}

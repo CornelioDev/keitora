@@ -1,0 +1,3 @@
+# Fuzz seeds are inputs, byte for byte: Git never converts their line endings
+# or diffs them as text, whatever bytes they hold.
+corpus/** binary

@@ -26,17 +26,19 @@ This document explains how Keitora is put together and why. Decisions are record
 
 ## Crates and packages
 
-| Unit              | Kind           | Responsibility                                                                    | May depend on                                                                                    |
-| ----------------- | -------------- | --------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| `keitora-core`    | Rust lib       | Domain model, pomodoro state machine, site/app rule matching, strict-mode policy  | `serde`, `thiserror`, `chrono`                                                                   |
-| `keitora-ipc`     | Rust lib       | Protocol types, versioning, line-delimited JSON framing                           | `keitora-core`, `serde`                                                                          |
-| `keitora-sys`     | Rust lib       | Safe wrappers around Win32 calls, one per call; the only crate with `unsafe` code | `windows-sys`                                                                                    |
-| `keitora-service` | Rust bin + lib | Windows service, persistence, process monitor, pipe server, browser policies      | `keitora-core`, `keitora-ipc`, `keitora-sys`, `windows-service`, `rusqlite`, `tokio`, `tracing`  |
-| `keitora-nmh`     | Rust bin       | Native messaging host: stdin/stdout ⇄ pipe                                        | `keitora-ipc`; `keitora-sys` when it needs a Win32 call                                          |
-| `apps/desktop`    | Tauri app      | UI; `src-tauri` forwards commands to the pipe and events to the frontend          | `keitora-core`, `keitora-ipc`, `tauri`, `tauri-specta`; `keitora-sys` when it needs a Win32 call |
-| `extension`       | TS             | Applies site rules with `declarativeNetRequest`, shows the block page             | —                                                                                                |
+| Unit              | Kind           | Responsibility                                                                                                                                                                      | May depend on                                                                                    |
+| ----------------- | -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| `keitora-core`    | Rust lib       | Domain model, pomodoro state machine, site/app rule matching, strict-mode policy                                                                                                    | `serde`, `thiserror`, `chrono`                                                                   |
+| `keitora-ipc`     | Rust lib       | Protocol types, versioning, line-delimited JSON framing                                                                                                                             | `keitora-core`, `serde`                                                                          |
+| `keitora-sys`     | Rust lib       | Safe wrappers around Win32 calls, one per call; the only crate with `unsafe` code                                                                                                   | `windows-sys`                                                                                    |
+| `keitora-service` | Rust bin + lib | Windows service, persistence, process monitor, pipe server, browser policies                                                                                                        | `keitora-core`, `keitora-ipc`, `keitora-sys`, `windows-service`, `rusqlite`, `tokio`, `tracing`  |
+| `keitora-nmh`     | Rust bin + lib | Native messaging host: stdin/stdout ⇄ pipe. Its library, `keitora_nmh_lib`, holds the browser's framing and the routing, which build without Windows so the fuzz targets reach them | `keitora-ipc`; in the binary only, `keitora-sys` when it needs a Win32 call, and `tokio`         |
+| `apps/desktop`    | Tauri app      | UI; `src-tauri` forwards commands to the pipe and events to the frontend                                                                                                            | `keitora-core`, `keitora-ipc`, `tauri`, `tauri-specta`; `keitora-sys` when it needs a Win32 call |
+| `extension`       | TS             | Applies site rules with `declarativeNetRequest`, shows the block page                                                                                                               | —                                                                                                |
 
 Dependencies only point downwards in this table. `keitora-core` never depends on anything platform-specific, which keeps it testable and reusable on Android and iOS later (via `uniffi`).
+
+The parsers that read untrusted bytes are fuzzed with `cargo-fuzz`: the targets live in `fuzz/`, a Cargo workspace of its own outside this table, built with a pinned nightly toolchain and run by `.github/workflows/fuzz.yml` ([ADR-0034](adr/0034-fuzzing-with-cargo-fuzz.md)).
 
 Every crate but `keitora-sys` has `#![forbid(unsafe_code)]`: a Win32 call that the standard library or a vetted crate doesn't offer gets a safe wrapper in `keitora-sys` ([ADR-0012](adr/0012-isolate-unsafe-code-in-keitora-sys.md)).
 

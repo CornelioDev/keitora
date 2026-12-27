@@ -1,0 +1,1 @@
+{"v":1,"id":"t-req-list-blocklists","kind":"request","payload":{"type":"list_blocklists","page":{"offset":0,"limit":50}}}

@@ -1,0 +1,1 @@
+{"v":1,"id":"t-res-blocklist","kind":"response","payload":{"type":"blocklist","blocklist":{"id":"work","name":"Work","color":"#3366ff","targets":[{"kind":"site","pattern":"youtube.com"},{"kind":"app","name":"Steam","ids":{"windows_exe":"steam.exe"}}],"exceptions":["music.youtube.com"],"block_during_breaks":false}}}

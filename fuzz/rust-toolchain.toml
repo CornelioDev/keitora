@@ -1,0 +1,10 @@
+# cargo-fuzz needs a nightly toolchain (`-Zsanitizer`, `-Cpasses`), so the
+# fuzz workspace pins a dated one; rustup picks it inside fuzz/, and the
+# root's 1.99.1 everywhere else. ADR-0034 says when to move it.
+#
+# To upgrade: change `channel` to a newer `nightly-YYYY-MM-DD`, run each
+# target for a minute (`just fuzz <target> 60`), and change
+# .github/workflows/fuzz.yml, which installs the same one, in the same change.
+[toolchain]
+channel = "nightly-2026-12-15"
+profile = "minimal"

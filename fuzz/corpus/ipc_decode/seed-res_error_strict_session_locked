@@ -1,0 +1,1 @@
+{"v":1,"id":"t-res-error-strict-session-locked","kind":"response","payload":{"type":"error","error":{"code":"strict_session_locked","reason":"until_timer_ends"}}}

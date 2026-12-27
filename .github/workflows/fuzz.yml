@@ -1,0 +1,127 @@
+# Fuzzing with cargo-fuzz (T-5.9, ADR-0034): each target in fuzz/ runs for a
+# minute on pull requests that change what it reaches, and for ten minutes
+# every night. CONTRIBUTING.md ("Fuzzing") says how to run one locally and how
+# to reproduce what this finds.
+#
+# Not a required check: the `paths` filter means most pull requests never run
+# it, and a required check that doesn't run keeps a merge waiting forever.
+# A failure here is still a bug to fix before merging.
+#
+# Every action is pinned to a full commit hash, with its version in a comment,
+# as in ci.yml. cargo-fuzz has no prebuilt binary that install-action knows,
+# so it is built with `cargo install --locked` at the version below, which
+# changes by hand along with the one in CONTRIBUTING.md.
+
+name: Fuzz
+
+on:
+  # Never `pull_request_target`: that one runs with the repository's secrets and
+  # write access on code from a fork.
+  pull_request:
+    branches: [main]
+    paths:
+      - "crates/keitora-core/**"
+      - "crates/keitora-ipc/**"
+      - "crates/keitora-nmh/**"
+      - "fuzz/**"
+      - ".github/workflows/fuzz.yml"
+  schedule:
+    # Every night at 03:17 UTC, on `main`.
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  fuzz:
+    name: fuzz ${{ matrix.target }}
+    # libFuzzer is most reliable on Linux, and every target builds there:
+    # none of them reaches Windows code (fuzz/Cargo.toml).
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      # One target's crash doesn't stop the others.
+      fail-fast: false
+      matrix:
+        include:
+          - target: ipc_frame_reader
+            dict: ipc
+          - target: ipc_decode
+            dict: ipc
+          - target: nmh_from_browser
+            dict: ipc
+          - target: core_site_matcher
+            dict: site
+    env:
+      TARGET: ${{ matrix.target }}
+      DICT: dict/${{ matrix.dict }}.dict
+      # A minute for a pull request, ten minutes otherwise (nightly or by hand).
+      SECONDS_TO_RUN: ${{ github.event_name == 'pull_request' && '60' || '600' }}
+    defaults:
+      run:
+        # rustup picks the nightly of fuzz/rust-toolchain.toml in this folder.
+        working-directory: fuzz
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # With no version given, rustup reads fuzz/rust-toolchain.toml.
+      - name: Install the nightly toolchain
+        run: rustup toolchain install
+
+      - name: Install cargo-fuzz
+        run: cargo install cargo-fuzz --locked --version 0.13.2
+
+      # cargo-fuzz has no `--locked`, so this fails first if fuzz/Cargo.lock
+      # doesn't match fuzz/Cargo.toml, instead of letting the build update it.
+      - name: Check that fuzz/Cargo.lock is up to date
+        run: cargo metadata --locked --format-version 1 > /dev/null
+
+      # `-malloc_limit_mb=64` makes any single allocation over 64 MiB a crash:
+      # the parsers allocate at most a frame, 8 MiB, whatever the input says.
+      # `-timeout=10` makes an input that takes over 10 s a crash.
+      - name: Fuzz for ${{ env.SECONDS_TO_RUN }} seconds
+        run: >-
+          cargo fuzz run "$TARGET" --
+          -max_total_time="$SECONDS_TO_RUN"
+          -dict="$DICT"
+          -malloc_limit_mb=64
+          -timeout=10
+
+      # Each input that crashed is shrunk to a smaller one that still crashes,
+      # written next to it as `minimized-from-…`. A failure to shrink one
+      # leaves the original, so it doesn't stop the others.
+      - name: Minimize what crashed
+        if: failure()
+        run: |
+          for input in artifacts/"$TARGET"/*; do
+            [ -f "$input" ] || continue
+            cargo fuzz tmin "$TARGET" "$input" -- -runs=10000 || echo "::warning::couldn't minimize $input"
+          done
+
+      - name: Upload what crashed
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-artifacts-${{ matrix.target }}
+          path: fuzz/artifacts/${{ matrix.target }}/
+          if-no-files-found: ignore
+          retention-days: 30
+
+      # The nightly corpus, shrunk to the inputs that each cover something the
+      # others don't, for a maintainer to pick new seeds from.
+      - name: Minimize the corpus
+        if: success() && github.event_name != 'pull_request'
+        run: cargo fuzz cmin "$TARGET"
+
+      - name: Upload the corpus
+        if: success() && github.event_name != 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-corpus-${{ matrix.target }}
+          path: fuzz/corpus/${{ matrix.target }}/
+          retention-days: 14

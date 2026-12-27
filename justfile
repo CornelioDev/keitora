@@ -163,3 +163,15 @@ coverage-desktop:
 coverage-extension:
     pnpm --dir extension install --frozen-lockfile
     pnpm --dir extension test:coverage
+
+# Not part of `check`, which stays the fast gate: this needs the nightly toolchain of
+# fuzz/rust-toolchain.toml and cargo-fuzz, and runs for as long as it is told. CI runs
+# every target in .github/workflows/fuzz.yml. On Windows, the AddressSanitizer runtime
+# of Visual Studio must be on PATH (CONTRIBUTING.md, "Fuzzing"). `-malloc_limit_mb=64`
+# makes one allocation over 64 MiB a crash; `-timeout=10` does the same for an input
+# that takes over 10 seconds. The site matcher has a dictionary of its own.
+
+# Fuzz one target of fuzz/fuzz_targets for `seconds` (default 60), as CI does
+[working-directory("fuzz")]
+fuzz target seconds="60":
+    cargo fuzz run {{ target }} -- -max_total_time={{ seconds }} -dict=dict/{{ if target == "core_site_matcher" { "site" } else { "ipc" } }}.dict -malloc_limit_mb=64 -timeout=10

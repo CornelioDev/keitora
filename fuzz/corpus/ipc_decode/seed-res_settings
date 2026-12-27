@@ -1,0 +1,1 @@
+{"v":1,"id":"t-res-settings","kind":"response","payload":{"type":"settings","settings":{"default_preset":{"focus_min":25,"short_break_min":5,"long_break_min":15,"cycles":4}}}}

@@ -34,3 +34,11 @@ indent_size = 4
 # Windows batch files keep CRLF (see .gitattributes).
 [*.{bat,cmd}]
 end_of_line = crlf
+
+# Fuzz seeds are inputs, byte for byte, often with no final newline and with
+# bytes that aren't UTF-8 (see fuzz/.gitattributes).
+[fuzz/corpus/**]
+charset = unset
+end_of_line = unset
+insert_final_newline = unset
+trim_trailing_whitespace = unset
