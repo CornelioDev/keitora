@@ -46,5 +46,10 @@ body:
     id: logs
     attributes:
       label: Logs
-      description: Relevant lines from `%ProgramData%\Keitora\logs` (in development builds, `%LOCALAPPDATA%\Keitora-dev\logs`). Remove anything private.
+      description: |
+        Relevant lines from Keitora's newest log. Only administrators can read it. To copy its last 200 lines, open **Terminal** or **PowerShell** with **Run as administrator** and run:
+
+        `Get-ChildItem "$env:ProgramData\Keitora\logs\*.log" | Sort-Object LastWriteTime | Select-Object -Last 1 | Get-Content -Tail 200 -Encoding UTF8 | Set-Clipboard`
+
+        Then paste them here, and remove anything private. Please don't open that folder in File Explorer: its **Continue** button changes who has access to it. Development builds write to `%LOCALAPPDATA%\Keitora-dev\logs`.
       render: text
