@@ -69,7 +69,7 @@ pub trait LaunchAtLogin: Send + Sync + 'static {
     fn set_enabled(&self, enabled: bool) -> Result<(), LaunchAtLoginError>;
 }
 
-/// The app's real backend: the value `name` of this user's [`RUN_KEY`], which
+/// The app's real backend: the value `name` of this user's `Run` key, which
 /// starts `program` with [`LAUNCH_AT_LOGIN_ARG`].
 ///
 /// It never reads nor writes `HKEY_LOCAL_MACHINE`, whose entries start a
