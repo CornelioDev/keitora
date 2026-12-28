@@ -24,6 +24,7 @@ Requirements (Windows 10 or 11):
 - [`just`](https://github.com/casey/just) 1.59.0, [`cargo-deny`](https://github.com/EmbarkStudios/cargo-deny) 0.20.2 and [`lefthook`](https://github.com/evilmartians/lefthook) 2.2.2.
 - [`cargo-llvm-cov`](https://github.com/taiki-e/cargo-llvm-cov) 0.9.1, only for `just coverage`: `cargo install cargo-llvm-cov --locked --version 0.9.1`. The `llvm-tools` component it needs comes with the pinned toolchain.
 - [`tauri-driver`](https://v2.tauri.app/develop/tests/webdriver/) 2.2.0, only for `just e2e`: `cargo install tauri-driver --locked --version 2.2.0`.
+- The [.NET SDK](https://dotnet.microsoft.com/download) 8 or later, only for `just msi`. It runs WiX, which `just msi` gets from nuget.org in the version `installer/.config/dotnet-tools.json` pins ([Building the MSI](#building-the-msi)).
 - [`cargo-fuzz`](https://github.com/rust-fuzz/cargo-fuzz) 0.13.2 and the nightly toolchain of `fuzz/rust-toolchain.toml`, only for `just fuzz` ([Fuzzing](#fuzzing)).
 
 CI installs these same versions of `just`, `cargo-deny`, `cargo-llvm-cov` and `tauri-driver` ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)), and of `cargo-fuzz` ([`.github/workflows/fuzz.yml`](.github/workflows/fuzz.yml)); change them there and here together. CI doesn't use `lefthook`, so this list is what pins its version.
@@ -157,6 +158,27 @@ After the specs it stops what it started, the app with them, and deletes the fol
 - A terminal that isn't elevated (not "Run as administrator"). msedgedriver asks WebView2 for its DevTools port through the `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` environment variable, and WebView2 ignored it on CI, where jobs run elevated: no session starts, with "DevToolsActivePort file doesn't exist". CI sets WebView2's `AdditionalBrowserArguments` policy for `keitora-desktop.exe` instead ([`ci.yml`](.github/workflows/ci.yml)); don't set it on your own machine, where it would apply to every run of the app.
 - A desktop session you leave alone while they run: they drive the app's own window, which opens at its default size, through WebDriver, without moving the mouse or typing system-wide.
 
+### Building the MSI
+
+The installer is one MSI made with [WiX](https://wixtoolset.org) 6 ([ADR-0035](docs/adr/0035-msi-with-wix-and-the-service-s-own-custom-actions.md)): its source is [`installer/keitora.wxs`](installer/keitora.wxs), and its few messages of its own, each in English and Spanish, are in `installer/messages.wxl`. It needs the extension's id in the Chrome Web Store and in Edge Add-ons, for the [native messaging manifests](installer/nmh/README.md). For a test, any 32 letters from `a` to `p` do, in PowerShell:
+
+```powershell
+$env:KEITORA_CHROME_EXTENSION_ID = 'a' * 32
+$env:KEITORA_EDGE_EXTENSION_ID = 'b' * 32
+just msi
+```
+
+It checks the ids first, then builds the release programs and `target\msi\keitora-<version>-x64.msi`, and runs WiX's validation on it. It refuses to run with `RUSTFLAGS` set, which would replace the static C runtime of `.cargo/config.toml`. `just check` doesn't build it.
+
+To test it without installing anything, with the same ids still set:
+
+```powershell
+$env:KEITORA_TEST_MSI = (Get-Item target\msi\keitora-*-x64.msi).FullName
+cargo test --locked -p keitora-service --test acceptance_t6_1_msi -- --test-threads=1 --nocapture
+```
+
+With `KEITORA_TEST_MSI_INSTALL=1` as well, and elevated, the tests install and uninstall it for real, planting folders in `C:\ProgramData` and policies in `HKEY_LOCAL_MACHINE`: **only on a computer that is thrown away**, as CI's `Installer` job does. If an installation fails, `msiexec /i <msi> /l*v install.log` writes a log; search it for `return value 3`.
+
 ### Fuzzing
 
 The parsers that read untrusted bytes have fuzz targets, run with [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) and libFuzzer ([ADR-0034](docs/adr/0034-fuzzing-with-cargo-fuzz.md)). They live in [`fuzz/`](fuzz/), a Cargo workspace of its own with its own `Cargo.lock` and a pinned nightly toolchain in `fuzz/rust-toolchain.toml`; `just check` never builds them.
@@ -187,7 +209,7 @@ On Windows, cargo-fuzz only links with AddressSanitizer, whose runtime, `clang_r
 
 ### Manual strict-mode tests
 
-[docs/strict-mode-tests.md](docs/strict-mode-tests.md) is a checklist run by hand, before every release, on a test machine or virtual machine with the installed service: one case or more per row of the [threat model](docs/threat-model.md#strict-mode-bypass-attempts-and-defenses)'s bypass table, each trying to get out of a strict session. It says how to install the service by hand until the MSI exists, and how to put the machine back afterwards. A pull request that changes a row of that table changes its cases too.
+[docs/strict-mode-tests.md](docs/strict-mode-tests.md) is a checklist run by hand, before every release, on a test machine or virtual machine with the installed service: one case or more per row of the [threat model](docs/threat-model.md#strict-mode-bypass-attempts-and-defenses)'s bypass table, each trying to get out of a strict session. It says how to install Keitora, and how to put the machine back afterwards. A pull request that changes a row of that table changes its cases too.
 
 ### Adding shadcn-vue components
 
@@ -306,6 +328,7 @@ gh pr merge <number> --squash --delete-branch --author-email <email>
 | `npm dependencies` | `pnpm audit` of every npm dependency, development ones included | `just npm-dependencies` |
 | `Acceptance tests` | [The rule below](#acceptance-tests-change-only-in-test-commits); pull requests only | `just check-acceptance-tests origin/main` |
 | `Desktop end-to-end` | [The desktop app's end-to-end tests](#end-to-end-tests-of-the-desktop-app) | `just e2e` |
+| `Installer` | [Builds the MSI](#building-the-msi), tests it, and installs and uninstalls it | `just msi`, then the MSI's tests without installing |
 | `Analyze (rust)`, `Analyze (javascript-typescript)`, `Upload (…)` | [CodeQL](#security-checks) | Nothing to run |
 
 `npm dependencies` isn't part of `just check` because a new advisory can fail it with no change in the repository. `just npm-dependencies` runs `just npm-audit`, which exits with 0 when there are no advisories of severity low or above, 1 when there are (each is listed), and 2 when it can't tell, such as with the registry down, which is never a pass. It can't tell a registry that wrongly replies `{}` from one with no advisories, because that is the normal reply, and pnpm silently drops an advisory whose severity is missing or unknown.
@@ -316,7 +339,7 @@ gh pr merge <number> --squash --delete-branch --author-email <email>
 
 [`.github/workflows/fuzz.yml`](.github/workflows/fuzz.yml) runs each [fuzz target](#fuzzing) for a minute, on Linux, on pull requests that change `keitora-core`, `keitora-ipc`, `keitora-nmh`, `fuzz/` or the workflow itself, and for ten minutes every night. It is not a required check, since most pull requests never run it, but a crash it finds is a bug to fix before merging.
 
-The checks in the table, with the `DCO` app's, are required to merge (`Desktop end-to-end` once the maintainer adds it to the `main` ruleset), and a branch must be up to date with `main`. So a new advisory can block every merge until a pull request updates the package or ignores the advisory by ID. To ignore one, add its GHSA ID to `auditConfig.ignoreGhsas` in the `pnpm-workspace.yaml` of the project it affects, with a reason and a review date next to it, and to the list in [`scripts/check-npm-audit.spec.mjs`](scripts/check-npm-audit.spec.mjs). No tool enforces the review date, so it needs someone to look at it.
+The checks in the table, with the `DCO` app's, are required to merge (`Desktop end-to-end` and `Installer` once the maintainer adds them to the `main` ruleset), and a branch must be up to date with `main`. So a new advisory can block every merge until a pull request updates the package or ignores the advisory by ID. To ignore one, add its GHSA ID to `auditConfig.ignoreGhsas` in the `pnpm-workspace.yaml` of the project it affects, with a reason and a review date next to it, and to the list in [`scripts/check-npm-audit.spec.mjs`](scripts/check-npm-audit.spec.mjs). No tool enforces the review date, so it needs someone to look at it.
 
 ### What CI proves
 
