@@ -2,8 +2,9 @@
 
 //! Browser policies (T-5.1): the values the service sets in the registry
 //! while a session blocks a website, so that Chrome, Edge and Brave can't
-//! open a window the extension doesn't run in, inspect the extension, or
-//! talk to a native messaging host a user installed (#238, #266, #269).
+//! open a window the extension doesn't run in, add a profile without it,
+//! inspect the extension, or talk to a native messaging host a user installed
+//! (#238, #266, #269, #274).
 //!
 //! # The session values
 //!
@@ -16,6 +17,8 @@
 //! | `Microsoft\Edge` | `InPrivateModeAvailability` | 1 | no InPrivate window |
 //! | `BraveSoftware\Brave` | `TorDisabled` | 1 | no private window with Tor |
 //! | all three | `BrowserGuestModeEnabled` | 0 | no guest window |
+//! | `Google\Chrome`, `BraveSoftware\Brave` | `BrowserAddPersonEnabled` | 0 | no new profile, which wouldn't have the extension |
+//! | `Microsoft\Edge` | `BrowserAddProfileEnabled` | 0 | the same |
 //! | all three | `NativeMessagingUserLevelHosts` | 0 | only hosts registered under `HKEY_LOCAL_MACHINE` |
 //! | all three | `DeveloperToolsAvailability` | 0 (2 is kept) | no developer tools on force-installed extensions |
 //! | `Microsoft\Edge` | `InternetExplorerIntegrationReloadInIEModeAllowed` | 0 | no reloading a page in IE mode |
@@ -412,13 +415,15 @@ impl SessionValue {
 }
 
 /// Every session value (see the [module documentation](self)).
-const SESSION_VALUES: [SessionValue; 14] = [
+const SESSION_VALUES: [SessionValue; 17] = [
     SessionValue::exactly(r"Google\Chrome", "IncognitoModeAvailability", 1),
     SessionValue::exactly(r"Google\Chrome", "BrowserGuestModeEnabled", 0),
+    SessionValue::exactly(r"Google\Chrome", "BrowserAddPersonEnabled", 0),
     SessionValue::exactly(r"Google\Chrome", "NativeMessagingUserLevelHosts", 0),
     SessionValue::developer_tools(r"Google\Chrome"),
     SessionValue::exactly(r"Microsoft\Edge", "InPrivateModeAvailability", 1),
     SessionValue::exactly(r"Microsoft\Edge", "BrowserGuestModeEnabled", 0),
+    SessionValue::exactly(r"Microsoft\Edge", "BrowserAddProfileEnabled", 0),
     SessionValue::exactly(r"Microsoft\Edge", "NativeMessagingUserLevelHosts", 0),
     SessionValue::developer_tools(r"Microsoft\Edge"),
     SessionValue::exactly(
@@ -429,6 +434,7 @@ const SESSION_VALUES: [SessionValue; 14] = [
     SessionValue::exactly(r"BraveSoftware\Brave", "IncognitoModeAvailability", 1),
     SessionValue::exactly(r"BraveSoftware\Brave", "TorDisabled", 1),
     SessionValue::exactly(r"BraveSoftware\Brave", "BrowserGuestModeEnabled", 0),
+    SessionValue::exactly(r"BraveSoftware\Brave", "BrowserAddPersonEnabled", 0),
     SessionValue::exactly(r"BraveSoftware\Brave", "NativeMessagingUserLevelHosts", 0),
     SessionValue::developer_tools(r"BraveSoftware\Brave"),
 ];
