@@ -41,7 +41,7 @@
 //! run, usually not elevated, would create the folder and its store owned
 //! by the user, and an installed service would then refuse them.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io;
 use std::os::windows::io::AsHandle as _;
@@ -50,6 +50,7 @@ use std::path::{Path, PathBuf};
 use keitora_sys::file_system::{ItselfAccess, create_directory, file_information, open_itself};
 use keitora_sys::known_folder::program_data;
 use keitora_sys::security::{SecurityDescriptor, handle_file_security, set_dacl};
+use keitora_sys::system_information::system_windows_directory;
 
 use crate::store::is_admin_account;
 
@@ -156,6 +157,10 @@ pub enum DataDirError {
     /// Windows didn't say where its ProgramData folder is.
     #[error("couldn't find Windows' ProgramData folder")]
     ProgramData(#[source] io::Error),
+    /// The environment variable `SystemDrive`, which Windows builds the path of
+    /// its ProgramData folder with, isn't the drive Windows is on.
+    #[error("the SystemDrive environment variable isn't the drive Windows is on")]
+    SystemDrive,
     /// The environment variable of this name isn't set.
     #[error("the {0} environment variable isn't set")]
     NotSet(&'static str),
@@ -168,14 +173,29 @@ pub enum DataDirError {
 /// `%ProgramData%\Keitora`, the service's data folder. Windows says where
 /// ProgramData is ([`program_data`]), not the environment variable: the MSI's
 /// custom actions also ask, and a user may have a say in their environment
-/// (#310).
+/// (#310). Windows itself keeps the folder as `%SystemDrive%\ProgramData`, and
+/// expands it with the process's environment, so that variable must be right.
 ///
 /// # Errors
 ///
-/// [`DataDirError::ProgramData`] if Windows doesn't say.
+/// [`DataDirError::ProgramData`] if Windows doesn't say, and
+/// [`DataDirError::SystemDrive`] if `SystemDrive` isn't the drive Windows is
+/// on.
 pub fn default_data_dir() -> Result<PathBuf, DataDirError> {
+    let windows = system_windows_directory().map_err(DataDirError::ProgramData)?;
+    if !is_drive_of(std::env::var_os("SystemDrive").as_deref(), &windows) {
+        return Err(DataDirError::SystemDrive);
+    }
     let parent = program_data().map_err(DataDirError::ProgramData)?;
     Ok(parent.join(FOLDER_NAME))
+}
+
+/// Whether `drive`, such as `C:`, is the drive of the folder `windows`, such as
+/// `C:\Windows`.
+fn is_drive_of(drive: Option<&OsStr>, windows: &OsStr) -> bool {
+    let root = Path::new(windows).components().next();
+    root.zip(drive)
+        .is_some_and(|(root, drive)| root.as_os_str().eq_ignore_ascii_case(drive))
 }
 
 /// `%LOCALAPPDATA%\Keitora-dev`, console mode's data folder when no
@@ -398,6 +418,26 @@ mod tests {
             console_folder_in(Some(r"C:\Users\someone\AppData\Local".into())).expect("absolute"),
             PathBuf::from(r"C:\Users\someone\AppData\Local\Keitora-dev")
         );
+    }
+
+    #[test]
+    fn the_system_drive_must_be_the_drive_windows_is_on() {
+        let windows = OsStr::new(r"C:\Windows");
+        for (drive, right) in [
+            (Some("C:"), true),
+            (Some("c:"), true),
+            (Some("D:"), false),
+            (Some(r"C:\Users\someone"), false),
+            (Some(""), false),
+            (None, false),
+        ] {
+            assert_eq!(
+                is_drive_of(drive.map(OsStr::new), windows),
+                right,
+                "{drive:?}"
+            );
+        }
+        default_data_dir().expect("this process's is right");
     }
 
     #[test]

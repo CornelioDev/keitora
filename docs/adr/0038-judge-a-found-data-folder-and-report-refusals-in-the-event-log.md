@@ -27,7 +27,7 @@ The reviews of T-5.1, T-5.3 and T-6.1 left gaps that the first beta shouldn't ha
 - **Two errors go to Windows' event log**, `Application`, with the source `Keitora`: why `--prepare-install` failed, and why the service under the Service Control Manager refused its data folder. The text is the refusal's own, with the folder and what to do. A failure to write it changes nothing, and the service writes it on a thread of its own.
   - **The source isn't registered.** Event Viewer shows a notice that it doesn't know the event, and then our text. In exchange there is no message file and no registry key to install or leave behind.
   - Clients still get `internal`: no new error code.
-- **Windows says where ProgramData is** (`SHGetKnownFolderPath`), for the service and the installer's modes. Console mode's folder is still `%LOCALAPPDATA%\Keitora-dev`.
+- **Windows says where ProgramData is** (`SHGetKnownFolderPath`), for the service and the installer's modes. Windows builds that path with the process's own `SystemDrive`, as we saw on Windows 11, so they refuse to go on unless it is the drive Windows is on. Console mode's folder is still `%LOCALAPPDATA%\Keitora-dev`.
 - **Two more session values**: `BrowserAddPersonEnabled = 0` (Chrome, Brave) and `BrowserAddProfileEnabled = 0` (Edge).
 
 ## Alternatives considered

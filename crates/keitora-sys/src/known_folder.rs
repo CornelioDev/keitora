@@ -18,8 +18,10 @@ const MAX_PATH_UNITS: usize = 32_768;
 /// The folder of the data that programs share between users, usually
 /// `C:\ProgramData`, from `SHGetKnownFolderPath` with `FOLDERID_ProgramData`.
 ///
-/// Unlike the environment variable `ProgramData`, whoever starts the process
-/// can't change it.
+/// Windows doesn't read the environment variable `ProgramData` for it. It does
+/// read `SystemDrive`: the folder is kept in the registry as
+/// `%SystemDrive%\ProgramData` (seen on Windows 11). So a caller that doesn't
+/// trust its environment must check that variable.
 ///
 /// # Errors
 ///
