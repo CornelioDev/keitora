@@ -34,7 +34,10 @@
 //! The installer asks the same of a folder it finds
 //! ([`StoreFiles::hold_trusted`], #308), but must know whether what is wrong
 //! may pass: it moves an untrusted folder aside, and never one it couldn't
-//! read because another program was using it.
+//! read because another program was using it. It also puts up with write access
+//! for an administrator's own account, which Explorer gives to one who clicks
+//! "Continue" to open the folder: moving the folder would lose the user's
+//! history from sight, and securing the folder takes that access back.
 //!
 //! The decisions themselves are pure ([`check_security`], `judge_folder`
 //! and `judge_file`): they read an owner's SID, a DACL's bytes and a file's
@@ -48,6 +51,7 @@ use std::os::windows::io::AsHandle as _;
 use std::path::{Path, PathBuf};
 
 use keitora_sys::file_system::{FileInformation, ItselfAccess, file_information, open_itself};
+use keitora_sys::local_group::administrators;
 use keitora_sys::security::{FileSecurity, handle_file_security};
 
 use super::DB_FILE_NAME;
@@ -62,6 +66,23 @@ const ADMINISTRATORS: &str = "S-1-5-32-544";
 /// gets write access to the data folder (`crate::data_dir::DATA_DIR_DACL`),
 /// so no other one needs to be trusted (#177).
 const ADMIN_ACCOUNTS: [&str; 2] = [SYSTEM, ADMINISTRATORS];
+
+/// `Everyone`.
+const EVERYONE: &str = "S-1-1-0";
+
+/// `Authenticated Users`.
+const AUTHENTICATED_USERS: &str = "S-1-5-11";
+
+/// `BUILTIN\Users`.
+const USERS: &str = "S-1-5-32-545";
+
+/// The groups that hold every user. They never count as an administrator, not
+/// even if someone made them members of Administrators.
+const EVERY_USER: [&str; 3] = [EVERYONE, AUTHENTICATED_USERS, USERS];
+
+/// The accounts and groups that `SYSTEM` acts as, so that an ACE that denies
+/// something to one of them denies it to the service.
+const SERVICE_IDENTITIES: [&str; 4] = [SYSTEM, ADMINISTRATORS, EVERYONE, AUTHENTICATED_USERS];
 
 /// Every access right that changes a file, its attributes, its security or
 /// whether it exists: `FILE_WRITE_DATA`, `FILE_APPEND_DATA`,
@@ -241,9 +262,14 @@ impl StoreFiles {
     }
 
     /// Holds and checks the data folder and the store's files, as
-    /// [`StoreFiles::hold`] and [`StoreFiles::check`], for the installer: `None`
-    /// if the service would refuse them for good. The files are only opened
-    /// once the folder passes, so no other account can swap them meanwhile.
+    /// [`StoreFiles::hold`] and [`StoreFiles::check`], for the installer:
+    /// `Ok(Err(_))` if they are untrusted for good, with the reason. The files are
+    /// only opened once the folder passes, so no other account can swap them
+    /// meanwhile.
+    ///
+    /// Unlike the service, it lets the direct members of this computer's
+    /// Administrators group write them ([`allowing_administrators`]). Whoever
+    /// keeps them must secure them, and then [`StoreFiles::check`] them.
     ///
     /// A store file whose DACL keeps `SYSTEM` and Administrators from reading
     /// it is refused for good too, though the service only sees that it can't
@@ -252,27 +278,39 @@ impl StoreFiles {
     /// # Errors
     ///
     /// What couldn't be opened or read for another reason, which may pass, such
-    /// as a program that has it open without sharing it.
-    pub(crate) fn hold_trusted(data_dir: &Path) -> Result<Option<Self>, HoldError> {
-        let unreadable = |_| HoldError {
+    /// as a program that has it open without sharing it, or a list of
+    /// administrators that Windows doesn't give.
+    pub(crate) fn hold_trusted(data_dir: &Path) -> Result<Result<Self, Distrust>, HoldError> {
+        let failed = |source| HoldError {
             path: data_dir.to_path_buf(),
-            source: io::Error::other(Distrust::Unreadable.to_string()),
+            source,
         };
         let mut held = Self::hold_folder(data_dir)?;
-        if !lasts(held.check()).map_err(unreadable)? {
-            return Ok(None);
+        if let Err(reason) = held.check_for_installer().map_err(failed)? {
+            return Ok(Err(reason));
         }
         if let Err(error) = held.hold_files(data_dir) {
-            return if error.source.kind() == io::ErrorKind::PermissionDenied
-                && is_refused_unopened(&error.path)
-            {
-                Ok(None)
+            let refusal = if error.source.kind() == io::ErrorKind::PermissionDenied {
+                refusal_unopened(&error.path).map_err(failed)?
             } else {
-                Err(error)
+                None
             };
+            return refusal.map_or(Err(error), |reason| Ok(Err(reason)));
         }
-        let trusted = lasts(held.check()).map_err(unreadable)?;
-        Ok(trusted.then_some(held))
+        let verdict = held.check_for_installer().map_err(failed)?;
+        Ok(verdict.map(|()| held))
+    }
+
+    /// [`StoreFiles::check`], [`allowing_administrators`].
+    ///
+    /// # Errors
+    ///
+    /// If something couldn't be read, which may pass.
+    fn check_for_installer(&self) -> io::Result<Result<(), Distrust>> {
+        match allowing_administrators(administrators, |writers| self.check_allowing(writers))? {
+            Err(reason) if !reason.is_definite() => Err(io::Error::other(reason.to_string())),
+            verdict => Ok(verdict),
+        }
     }
 
     /// Opens and holds the data folder alone.
@@ -317,9 +355,14 @@ impl StoreFiles {
     /// The first [`Distrust`] found; [`Distrust::Unreadable`] if attributes
     /// or security can't be read.
     pub fn check(&self) -> Result<(), Distrust> {
-        judge_folder(read(&self.folder)?)?;
+        self.check_allowing(&[])
+    }
+
+    /// [`StoreFiles::check`], letting the accounts `writers` write too.
+    fn check_allowing(&self, writers: &[String]) -> Result<(), Distrust> {
+        judge_folder(read(&self.folder)?, writers)?;
         for held in &self.files {
-            judge_file(read(&held.file)?)?;
+            judge_file(read(&held.file)?, writers)?;
         }
         Ok(())
     }
@@ -351,40 +394,68 @@ fn read(file: &File) -> Result<(FileInformation, FileSecurity), Distrust> {
     Ok((information, security))
 }
 
-/// `verdict` as whether it is trusted, if that is known.
+/// What `judge` says, given the accounts that may write besides
+/// [`ADMIN_ACCOUNTS`]: none, or, if someone else may write, the direct members
+/// of Administrators that `list` gives, but for [`EVERY_USER`]. `list` is only
+/// called then.
+///
+/// Only direct members count: an administrator through another group, such as a
+/// domain's, doesn't.
 ///
 /// # Errors
 ///
-/// [`Distrust::Unreadable`], the one verdict that may not last.
-fn lasts(verdict: Result<(), Distrust>) -> Result<bool, Distrust> {
-    match verdict {
-        Ok(()) => Ok(true),
-        Err(reason) if reason.is_definite() => Ok(false),
-        Err(reason) => Err(reason),
+/// If `list` fails.
+fn allowing_administrators(
+    list: impl FnOnce() -> io::Result<Vec<String>>,
+    judge: impl Fn(&[String]) -> Result<(), Distrust>,
+) -> io::Result<Result<(), Distrust>> {
+    let verdict = judge(&[]);
+    if verdict != Err(Distrust::WritableByOthers) {
+        return Ok(verdict);
     }
+    let mut writers = list().map_err(|error| {
+        io::Error::other(format!(
+            "couldn't list this computer's administrators: {error}"
+        ))
+    })?;
+    writers.retain(|sid| !EVERY_USER.contains(&sid.as_str()));
+    Ok(judge(&writers))
 }
 
-/// Whether the store file at `path`, which can't be opened to read its data,
-/// will be refused for good: for what it is or who may change it, or because
-/// its DACL keeps the service from reading it. `false` if that can't be told:
-/// Windows also denies access to a file that is being deleted, and so may an
-/// antivirus for a moment.
-fn is_refused_unopened(path: &Path) -> bool {
-    open_itself(path, ItselfAccess::OnlySecurity)
-        .map_err(|_| Distrust::Unreadable)
-        .and_then(|file| read(&file))
-        .is_ok_and(|file| shuts_admins_out(&file.1) == Ok(true) || judge_file(file).is_err())
+/// Why the store file at `path`, which can't be opened to read its data, is
+/// refused for good: for what it is or who may change it, or because its DACL
+/// keeps the service from reading it. `None` if that can't be told: Windows also
+/// denies access to a file that is being deleted, and so may an antivirus for a
+/// moment.
+///
+/// # Errors
+///
+/// As [`allowing_administrators`].
+fn refusal_unopened(path: &Path) -> io::Result<Option<Distrust>> {
+    let Ok(file) = open_itself(path, ItselfAccess::OnlySecurity) else {
+        return Ok(None);
+    };
+    let Ok((information, security)) = read(&file) else {
+        return Ok(None);
+    };
+    if shuts_service_out(&security) == Ok(true) {
+        return Ok(Some(Distrust::Unreadable));
+    }
+    let verdict = allowing_administrators(administrators, |writers| {
+        judge_file((information, security.clone()), writers)
+    })?;
+    Ok(verdict.err())
 }
 
-/// Whether the DACL of `security` keeps `SYSTEM` or Administrators from reading
-/// the file's data: it has an ACE that denies it to someone, or none that
-/// allows it to either of them. Only for a file that they couldn't open: a
-/// denying ACE may be about an account they have nothing to do with.
+/// Whether the DACL of `security` keeps the service from reading the file's
+/// data: it has an ACE that denies it to one of [`SERVICE_IDENTITIES`], or none
+/// that allows it to `SYSTEM` or Administrators. What it says about any other
+/// account, such as an administrator's own, doesn't matter.
 ///
 /// # Errors
 ///
 /// [`Distrust::MalformedDacl`] if the DACL can't be decoded.
-fn shuts_admins_out(security: &FileSecurity) -> Result<bool, Distrust> {
+fn shuts_service_out(security: &FileSecurity) -> Result<bool, Distrust> {
     let Some(dacl) = security.dacl.as_deref() else {
         return Ok(false);
     };
@@ -393,41 +464,51 @@ fn shuts_admins_out(security: &FileSecurity) -> Result<bool, Distrust> {
         if ace.flags & INHERIT_ONLY != 0 || ace.mask()? & READ_RIGHTS == 0 {
             continue;
         }
+        let sid = ace.sid()?;
         if DENYING.contains(&ace.kind) {
-            return Ok(true);
+            if SERVICE_IDENTITIES.contains(&sid.as_str()) {
+                return Ok(true);
+            }
+            continue;
         }
-        allowed |= matches!(ace.kind, ACCESS_ALLOWED | ACCESS_ALLOWED_CALLBACK)
-            && is_admin_account(&ace.sid()?);
+        allowed |=
+            matches!(ace.kind, ACCESS_ALLOWED | ACCESS_ALLOWED_CALLBACK) && is_admin_account(&sid);
     }
     Ok(!allowed)
 }
 
 /// Whether the data folder, with these attributes and security, can only
-/// have been changed by `SYSTEM` or Administrators: a directory, not a
-/// reparse point, owned by one of them, and no other account may add,
+/// have been changed by `SYSTEM`, Administrators or `writers`: a directory, not
+/// a reparse point, owned by one of the first two, and no other account may add,
 /// delete or change what is in it.
 ///
 /// # Errors
 ///
 /// What makes it untrusted: what it is before who owns it.
-fn judge_folder((information, security): (FileInformation, FileSecurity)) -> Result<(), Distrust> {
+fn judge_folder(
+    (information, security): (FileInformation, FileSecurity),
+    writers: &[String],
+) -> Result<(), Distrust> {
     if information.is_reparse_point() {
         return Err(Distrust::ReparsePoint);
     }
     if !information.is_directory() {
         return Err(Distrust::NotAFile);
     }
-    check_rights(&security, WRITE_RIGHTS | DELETE_CHILD)
+    check_rights(&security, WRITE_RIGHTS | DELETE_CHILD, writers)
 }
 
 /// Whether a store file, with these attributes and security, can only have
-/// been written by `SYSTEM` or Administrators: a regular file, not a reparse
-/// point, with one link, and passing [`check_security`].
+/// been written by `SYSTEM`, Administrators or `writers`: a regular file, not a
+/// reparse point, with one link, and otherwise passing [`check_security`].
 ///
 /// # Errors
 ///
 /// What makes it untrusted: what it is before who owns it.
-fn judge_file((information, security): (FileInformation, FileSecurity)) -> Result<(), Distrust> {
+fn judge_file(
+    (information, security): (FileInformation, FileSecurity),
+    writers: &[String],
+) -> Result<(), Distrust> {
     if information.is_reparse_point() {
         return Err(Distrust::ReparsePoint);
     }
@@ -437,7 +518,7 @@ fn judge_file((information, security): (FileInformation, FileSecurity)) -> Resul
     if information.links != 1 {
         return Err(Distrust::LinkCount);
     }
-    check_security(&security)
+    check_rights(&security, WRITE_RIGHTS, writers)
 }
 
 /// Whether `security`, an owner and a DACL as
@@ -451,7 +532,7 @@ fn judge_file((information, security): (FileInformation, FileSecurity)) -> Resul
 ///
 /// What makes the file untrusted, naming no account.
 pub fn check_security(security: &FileSecurity) -> Result<(), Distrust> {
-    check_rights(security, WRITE_RIGHTS)
+    check_rights(security, WRITE_RIGHTS, &[])
 }
 
 /// Whether `sid` is `SYSTEM` or Administrators, the accounts that may own
@@ -461,8 +542,12 @@ pub(crate) fn is_admin_account(sid: &str) -> bool {
 }
 
 /// [`check_security`], with `write_rights` as the rights no other account
-/// may have.
-fn check_rights(security: &FileSecurity, write_rights: u32) -> Result<(), Distrust> {
+/// may have, but for the accounts `writers`. These may never own it.
+fn check_rights(
+    security: &FileSecurity,
+    write_rights: u32,
+    writers: &[String],
+) -> Result<(), Distrust> {
     if !is_admin_account(&security.owner) {
         return Err(Distrust::Owner);
     }
@@ -475,7 +560,7 @@ fn check_rights(security: &FileSecurity, write_rights: u32) -> Result<(), Distru
             return Err(Distrust::UnknownAce);
         }
         let (mask, sid) = (ace.mask()?, ace.sid()?);
-        if mask & write_rights != 0 && !is_admin_account(&sid) {
+        if mask & write_rights != 0 && !is_admin_account(&sid) && !writers.contains(&sid) {
             return Err(Distrust::WritableByOthers);
         }
     }
@@ -776,7 +861,7 @@ mod tests {
     }
 
     #[test]
-    fn a_dacl_shuts_admins_out_if_it_denies_reading_or_never_allows_it() {
+    fn a_dacl_shuts_service_out_if_it_denies_reading_or_never_allows_it() {
         // `ACCESS_DENIED_ACE_TYPE`, `FILE_READ_DATA` and `FILE_WRITE_DATA`.
         let (denied, read, write) = (0x1, 0x1, 0x2);
         let everyone = sid(1, &[0]);
@@ -791,6 +876,16 @@ mod tests {
                 denies(INHERIT_ONLY, read),
                 false,
             ),
+            (
+                "denies it to an administrator's account",
+                service_dacl_and(ace(denied, 0, FULL, &a_user())),
+                false,
+            ),
+            (
+                "denies it to Administrators",
+                service_dacl_and(ace(denied, 0, read, &admins())),
+                true,
+            ),
             ("empty", acl(&[]), true),
             (
                 "allows only users",
@@ -804,12 +899,12 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                shuts_admins_out(&security(SYSTEM, Some(dacl))),
+                shuts_service_out(&security(SYSTEM, Some(dacl))),
                 Ok(shut),
                 "{name}"
             );
         }
-        assert_eq!(shuts_admins_out(&security(SYSTEM, None)), Ok(false));
+        assert_eq!(shuts_service_out(&security(SYSTEM, None)), Ok(false));
     }
 
     #[test]
@@ -863,36 +958,42 @@ mod tests {
     #[test]
     fn a_store_file_is_judged_by_what_it_is_before_who_owns_it() {
         let trusted = || security(SYSTEM, Some(service_dacl()));
-        assert_eq!(judge_file((info(ARCHIVE, 1), trusted())), Ok(()));
+        assert_eq!(judge_file((info(ARCHIVE, 1), trusted()), &[]), Ok(()));
         assert_eq!(
-            judge_file((info(ARCHIVE | REPARSE, 1), trusted())),
+            judge_file((info(ARCHIVE | REPARSE, 1), trusted()), &[]),
             Err(Distrust::ReparsePoint)
         );
         // A junction is a directory and a reparse point: a reparse point.
         assert_eq!(
-            judge_file((info(DIRECTORY | REPARSE, 1), trusted())),
+            judge_file((info(DIRECTORY | REPARSE, 1), trusted()), &[]),
             Err(Distrust::ReparsePoint)
         );
         assert_eq!(
-            judge_file((info(DIRECTORY, 1), trusted())),
+            judge_file((info(DIRECTORY, 1), trusted()), &[]),
             Err(Distrust::NotAFile)
         );
         for links in [0, 2, u32::MAX] {
             assert_eq!(
-                judge_file((info(ARCHIVE, links), trusted())),
+                judge_file((info(ARCHIVE, links), trusted()), &[]),
                 Err(Distrust::LinkCount),
                 "{links}"
             );
         }
         assert_eq!(
-            judge_file((
-                info(ARCHIVE | REPARSE, 2),
-                security("S-1-5-21-1-2-3-1001", None)
-            )),
+            judge_file(
+                (
+                    info(ARCHIVE | REPARSE, 2),
+                    security("S-1-5-21-1-2-3-1001", None)
+                ),
+                &[]
+            ),
             Err(Distrust::ReparsePoint)
         );
         assert_eq!(
-            judge_file((info(ARCHIVE, 1), security("S-1-5-21-1-2-3-1001", None))),
+            judge_file(
+                (info(ARCHIVE, 1), security("S-1-5-21-1-2-3-1001", None)),
+                &[]
+            ),
             Err(Distrust::Owner)
         );
     }
@@ -900,20 +1001,23 @@ mod tests {
     #[test]
     fn the_data_folder_is_judged_like_a_file_and_by_who_may_delete_in_it() {
         let trusted = || security(ADMINISTRATORS, Some(folder_dacl()));
-        assert_eq!(judge_folder((info(DIRECTORY, 1), trusted())), Ok(()));
+        assert_eq!(judge_folder((info(DIRECTORY, 1), trusted()), &[]), Ok(()));
         assert_eq!(
-            judge_folder((info(DIRECTORY | REPARSE, 1), trusted())),
+            judge_folder((info(DIRECTORY | REPARSE, 1), trusted()), &[]),
             Err(Distrust::ReparsePoint)
         );
         assert_eq!(
-            judge_folder((info(ARCHIVE, 1), trusted())),
+            judge_folder((info(ARCHIVE, 1), trusted()), &[]),
             Err(Distrust::NotAFile)
         );
         assert_eq!(
-            judge_folder((
-                info(DIRECTORY, 1),
-                security("S-1-5-21-1-2-3-1001", Some(folder_dacl()))
-            )),
+            judge_folder(
+                (
+                    info(DIRECTORY, 1),
+                    security("S-1-5-21-1-2-3-1001", Some(folder_dacl()))
+                ),
+                &[]
+            ),
             Err(Distrust::Owner)
         );
         // What `C:\ProgramData` hands down: Users may add files and
@@ -924,21 +1028,119 @@ mod tests {
         ];
         aces.push(ace(ACCESS_ALLOWED, 0x12, 0x0000_0116, &users()));
         assert_eq!(
-            judge_folder((info(DIRECTORY, 1), security(SYSTEM, Some(acl(&aces))))),
+            judge_folder(
+                (info(DIRECTORY, 1), security(SYSTEM, Some(acl(&aces)))),
+                &[]
+            ),
             Err(Distrust::WritableByOthers)
         );
         // Deleting what is in it is enough on a folder, not on a file.
         let delete_child = acl(&[ace(ACCESS_ALLOWED, 0, DELETE_CHILD, &users())]);
         assert_eq!(
-            judge_folder((
-                info(DIRECTORY, 1),
-                security(SYSTEM, Some(delete_child.clone()))
-            )),
+            judge_folder(
+                (
+                    info(DIRECTORY, 1),
+                    security(SYSTEM, Some(delete_child.clone()))
+                ),
+                &[]
+            ),
             Err(Distrust::WritableByOthers)
         );
         assert_eq!(
-            judge_file((info(ARCHIVE, 1), security(SYSTEM, Some(delete_child)))),
+            judge_file(
+                (info(ARCHIVE, 1), security(SYSTEM, Some(delete_child))),
+                &[]
+            ),
             Ok(())
+        );
+    }
+
+    /// What the installer says of a file or, if `folder`, of the data folder,
+    /// with `extra` after the service's DACL, on a computer whose
+    /// Administrators are `members`.
+    fn installer_says(folder: bool, extra: Vec<u8>, members: &[&str]) -> Result<(), Distrust> {
+        let found = security(SYSTEM, Some(service_dacl_and(extra)));
+        let list = || Ok(members.iter().map(|&sid| sid.to_owned()).collect());
+        allowing_administrators(list, |writers| {
+            if folder {
+                judge_folder((info(DIRECTORY, 1), found.clone()), writers)
+            } else {
+                judge_file((info(ARCHIVE, 1), found.clone()), writers)
+            }
+        })
+        .expect("the members are listed")
+    }
+
+    #[test]
+    fn the_installer_lets_only_direct_administrators_write() {
+        const A_USER: &str = "S-1-5-21-1-2-3-1001";
+        const ANOTHER: &str = "S-1-5-21-1-2-3-1002";
+        // What Explorer's "Continue" adds.
+        let explorer = || ace(ACCESS_ALLOWED, 0x03, FULL, &a_user());
+        for folder in [true, false] {
+            assert_eq!(
+                installer_says(folder, explorer(), &[ANOTHER, A_USER]),
+                Ok(())
+            );
+            for members in [&[][..], &[ANOTHER]] {
+                assert_eq!(
+                    installer_says(folder, explorer(), members),
+                    Err(Distrust::WritableByOthers),
+                    "{members:?}"
+                );
+            }
+            // Not even if someone made them members.
+            for group in [users(), sid(1, &[0]), sid(5, &[11])] {
+                assert_eq!(
+                    installer_says(folder, ace(ACCESS_ALLOWED, 0, FULL, &group), &EVERY_USER),
+                    Err(Distrust::WritableByOthers),
+                    "{group:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_administrators_own_account_may_write_but_not_own() {
+        let owner = "S-1-5-21-1-2-3-1001";
+        assert_eq!(
+            allowing_administrators(
+                || Ok(vec![owner.to_owned()]),
+                |writers| judge_file(
+                    (info(ARCHIVE, 1), security(owner, Some(service_dacl()))),
+                    writers
+                )
+            )
+            .expect("tells"),
+            Err(Distrust::Owner)
+        );
+    }
+
+    #[test]
+    fn administrators_are_listed_only_if_someone_else_may_write() {
+        for verdict in REASONS
+            .into_iter()
+            .filter(|&reason| reason != Distrust::WritableByOthers)
+            .map(Err)
+            .chain([Ok(())])
+        {
+            let list = || panic!("listed for {verdict:?}");
+            let found = allowing_administrators(list, |_| verdict).expect("tells");
+            assert_eq!(found, verdict);
+        }
+    }
+
+    #[test]
+    fn administrators_that_cant_be_listed_are_an_error_and_not_distrust() {
+        let error = allowing_administrators(
+            || Err(io::Error::other("no answer")),
+            |_| Err(Distrust::WritableByOthers),
+        )
+        .expect_err("it can't tell");
+        let text = error.to_string();
+        assert!(
+            text.contains("administrators") && text.contains("no answer"),
+            "{text}"
         );
     }
 
@@ -1051,8 +1253,14 @@ mod tests {
         let error = held.hold_files(&sandbox.0).expect_err("it can't be read");
 
         assert_eq!(error.source.kind(), io::ErrorKind::PermissionDenied);
-        assert!(is_refused_unopened(&db));
-        assert!(!is_refused_unopened(&sandbox.0.join("missing")));
+        assert_eq!(
+            refusal_unopened(&db).expect("tells"),
+            Some(Distrust::Unreadable)
+        );
+        assert_eq!(
+            refusal_unopened(&sandbox.0.join("missing")).expect("tells"),
+            None
+        );
     }
 
     #[test]

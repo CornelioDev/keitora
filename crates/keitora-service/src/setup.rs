@@ -90,9 +90,11 @@ pub enum PrepareError {
 ///
 /// A folder that is already there is judged as it is found, before
 /// [`secure_data_dir`] changes anything (#308). It is trusted if it passes the
-/// service's own check of its store (`StoreFiles::hold_trusted`): only
-/// `SYSTEM` and Administrators own and can change it and the store's files.
-/// Otherwise anyone may have written what it holds, so it is renamed to
+/// service's own check of its store (`StoreFiles::hold_trusted`), which here
+/// also lets an administrator's own account write: only `SYSTEM` and
+/// Administrators own it and the store's files, and only administrators can
+/// change them. Securing it takes the access of those accounts back, and then it
+/// must pass the service's check as it is. Otherwise anyone may have written what it holds, so it is renamed to
 /// `<name>.moved-<random digits>`, next to where it was: never followed,
 /// changed or deleted, and never over something else. If only its `logs`
 /// folder is refused, only `logs` is moved, so the history stays in place. A
@@ -129,10 +131,18 @@ pub fn prepare_data_dir(data_dir: &Path) -> Result<Prepared, PrepareError> {
             }
         }
         let aside = match StoreFiles::hold_trusted(data_dir).map_err(cannot_judge)? {
-            None => move_aside(data_dir)?,
-            Some(_held) => {
+            Err(_untrusted) => move_aside(data_dir)?,
+            Ok(held) => {
                 let refused = match secure_data_dir(data_dir) {
-                    Ok(()) => return Ok(moved.map_or(Prepared::Kept, Prepared::MovedAside)),
+                    Ok(()) => {
+                        // Securing it only logs what it couldn't reset in it.
+                        held.check().map_err(|reason| DataDirRefused::Io {
+                            path: data_dir.to_path_buf(),
+                            what: "the service still wouldn't trust it",
+                            source: io::Error::other(reason.to_string()),
+                        })?;
+                        return Ok(moved.map_or(Prepared::Kept, Prepared::MovedAside));
+                    }
                     Err(refused) => refused,
                 };
                 // The folder is trusted, so this is its `logs`.
@@ -154,7 +164,7 @@ pub fn prepare_data_dir(data_dir: &Path) -> Result<Prepared, PrepareError> {
 fn cannot_judge(error: HoldError) -> DataDirRefused {
     DataDirRefused::Io {
         path: error.path,
-        what: "couldn't open it to check who may change it",
+        what: "couldn't check who may change it",
         source: error.source,
     }
 }
