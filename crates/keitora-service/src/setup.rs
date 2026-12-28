@@ -37,6 +37,7 @@ use crate::data_dir::{
     DataDirRefused, create_secured, default_data_dir, logs_dir, secure_data_dir,
 };
 use crate::policies::{BrowserPolicies, PolicyError, PolicyRoot, collect};
+use crate::store::{HoldError, StoreFiles};
 use crate::uninstall_guard::UninstallGuard;
 use crate::{error_chain, logging, print_error};
 
@@ -79,22 +80,32 @@ pub enum PrepareError {
     },
 }
 
-/// Makes `data_dir` a folder the service will trust ([`secure_data_dir`]), so
-/// that a folder, a junction or a file that a standard user left in its place
-/// before the installation doesn't leave the service without its engine (#9).
+/// Makes `data_dir` a folder the service will trust, so that a folder, a
+/// junction or a file that a standard user left in its place before the
+/// installation doesn't leave the service without its engine (#9).
 ///
-/// What the service would refuse is renamed to
+/// A folder that is already there is judged as it is found, before
+/// [`secure_data_dir`] changes anything (#308). It is trusted if it passes the
+/// service's own check of its store (`StoreFiles::hold_trusted`): only
+/// `SYSTEM` and Administrators own and can change it and the store's files.
+/// Otherwise anyone may have written what it holds, so it is renamed to
 /// `<name>.moved-<random digits>`, next to where it was: never followed,
-/// changed or deleted, and never over something else. If the folder is
-/// trusted and only its `logs` folder isn't, only `logs` is moved, so the
-/// history stays in place. A folder that is missing, or was moved, is created
-/// with [`crate::data_dir::DATA_DIR_DACL`].
+/// changed or deleted, and never over something else. If only its `logs`
+/// folder is refused, only `logs` is moved, so the history stays in place. A
+/// folder that is missing, or was moved, is created with
+/// [`crate::data_dir::DATA_DIR_DACL`].
+///
+/// What was judged is held open until it is secured, and while `logs` is
+/// renamed, so nothing can take its place meanwhile. A folder must be let go to
+/// be renamed: if another account swaps it then, what it left is renamed
+/// instead, and the next round judges what is there.
 ///
 /// # Errors
 ///
-/// [`PrepareError`] if something can't be renamed, created or secured, as when
-/// a program holds the folder open or its DACL shuts everyone out. What was
-/// there is then left as it was, for an administrator to deal with.
+/// [`PrepareError`] if something can't be opened, renamed, created or secured,
+/// as when a program is using the folder or a store file, or the folder's DACL
+/// shuts everyone out. What was there is then left in its place: a folder that
+/// may be good is never moved.
 ///
 /// It can also wait without a limit: a program that holds an opportunistic
 /// lock on what it opens can keep it waiting (#286).
@@ -113,20 +124,35 @@ pub fn prepare_data_dir(data_dir: &Path) -> Result<Prepared, PrepareError> {
                 .into());
             }
         }
-        let refused = match secure_data_dir(data_dir) {
-            Ok(()) => return Ok(moved.map_or(Prepared::Kept, Prepared::MovedAside)),
-            Err(refused) => refused,
+        let aside = match StoreFiles::hold_trusted(data_dir).map_err(cannot_judge)? {
+            None => move_aside(data_dir)?,
+            Some(_held) => {
+                let refused = match secure_data_dir(data_dir) {
+                    Ok(()) => return Ok(moved.map_or(Prepared::Kept, Prepared::MovedAside)),
+                    Err(refused) => refused,
+                };
+                // The folder is trusted, so this is its `logs`.
+                match refused.untrusted_path() {
+                    Some(path) => move_aside(path)?,
+                    None => return Err(refused.into()),
+                }
+            }
         };
-        let Some(path) = refused.untrusted_path() else {
-            return Err(refused.into());
-        };
-        let aside = move_aside(path)?;
         moved.get_or_insert(aside);
     }
     Err(PrepareError::MoveAside {
         path: data_dir.to_path_buf(),
         source: io::Error::other("something keeps taking its place"),
     })
+}
+
+/// The error of a folder that couldn't be judged.
+fn cannot_judge(error: HoldError) -> DataDirRefused {
+    DataDirRefused::Io {
+        path: error.path,
+        what: "couldn't open it to check who may change it",
+        source: error.source,
+    }
 }
 
 /// Renames `path` itself to a new name in the same folder, and returns it.

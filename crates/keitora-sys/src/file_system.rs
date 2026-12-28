@@ -516,8 +516,9 @@ impl LocalFile {
 
 /// What a handle from [`open_itself`] may do with its file or directory.
 ///
-/// Both include `FILE_READ_DATA` (`FILE_LIST_DIRECTORY` on a directory),
-/// though nothing is read through the handle: Windows only applies a
+/// All but [`ItselfAccess::OnlySecurity`] include `FILE_READ_DATA`
+/// (`FILE_LIST_DIRECTORY` on a directory), though nothing is read through the
+/// handle: Windows only applies a
 /// handle's share mode to others while it holds a right to the data, so
 /// without it the handle wouldn't keep anyone from deleting or renaming its
 /// file (measured on Windows 11).
@@ -528,6 +529,10 @@ pub enum ItselfAccess {
     ReadSecurity,
     /// The same, and replace its DACL (`WRITE_DAC`).
     ChangeDacl,
+    /// Read what [`ItselfAccess::ReadSecurity`] does, of a file whose DACL
+    /// denies reading its data. The handle keeps no one from deleting or
+    /// renaming it.
+    OnlySecurity,
 }
 
 /// Opens the existing file or directory at `path` itself, from `CreateFileW`
@@ -557,6 +562,7 @@ pub fn open_itself(path: &Path, access: ItselfAccess) -> io::Result<File> {
         ItselfAccess::ChangeDacl => {
             FILE_READ_DATA | READ_CONTROL | FILE_READ_ATTRIBUTES | WRITE_DAC
         }
+        ItselfAccess::OnlySecurity => READ_CONTROL | FILE_READ_ATTRIBUTES,
     };
     OpenOptions::new()
         .access_mode(rights)

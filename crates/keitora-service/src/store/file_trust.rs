@@ -31,6 +31,11 @@
 //! (`runtime::open_store`). T-2.7's interim check read each file by its path,
 //! so a file swapped between the check and the open wasn't caught.
 //!
+//! The installer asks the same of a folder it finds
+//! ([`StoreFiles::hold_trusted`], #308), but must know whether what is wrong
+//! may pass: it moves an untrusted folder aside, and never one it couldn't
+//! read because another program was using it.
+//!
 //! The decisions themselves are pure ([`check_security`], `judge_folder`
 //! and `judge_file`): they read an owner's SID, a DACL's bytes and a file's
 //! attributes, as `keitora-sys` returns them, so they are tested without
@@ -40,7 +45,7 @@ use std::fmt;
 use std::fs::File;
 use std::io;
 use std::os::windows::io::AsHandle as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use keitora_sys::file_system::{FileInformation, ItselfAccess, file_information, open_itself};
 use keitora_sys::security::{FileSecurity, handle_file_security};
@@ -73,6 +78,10 @@ const WRITE_RIGHTS: u32 = 0x0000_0002
     | 0x0200_0000
     | 0x1000_0000
     | 0x4000_0000;
+
+/// The access rights that include reading a file's data: `FILE_READ_DATA`,
+/// `GENERIC_READ` and `GENERIC_ALL`.
+const READ_RIGHTS: u32 = 0x0000_0001 | 0x8000_0000 | 0x1000_0000;
 
 /// `FILE_DELETE_CHILD`: on a folder, the right to delete anything in it,
 /// whatever the item's own DACL says.
@@ -188,6 +197,15 @@ pub struct StoreFiles {
     files: Vec<HeldFile>,
 }
 
+/// What [`StoreFiles`] couldn't open or read.
+#[derive(Debug)]
+pub(crate) struct HoldError {
+    /// The data folder, or a store file.
+    pub(crate) path: PathBuf,
+    /// Why.
+    pub(crate) source: io::Error,
+}
+
 /// One store file [`StoreFiles`] holds.
 #[derive(Debug)]
 struct HeldFile {
@@ -212,28 +230,79 @@ impl StoreFiles {
     /// reading it, or someone has it open without sharing reading and
     /// writing.
     pub fn hold(data_dir: &Path) -> Result<Self, Distrust> {
-        let folder =
-            open_itself(data_dir, ItselfAccess::ReadSecurity).map_err(|_| Distrust::Unreadable)?;
-        let mut held = Self {
-            folder,
-            files: Vec::new(),
-        };
+        let mut held = Self::hold_folder(data_dir).map_err(|_| Distrust::Unreadable)?;
         let information = file_information(&held.folder).map_err(|_| Distrust::Unreadable)?;
         if information.is_reparse_point() || !information.is_directory() {
             return Ok(held);
         }
+        held.hold_files(data_dir)
+            .map_err(|_| Distrust::Unreadable)?;
+        Ok(held)
+    }
+
+    /// Holds and checks the data folder and the store's files, as
+    /// [`StoreFiles::hold`] and [`StoreFiles::check`], for the installer: `None`
+    /// if the service would refuse them for good. The files are only opened
+    /// once the folder passes, so no other account can swap them meanwhile.
+    ///
+    /// A store file whose DACL keeps `SYSTEM` and Administrators from reading
+    /// it is refused for good too, though the service only sees that it can't
+    /// open it.
+    ///
+    /// # Errors
+    ///
+    /// What couldn't be opened or read for another reason, which may pass, such
+    /// as a program that has it open without sharing it.
+    pub(crate) fn hold_trusted(data_dir: &Path) -> Result<Option<Self>, HoldError> {
+        let unreadable = |_| HoldError {
+            path: data_dir.to_path_buf(),
+            source: io::Error::other(Distrust::Unreadable.to_string()),
+        };
+        let mut held = Self::hold_folder(data_dir)?;
+        if !lasts(held.check()).map_err(unreadable)? {
+            return Ok(None);
+        }
+        if let Err(error) = held.hold_files(data_dir) {
+            return if error.source.kind() == io::ErrorKind::PermissionDenied
+                && is_refused_unopened(&error.path)
+            {
+                Ok(None)
+            } else {
+                Err(error)
+            };
+        }
+        let trusted = lasts(held.check()).map_err(unreadable)?;
+        Ok(trusted.then_some(held))
+    }
+
+    /// Opens and holds the data folder alone.
+    fn hold_folder(data_dir: &Path) -> Result<Self, HoldError> {
+        let folder =
+            open_itself(data_dir, ItselfAccess::ReadSecurity).map_err(|source| HoldError {
+                path: data_dir.to_path_buf(),
+                source,
+            })?;
+        Ok(Self {
+            folder,
+            files: Vec::new(),
+        })
+    }
+
+    /// Opens and holds each store file that exists in `data_dir`, the folder
+    /// held.
+    fn hold_files(&mut self, data_dir: &Path) -> Result<(), HoldError> {
         for suffix in STORE_FILE_SUFFIXES {
             let path = data_dir.join(format!("{DB_FILE_NAME}{suffix}"));
             match open_itself(&path, ItselfAccess::ReadSecurity) {
-                Ok(file) => held.files.push(HeldFile {
+                Ok(file) => self.files.push(HeldFile {
                     journal: suffix == JOURNAL_SUFFIX,
                     file,
                 }),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(_) => return Err(Distrust::Unreadable),
+                Err(source) => return Err(HoldError { path, source }),
             }
         }
-        Ok(held)
+        Ok(())
     }
 
     /// Judges what is held, reading everything from the handles: `Ok` only
@@ -280,6 +349,57 @@ fn read(file: &File) -> Result<(FileInformation, FileSecurity), Distrust> {
     let information = file_information(file).map_err(|_| Distrust::Unreadable)?;
     let security = handle_file_security(file.as_handle()).map_err(|_| Distrust::Unreadable)?;
     Ok((information, security))
+}
+
+/// `verdict` as whether it is trusted, if that is known.
+///
+/// # Errors
+///
+/// [`Distrust::Unreadable`], the one verdict that may not last.
+fn lasts(verdict: Result<(), Distrust>) -> Result<bool, Distrust> {
+    match verdict {
+        Ok(()) => Ok(true),
+        Err(reason) if reason.is_definite() => Ok(false),
+        Err(reason) => Err(reason),
+    }
+}
+
+/// Whether the store file at `path`, which can't be opened to read its data,
+/// will be refused for good: for what it is or who may change it, or because
+/// its DACL keeps the service from reading it. `false` if that can't be told:
+/// Windows also denies access to a file that is being deleted, and so may an
+/// antivirus for a moment.
+fn is_refused_unopened(path: &Path) -> bool {
+    open_itself(path, ItselfAccess::OnlySecurity)
+        .map_err(|_| Distrust::Unreadable)
+        .and_then(|file| read(&file))
+        .is_ok_and(|file| shuts_admins_out(&file.1) == Ok(true) || judge_file(file).is_err())
+}
+
+/// Whether the DACL of `security` keeps `SYSTEM` or Administrators from reading
+/// the file's data: it has an ACE that denies it to someone, or none that
+/// allows it to either of them. Only for a file that they couldn't open: a
+/// denying ACE may be about an account they have nothing to do with.
+///
+/// # Errors
+///
+/// [`Distrust::MalformedDacl`] if the DACL can't be decoded.
+fn shuts_admins_out(security: &FileSecurity) -> Result<bool, Distrust> {
+    let Some(dacl) = security.dacl.as_deref() else {
+        return Ok(false);
+    };
+    let mut allowed = false;
+    for ace in aces(dacl)? {
+        if ace.flags & INHERIT_ONLY != 0 || ace.mask()? & READ_RIGHTS == 0 {
+            continue;
+        }
+        if DENYING.contains(&ace.kind) {
+            return Ok(true);
+        }
+        allowed |= matches!(ace.kind, ACCESS_ALLOWED | ACCESS_ALLOWED_CALLBACK)
+            && is_admin_account(&ace.sid()?);
+    }
+    Ok(!allowed)
 }
 
 /// Whether the data folder, with these attributes and security, can only
@@ -347,22 +467,14 @@ fn check_rights(security: &FileSecurity, write_rights: u32) -> Result<(), Distru
         return Err(Distrust::Owner);
     }
     let dacl = security.dacl.as_deref().ok_or(Distrust::NullDacl)?;
-    for Ace { kind, flags, body } in aces(dacl)? {
-        if flags & INHERIT_ONLY != 0 || DENYING.contains(&kind) {
+    for ace in aces(dacl)? {
+        if ace.flags & INHERIT_ONLY != 0 || DENYING.contains(&ace.kind) {
             continue;
         }
-        if kind != ACCESS_ALLOWED && kind != ACCESS_ALLOWED_CALLBACK {
+        if ace.kind != ACCESS_ALLOWED && ace.kind != ACCESS_ALLOWED_CALLBACK {
             return Err(Distrust::UnknownAce);
         }
-        let mask = body
-            .get(..4)
-            .and_then(|bytes| <[u8; 4]>::try_from(bytes).ok())
-            .map(u32::from_le_bytes)
-            .ok_or(Distrust::MalformedDacl)?;
-        let sid = body
-            .get(4..)
-            .and_then(sid_text)
-            .ok_or(Distrust::MalformedDacl)?;
+        let (mask, sid) = (ace.mask()?, ace.sid()?);
         if mask & write_rights != 0 && !is_admin_account(&sid) {
             return Err(Distrust::WritableByOthers);
         }
@@ -378,6 +490,26 @@ struct Ace<'a> {
     flags: u8,
     /// The bytes after its header.
     body: &'a [u8],
+}
+
+impl Ace<'_> {
+    /// The access rights it is about.
+    fn mask(&self) -> Result<u32, Distrust> {
+        self.body
+            .get(..4)
+            .and_then(|bytes| <[u8; 4]>::try_from(bytes).ok())
+            .map(u32::from_le_bytes)
+            .ok_or(Distrust::MalformedDacl)
+    }
+
+    /// The account it is about. Only for the types laid out as a mask, then a
+    /// SID.
+    fn sid(&self) -> Result<String, Distrust> {
+        self.body
+            .get(4..)
+            .and_then(sid_text)
+            .ok_or(Distrust::MalformedDacl)
+    }
 }
 
 /// The ACEs of the ACL `dacl`.
@@ -644,6 +776,43 @@ mod tests {
     }
 
     #[test]
+    fn a_dacl_shuts_admins_out_if_it_denies_reading_or_never_allows_it() {
+        // `ACCESS_DENIED_ACE_TYPE`, `FILE_READ_DATA` and `FILE_WRITE_DATA`.
+        let (denied, read, write) = (0x1, 0x1, 0x2);
+        let everyone = sid(1, &[0]);
+        let denies = |flags, mask| service_dacl_and(ace(denied, flags, mask, &everyone));
+        for (name, dacl, shut) in [
+            ("as the service leaves it", service_dacl(), false),
+            ("denies reading", denies(0, read), true),
+            ("denies everything", denies(0, FULL), true),
+            ("denies writing", denies(0, write), false),
+            (
+                "denies it to what it holds",
+                denies(INHERIT_ONLY, read),
+                false,
+            ),
+            ("empty", acl(&[]), true),
+            (
+                "allows only users",
+                acl(&[ace(ACCESS_ALLOWED, 0, READ_EXECUTE, &users())]),
+                true,
+            ),
+            (
+                "allows only administrators",
+                acl(&[ace(ACCESS_ALLOWED, 0, FULL, &admins())]),
+                false,
+            ),
+        ] {
+            assert_eq!(
+                shuts_admins_out(&security(SYSTEM, Some(dacl))),
+                Ok(shut),
+                "{name}"
+            );
+        }
+        assert_eq!(shuts_admins_out(&security(SYSTEM, None)), Ok(false));
+    }
+
+    #[test]
     fn sids_read_as_windows_writes_them() {
         assert_eq!(sid_text(&system()).as_deref(), Some(SYSTEM));
         assert_eq!(sid_text(&admins()).as_deref(), Some(ADMINISTRATORS));
@@ -843,6 +1012,47 @@ mod tests {
             StoreFiles::hold(&sandbox.0.join("not-yet")).map(drop),
             Err(Distrust::Unreadable)
         );
+    }
+
+    #[test]
+    fn a_store_file_in_use_is_an_error_and_not_distrust() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+
+        let sandbox = Sandbox::new("in-use");
+        let db = sandbox.0.join(DB_FILE_NAME);
+        std::fs::write(&db, b"x").expect("writes");
+        let _in_use = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&db)
+            .expect("opens it for itself alone");
+
+        let mut held = StoreFiles::hold_folder(&sandbox.0).expect("holds the folder");
+        let error = held.hold_files(&sandbox.0).expect_err("it is in use");
+
+        assert_eq!(error.path, db);
+        // `ERROR_SHARING_VIOLATION`.
+        assert_eq!(error.source.raw_os_error(), Some(32));
+    }
+
+    #[test]
+    fn a_store_file_whose_dacl_denies_reading_it_is_refused_for_good() {
+        let sandbox = Sandbox::new("shut");
+        let db = sandbox.0.join(DB_FILE_NAME);
+        std::fs::write(&db, b"x").expect("writes");
+        let denied = std::process::Command::new("icacls")
+            .arg(&db)
+            .args(["/deny", "*S-1-1-0:(RD)"])
+            .output()
+            .expect("runs icacls");
+        assert!(denied.status.success(), "{denied:?}");
+
+        let mut held = StoreFiles::hold_folder(&sandbox.0).expect("holds the folder");
+        let error = held.hold_files(&sandbox.0).expect_err("it can't be read");
+
+        assert_eq!(error.source.kind(), io::ErrorKind::PermissionDenied);
+        assert!(is_refused_unopened(&db));
+        assert!(!is_refused_unopened(&sandbox.0.join("missing")));
     }
 
     #[test]
