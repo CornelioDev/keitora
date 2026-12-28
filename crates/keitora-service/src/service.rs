@@ -7,17 +7,18 @@
 //! from a terminal for example, connecting fails at once and [`run`] returns
 //! an error, having written nothing. Under the SCM, the service:
 //!
-//! 1. secures its data folder, `%ProgramData%\Keitora`
+//! 1. refuses to run if restricting the DLL search order to `System32`
+//!    failed at the start of `main`: it says why in Windows' event log and
+//!    reports itself stopped with an error, because a process running as
+//!    `SYSTEM` must not load DLLs from folders a user could write to. It does so
+//!    first, as looking for its data folder already loads one;
+//! 2. secures its data folder, `%ProgramData%\Keitora`
 //!    ([`crate::data_dir::secure_data_dir`], T-5.3), before it writes
 //!    anything there, then sets up logging in its `logs` folder
 //!    ([`crate::logging`]). If the folder is refused, or can't be secured,
 //!    it logs why on stderr, which a service doesn't show, and in Windows'
 //!    event log (#285), never in that folder, and runs without its engine:
 //!    every request is answered with an error;
-//! 2. refuses to run if restricting the DLL search order to `System32`
-//!    failed at the start of `main`: it logs why and reports itself stopped
-//!    with an error, because a process running as `SYSTEM` must not load
-//!    DLLs from folders a user could write to;
 //! 3. reports itself running. It always accepts a shutdown request, and a stop
 //!    request unless a strict session is active (#298, ADR-0037): it reports
 //!    what it accepts when such a session starts, ends or is restored, and
@@ -59,7 +60,7 @@ use crate::policies::PolicyRoot;
 use crate::runtime::{self, StopReason};
 use crate::stop_gate::StopGate;
 use crate::uninstall_guard::UninstallGuard;
-use crate::{error_chain, logging, recovery, report_event, safe_boot};
+use crate::{error_chain, logging, print_error, recovery, report_event, safe_boot};
 
 /// The service's name in the SCM, which the installer registers it under.
 pub const SERVICE_NAME: &str = "Keitora";
@@ -113,6 +114,12 @@ pub fn run(dll_search_restricted: io::Result<()>) -> windows_service::Result<()>
 fn service_main(_arguments: Vec<OsString>) {
     // The arguments of a start request are ignored: whoever may start the
     // service doesn't get to configure it.
+    if let Some(reason) = dll_search_refusal(DLL_SEARCH_RESTRICTED.get()) {
+        if let Err(error) = refuse_to_run(&reason) {
+            print_error(&error_chain(&error));
+        }
+        return;
+    }
     // Secured before anything is written there, logs included: a folder it
     // refuses is left as it is, and the service runs without it.
     let data_dir: Result<PathBuf, Box<dyn Error>> = match default_data_dir() {
@@ -151,24 +158,36 @@ fn service_main(_arguments: Vec<OsString>) {
     }
 }
 
+/// Why the service must not run, given what restricting the DLL search order
+/// returned, or `None` if it may.
+fn dll_search_refusal(restricted: Option<&io::Result<()>>) -> Option<String> {
+    match restricted {
+        Some(Ok(())) => None,
+        Some(Err(error)) => Some(error_chain(error)),
+        None => Some("the result was lost".to_owned()),
+    }
+}
+
+/// Writes `reason` to the event log, and reports the service stopped with an
+/// error. In that order, because the process ends once it has stopped.
+fn refuse_to_run(reason: &str) -> windows_service::Result<()> {
+    let status = register_control_handler(answer_control)?;
+    let text = format!(
+        "Keitora's service doesn't run, so it blocks nothing: couldn't restrict where DLLs are \
+         loaded from: {reason}"
+    );
+    print_error(&text);
+    report_event(&text);
+    status.set_service_status(service_status(
+        ServiceState::Stopped,
+        ServiceExitCode::ServiceSpecific(REFUSED_TO_RUN),
+    ))
+}
+
 /// Registers for the SCM's requests, runs the service with its files in
 /// `data_dir`, and reports its state.
 fn run_service(data_dir: Option<&Path>) -> windows_service::Result<()> {
     let status = register_control_handler(answer_control)?;
-
-    let refusal = match DLL_SEARCH_RESTRICTED.get() {
-        Some(Ok(())) => None,
-        Some(Err(error)) => Some(error_chain(error)),
-        None => Some("the result was lost".to_owned()),
-    };
-    if let Some(reason) = refusal {
-        tracing::error!("couldn't restrict where DLLs are loaded from, so it won't run: {reason}");
-        status.set_service_status(service_status(
-            ServiceState::Stopped,
-            ServiceExitCode::ServiceSpecific(REFUSED_TO_RUN),
-        ))?;
-        return Ok(());
-    }
 
     // Where the browsers read their machine policies (T-5.1).
     let policies = PolicyRoot::local_machine();
@@ -329,6 +348,17 @@ fn service_status(state: ServiceState, exit_code: ServiceExitCode) -> ServiceSta
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn it_only_runs_if_the_dll_search_was_restricted() {
+        assert_eq!(dll_search_refusal(Some(&Ok(()))), None);
+        let failed = Err(io::Error::other("no such option"));
+        assert_eq!(
+            dll_search_refusal(Some(&failed)).as_deref(),
+            Some("no such option")
+        );
+        assert!(dll_search_refusal(None).is_some());
+    }
 
     #[test]
     fn stop_and_shutdown_requests_stop_the_service() {
