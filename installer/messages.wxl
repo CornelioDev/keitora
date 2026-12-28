@@ -14,4 +14,8 @@
     Id="WebView2Missing"
     Value="Keitora needs the Microsoft Edge WebView2 Runtime. Install it from go.microsoft.com/fwlink/p/?LinkId=2124703 and try again.&#xA;&#xA;Keitora necesita Microsoft Edge WebView2 Runtime. Instálalo desde ese enlace y vuelve a intentarlo."
   />
+  <String
+    Id="StrictSessionActive"
+    Value="A strict session is active. Try again when it ends. Its time only runs while the Keitora service is running.&#xA;&#xA;Hay una sesión estricta activa. Inténtalo de nuevo cuando termine. Su tiempo solo corre si el servicio Keitora está en marcha."
+  />
 </WixLocalization>

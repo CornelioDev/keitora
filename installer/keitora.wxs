@@ -64,6 +64,42 @@
       Message="!(loc.WebView2Missing)"
     />
 
+    <!--
+      The uninstall guard (ADR-0036): the service keeps this value while a
+      strict session is active (keitora_service::uninstall_guard). It stops
+      everything but a first installation, which finds no Keitora.
+
+      SECONDSEQUENCE is Windows Installer's own mark that the user interface has
+      already searched; the elevated part then doesn't search again, and gets
+      what was found. On a command line it skips every search. The second value,
+      which every Windows has, tells the two apart: without it, nothing was
+      searched, so nothing is allowed.
+    -->
+    <Property Id="STRICTSESSIONACTIVE" Secure="yes">
+      <RegistrySearch
+        Id="StrictSessionActive"
+        Root="HKLM"
+        Key="SOFTWARE\Keitora"
+        Name="StrictSessionActive"
+        Type="raw"
+        Bitness="always64"
+      />
+    </Property>
+    <Property Id="REGISTRYSEARCHED" Secure="yes">
+      <RegistrySearch
+        Id="RegistrySearched"
+        Root="HKLM"
+        Key="SOFTWARE\Microsoft\Windows NT\CurrentVersion"
+        Name="CurrentBuild"
+        Type="raw"
+        Bitness="always64"
+      />
+    </Property>
+    <Launch
+      Condition="(NOT STRICTSESSIONACTIVE OR NOT (Installed OR WIX_UPGRADE_DETECTED)) AND (REGISTRYSEARCHED OR NOT SECONDSEQUENCE)"
+      Message="!(loc.StrictSessionActive)"
+    />
+
     <Icon Id="keitora.ico" SourceFile="$(Root)\apps\desktop\src-tauri\icons\icon.ico" />
     <Property Id="ARPPRODUCTICON" Value="keitora.ico" />
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/CornelioDev/keitora" />
