@@ -1,6 +1,6 @@
 # 0035 — One MSI, built with WiX 6, whose custom actions are the service's own
 
-- **Status:** Accepted
+- **Status:** Accepted, extended by [ADR-0037](0037-refuse-stop-requests-and-run-in-safe-mode.md) (a third custom action, and a copy of the program inside the MSI)
 - **Date:** 2026-12-28
 
 ## Context

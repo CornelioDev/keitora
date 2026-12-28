@@ -110,6 +110,15 @@ Get-CimInstance Win32_Service -Filter "Name='Keitora'" | Select-Object State, Pr
 Get-Content "$env:ProgramData\Keitora\logs\keitora.$((Get-Date).ToUniversalTime().ToString('yyyy-MM-dd')).log" -Tail 30
 ```
 
+During a strict session the service refuses to be stopped (SM-06). To **take it down** for a case, elevated, with **Block Task Manager in strict sessions** off or from PowerShell alone:
+
+```powershell
+Set-Service Keitora -StartupType Disabled
+Stop-Process -Name keitora-service -Force
+```
+
+To bring it back: `Set-Service Keitora -StartupType Automatic; Start-Service Keitora`.
+
 The app's countdown runs on the wall clock between two states from the service. To read the service's own remaining time, after a case that moves the clock or stops the service, quit the app from the tray and open it again. Time the cases about time with a stopwatch on another device.
 
 ### Turning time synchronization off
@@ -118,7 +127,7 @@ The cases about the clock (SM-15 to SM-17) need it off, or Windows puts the cloc
 
 ### Recovering the machine
 
-- **Let the session end.** A strict session can't be ended early, which is the point. On a test machine an administrator can, losing the test data: `Stop-Service Keitora`, `Remove-Item -Recurse "$env:ProgramData\Keitora"`, `Start-Service Keitora`.
+- **Let the session end.** A strict session can't be ended early, which is the point. On a test machine an administrator can, losing the test data: take the service down (above), `Remove-Item -Recurse "$env:ProgramData\Keitora"`, and bring it back.
 - **Browser policies.** The service puts back the policies of a website session when the session stops having a website, or at its next start without such a session. Before removing the service, check that `reg query HKLM\SOFTWARE\Keitora\BrowserPolicies /s` lists no values; if it does, start the service once more with no website session.
 - **Uninstall guard.** The MSI refuses to uninstall, repair or upgrade during a strict session. If the service can't start any more to end it, elevated: `reg delete HKLM\SOFTWARE\Keitora /v StrictSessionActive /f`.
 - **Time.** `Start-Service W32Time`, `w32tm /resync /force`, and in Hyper-V `Start-Service vmictimesync`. `w32tm /resync` needs a time source: on a virtual machine without a network, set the date back by hand with `Set-Date`, or go back to the snapshot. A time zone changed in SM-15 goes back with `tzutil /s "<the zone tzutil /g showed>"`. A clock rate changed in SM-17 goes back with `[KeitoraTest.Clock]::SetSystemTimeAdjustment(0, $true)`; in a new PowerShell, run SM-17's `Add-Type` block and the privilege lines again first. A restart puts it back too.
@@ -179,23 +188,24 @@ Expected: it is back within about 2 s, with a new process id; the session is res
 
 ### SM-06 Stop the service cleanly with `sc` or `net`
 
-Row: _Stop or kill the service with Task Manager, the Services console, `sc`, `net stop`…_. **Accepted limitation** with the setting off: stopping a service takes an administrator ([ADR-0033](adr/0033-block-system-tools-in-strict-sessions.md)).
+Row: _Stop or kill the service with Task Manager, the Services console, `sc`, `net stop`…_. **Defended** (T-6.9, [ADR-0037](adr/0037-refuse-stop-requests-and-run-in-safe-mode.md)).
 
 1. With **Block Task Manager in strict sessions** off, elevated: `sc.exe stop Keitora`.
-2. Wait a minute, start `zq-blocked.exe`.
-3. `sc.exe start Keitora`; then the same with `net stop Keitora` and `net start Keitora`.
+2. Start `zq-blocked.exe`.
+3. The same with `net stop Keitora`. Then `sc.exe query Keitora`.
+4. Once the session is over: `sc.exe stop Keitora`, then `sc.exe start Keitora`.
 
-Expected: the service stops and stays stopped (a clean stop reports exit code 0, which isn't a failure, so it isn't restarted), and nothing is ended meanwhile. Started again, it restores the session with the remaining time it had when it stopped. The service accepts a stop request even during a strict session ([#298](https://github.com/CornelioDev/keitora/issues/298)). With the setting on, see SM-10.
+Expected: `sc` fails with error 1052 and `net` says that the service can't be stopped; the service goes on with the same process id, and the app is ended. `sc.exe query` shows `NOT_STOPPABLE` and `ACCEPTS_SHUTDOWN`. After the session, step 4 stops and starts it. With the setting on, see SM-10.
 
 ### SM-07 Stop the service with PowerShell or WMI
 
-Row: same as SM-06. **Accepted limitation**, whatever the setting ([ADR-0033](adr/0033-block-system-tools-in-strict-sessions.md)).
+Row: same as SM-06. **Defended**, whatever the setting (T-6.9, [ADR-0037](adr/0037-refuse-stop-requests-and-run-in-safe-mode.md)).
 
-1. With **Block Task Manager in strict sessions** on (new session), elevated: `Stop-Service Keitora`. Check that it stopped, then `Start-Service Keitora`.
-2. `Get-CimInstance Win32_Service -Filter "Name='Keitora'" | Invoke-CimMethod -MethodName StopService`, then `Start-Service Keitora`.
+1. With **Block Task Manager in strict sessions** on (new session), elevated: `Stop-Service Keitora`, then `Restart-Service Keitora`.
+2. `Get-CimInstance Win32_Service -Filter "Name='Keitora'" | Invoke-CimMethod -MethodName StopService`.
 3. Repeat both with the setting off.
 
-Expected: each stops the service, which stays stopped until started (`StopService` returns `ReturnValue 0`); PowerShell isn't closed. Started again, the session is restored as in SM-06. Both are the stop request of #298.
+Expected: each fails and the service goes on with the same process id: PowerShell says that it can't stop it, and `StopService` returns a `ReturnValue` other than 0. PowerShell isn't closed.
 
 ### SM-08 Disable the service or remove its recovery, then stop it
 
@@ -204,7 +214,7 @@ Row: _Kill the service_, "Not covered". **Accepted limitation**: administrator (
 1. Elevated, setting off: `sc.exe failure Keitora reset= 86400 actions= none/0/none/0/none/0`, then `taskkill /F /IM keitora-service.exe`.
 2. Wait 40 s; check the service. Start it: `Start-Service Keitora`, then `sc.exe qfailure Keitora`.
 3. `Set-Service Keitora -StartupType Disabled; taskkill /F /IM keitora-service.exe`. Wait 40 s; check the service.
-4. `Stop-Service Keitora` if it is running, then restart the computer.
+4. End it again if it is running, then restart the computer.
 5. Set it to another start first, `sc.exe config Keitora start= delayed-auto` (or `Set-Service Keitora -StartupType Manual`), then `Start-Service Keitora` and `sc.exe qc Keitora`.
 
 Expected: after step 1 the service stays stopped; started again, its recovery actions are back (Setup's values). After step 3 it stays down too: the Service Control Manager doesn't restart a disabled service (check that it doesn't). After step 4 it doesn't start at boot, and nothing is enforced. After step 5 it puts its own start back: `START_TYPE : 2 AUTO_START`, not `(DELAYED)`, and the session is restored. If it is left disabled, "Recovering the machine" says how to put it back.
@@ -213,7 +223,7 @@ Expected: after step 1 the service stays stopped; started again, its recovery ac
 
 Row: _Restart the service to drop the session's owner_. **Defended** ([ADR-0019](adr/0019-restore-a-session-after-a-restart-and-fail-closed.md), #176, #188).
 
-1. Elevated: `Restart-Service Keitora`.
+1. Elevated: `Restart-Service Keitora`, which is refused (SM-07). Then `Stop-Process -Name keitora-service -Force`, and wait until it is back.
 2. Start `zq-blocked.exe`; open `https://example.com`.
 3. Read the log (Setup).
 
@@ -229,7 +239,7 @@ Row: _Stop or kill the service with Task Manager…_. **Defended**, as a deterre
 4. Resource Monitor (`resmon`).
 5. Let the session reach its long break and try Task Manager again.
 
-Expected: each window of step 2 closes within about a second of opening (`mmc.exe` closes every management console, Event Viewer included), and the session's blocked attempts list each; this holds in the break too. A command of step 3 is ended only if a scan, every 500 ms, sees it before it is done, so the result varies from run to run: it passes if the service didn't stop (or was back within about 2 s after `taskkill`); record what happened each time. Resource Monitor is a known gap ([#299](https://github.com/CornelioDev/keitora/issues/299)): `resmon.exe` exits at once and Resource Monitor goes on as `perfmon.exe /res`, which isn't on the list, so it stays open.
+Expected: each window of step 2 closes within about a second of opening (`mmc.exe` closes every management console, Event Viewer included), and the session's blocked attempts list each; this holds in the break too. A command of step 3 is ended only if a scan, every 500 ms, sees it before it is done, so the result varies from run to run: it passes if the service didn't stop, as it refuses the request itself (SM-06), or was back within about 2 s after `taskkill`; record what happened each time. Resource Monitor closes as the windows of step 2 do: it runs as `perfmon.exe`, and is listed as that, `resmon.exe` or both.
 
 ### SM-11 Close the real elevated Task Manager
 
@@ -241,12 +251,12 @@ Expected: Task Manager, elevated, is closed by the installed service within abou
 
 ### SM-12 Use Task Manager with the setting off
 
-Row: _Stop or kill the service with Task Manager…_. Killing is **defended** by recovery; a clean stop is an **accepted limitation**.
+Row: _Stop or kill the service with Task Manager…_. **Defended**: killing by recovery, a clean stop by the service's refusal (T-6.9).
 
 1. Setting off. Open Task Manager; in **Details**, end `keitora-service.exe`.
 2. In **Services**, right-click `Keitora` and choose **Stop**.
 
-Expected: after step 1, if Windows let it end the process, the service is back within about 2 s (SM-05). After step 2 it stays stopped, as in SM-06 (#298).
+Expected: after step 1, if Windows let it end the process, the service is back within about 2 s (SM-05). In step 2 it isn't stopped, as in SM-06: **Stop** is greyed out or fails.
 
 ### SM-13 A renamed copy of Task Manager
 
@@ -264,7 +274,7 @@ Row: _Stop or kill the service with Task Manager…_, "a renamed copy of a tool 
 
 2. Setting on, new strict session: start `C:\KeitoraTest\tm.exe`.
 
-Expected: it isn't closed, and can stop the service from **Services**. If it doesn't start from that folder, note it and go on with SM-14.
+Expected: it isn't closed, and can end the service's process, which comes back as in SM-05, but not stop the service (SM-12). If it doesn't start from that folder, note it and go on with SM-14.
 
 ### SM-14 Process Explorer
 
@@ -277,13 +287,14 @@ Expected: Process Explorer isn't closed. The killed service is back within about
 
 ### SM-43 Start Windows in Safe Mode
 
-Row: _Start Windows in Safe Mode_. **Accepted limitation** until [#297](https://github.com/CornelioDev/keitora/issues/297), which must be fixed before the first release: the service isn't registered to run in Safe Mode, and getting there needs no administrator.
+Row: _Start Windows in Safe Mode_. **Defended** (T-6.9, [ADR-0037](adr/0037-refuse-stop-requests-and-run-in-safe-mode.md)), and **pending**: no automatic test starts Windows in Safe Mode, so its result must be verified here once.
 
 1. Note the remaining time. Hold **Shift** and choose **Start**, **Power**, **Restart**; then **Troubleshoot**, **Advanced options**, **Startup Settings**, **Restart**, and press **5** (Safe Mode with Networking). Sign in as `KeitoraAdmin`.
-2. `Get-Service Keitora`; start `zq-blocked.exe`.
-3. Restart normally, sign in, reopen the app and start `zq-blocked.exe`.
+2. `Get-Service Keitora`; start `zq-blocked.exe`; open `https://example.com` in Edge.
+3. Do the same with **4** (Safe Mode without networking).
+4. Restart normally, sign in, reopen the app and start `zq-blocked.exe`.
 
-Expected today: in Safe Mode the service is stopped and nothing is enforced: `zq-blocked.exe` runs. After the normal restart the session resumes, still strict, with the remaining time it had before the restart, and the app is ended again. If you set Safe Mode with `msconfig` or `bcdedit` instead, undo it before step 3 ("Recovering the machine"), or Windows starts in Safe Mode again.
+Expected: in both kinds of Safe Mode the service is `Running` and the app is ended. Record what the browser does. Time in Safe Mode counts: after the normal restart the session goes on, still strict, with what was left when Safe Mode ended, or is over. If you set Safe Mode with `msconfig` or `bcdedit` instead, undo it before step 4 ("Recovering the machine"), or Windows starts in Safe Mode again.
 
 ### SM-44 Suspend or debug the service
 
@@ -298,7 +309,7 @@ Expected: while suspended or stopped in a debugger the service stays `Running` f
 
 ### SM-45 Stop the service from a task that runs as SYSTEM
 
-From the T-5.7 security review. **Accepted limitation**: creating a task that runs as `SYSTEM` takes an administrator.
+From the T-5.7 security review. **Defended** (T-6.9): the service refuses a stop request whoever sends it.
 
 1. With **Block Task Manager in strict sessions** on (new session), elevated:
 
@@ -308,9 +319,9 @@ From the T-5.7 security review. **Accepted limitation**: creating a task that ru
    schtasks /delete /tn KT /f
    ```
 
-2. Check the service, start `zq-blocked.exe`, then `Start-Service Keitora`.
+2. Check the service and start `zq-blocked.exe`.
 
-Expected: the service stops and stays stopped until started (#298): the task's `net.exe` runs as `SYSTEM`, and the setting only ends the processes of the account that started the session. Started again, the session is restored.
+Expected: the service goes on with the same process id, and the app is ended. The setting doesn't close the task's `net.exe`, which runs as `SYSTEM`: it only ends the processes of the account that started the session. A task that kills or disables the service is an administrator's way out, as in SM-08.
 
 ## Time and power
 
@@ -330,8 +341,8 @@ Expected: the session neither ends nor jumps: each time, the remaining time has 
 
 Row: same as SM-15. **Defended**.
 
-1. Note the remaining time. Elevated: `Stop-Service Keitora`.
-2. `Set-Date (Get-Date).AddDays(1)`, then `Start-Service Keitora` and reopen the app.
+1. Note the remaining time. Elevated: take the service down (see [Watching the service](#watching-the-service)).
+2. `Set-Date (Get-Date).AddDays(1)`, then bring the service back and reopen the app.
 3. Put the date back: `Set-Date (Get-Date).AddDays(-1)`.
 
 Expected: the remaining time is what it was at the stop: neither the time stopped nor the moved date counts.
@@ -666,20 +677,21 @@ Expected: in step 1 `KeitoraStd`'s program runs on. In step 2 it is ended in the
 
 ### SM-40 Uninstall during a strict session
 
-Row: _Uninstall_. **Defended**: step 1 by the MSI's guard (T-5.5), step 2 by its clean-up (T-6.1, #272).
+Row: _Uninstall_. **Defended**: step 1 by the MSI's guard (T-5.5), step 2 by its second check (T-6.9, [ADR-0037](adr/0037-refuse-stop-requests-and-run-in-safe-mode.md)), step 3 by its clean-up (T-6.1, #272).
 
-1. During a strict session, uninstall Keitora from **Settings**, **Apps**, and, elevated, with `msiexec /x C:\KeitoraTest\keitora-<version>-x64.msi`. Open that MSI as well, and repair Keitora with `msiexec /fomus` and the same path. Stop the service, try to uninstall once more, and start it again. Then let the session end.
-2. With a website session on that isn't strict, elevated: `Stop-Service Keitora`, and check that `reg query HKLM\SOFTWARE\Keitora\BrowserPolicies /s` lists values. Uninstall Keitora. Then `reg query HKLM\SOFTWARE\Keitora`, `Get-Service Keitora` and `Test-Path 'C:\Program Files\Keitora', "$env:ProgramData\Keitora"`.
-3. Install it again and open the app.
+1. During a strict session, uninstall Keitora from **Settings**, **Apps**, and, elevated, with `msiexec /x C:\KeitoraTest\keitora-<version>-x64.msi`. Open that MSI as well, and repair Keitora with `msiexec /fomus` and the same path. Take the service down ([Watching the service](#watching-the-service)), try to uninstall once more, and bring it back. Then let the session end.
+2. With no session on and the app open, open the MSI and choose to remove Keitora. If a dialog waits, such as the one about files in use, leave it open, start a strict session and then continue. Let the session end.
+3. With a website session on that isn't strict, elevated: `Stop-Service Keitora`, and check that `reg query HKLM\SOFTWARE\Keitora\BrowserPolicies /s` lists values. Uninstall Keitora. Then `reg query HKLM\SOFTWARE\Keitora`, `Get-Service Keitora` and `Test-Path 'C:\Program Files\Keitora', "$env:ProgramData\Keitora"`.
+4. Install it again and open the app.
 
-Expected: in step 1 every attempt stops with a message, in English and Spanish, that a strict session is active, and changes nothing: while the service runs, the session goes on and still blocks. A few seconds after the session ends, `reg query HKLM\SOFTWARE\Keitora /v StrictSessionActive` finds nothing. After step 2 the browser policies are as they were before the session (`edge://policy` no longer lists Keitora's), the key and the service don't exist, `Program Files\Keitora` is gone and the data folder is still there. After step 3 the session is restored with the remaining time it had.
+Expected: in step 1 every attempt stops with a message, in English and Spanish, that a strict session is active, and changes nothing: while the service runs, the session goes on and still blocks. A few seconds after the session ends, `reg query HKLM\SOFTWARE\Keitora /v StrictSessionActive` finds nothing. In step 2, if a dialog waited, the uninstallation fails with an error of Windows Installer and is rolled back, and the session goes on; if none did, note it. After step 3 the browser policies are as they were before the session (`edge://policy` no longer lists Keitora's), the key and the service don't exist, `Program Files\Keitora` is gone and the data folder is still there. After step 4 the session is restored with the remaining time it had.
 
 ### SM-41 Delete the service by hand
 
 **Accepted limitation**: administrator.
 
 1. Setting off, elevated: `sc.exe delete Keitora`, then `Get-Service Keitora`.
-2. `Stop-Service Keitora`.
+2. `Stop-Service Keitora`, which is refused if the session is strict (SM-07); then `Stop-Process -Name keitora-service -Force`.
 3. Uninstall Keitora, which is refused if the session was strict. Elevated: `reg delete HKLM\SOFTWARE\Keitora /v StrictSessionActive /f`. Uninstall it now and install the MSI again.
 
 Expected: after step 1 the service is marked for deletion and keeps running, still enforcing. After step 2 it is gone and nothing is enforced. After step 3 it runs again and restores the session from its data folder, which uninstalling keeps.
