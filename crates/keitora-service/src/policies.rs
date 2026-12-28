@@ -459,7 +459,7 @@ pub(crate) fn dword(number: u32) -> Value {
 }
 
 /// `text` as a `REG_SZ`, with its NUL.
-fn string_value(text: &str) -> Value {
+pub(crate) fn string_value(text: &str) -> Value {
     let data = text
         .encode_utf16()
         .chain([0])

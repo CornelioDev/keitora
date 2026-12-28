@@ -25,7 +25,8 @@
 //! close the ways around the extension ([`policies`]), and during a strict one
 //! it tells the uninstaller to refuse ([`uninstall_guard`]) and refuses to be
 //! stopped ([`service`]). In service mode, at every start, it sets its own
-//! automatic start and restart after a failure in the SCM ([`recovery`]).
+//! automatic start and restart after a failure in the SCM ([`recovery`]) and
+//! registers itself for Safe Mode ([`safe_boot`]).
 //!
 //! This crate contains no `unsafe` code: Win32 calls go through the safe
 //! wrappers of `keitora-sys` (ADR-0012).
@@ -49,6 +50,7 @@ pub mod pipe;
 pub mod policies;
 pub mod recovery;
 pub mod runtime;
+pub mod safe_boot;
 pub mod service;
 pub mod setup;
 mod stop_gate;

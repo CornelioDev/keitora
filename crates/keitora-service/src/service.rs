@@ -24,11 +24,13 @@
 //!    guard ([`crate::uninstall_guard`]) that an earlier run left;
 //! 4. sets its own automatic start and restart after a failure in the SCM
 //!    ([`crate::recovery`], T-5.2): if that fails, it logs what failed and
-//!    runs all the same;
+//!    runs all the same. The same goes for registering itself for Safe Mode
+//!    ([`crate::safe_boot`], #297);
 //! 5. runs [`crate::runtime`] until a stop or shutdown request arrives, then
 //!    reports itself stopped.
 //!
-//! Console mode never changes the SCM's configuration. An administrator can still end the process, disable the service or
+//! Console mode never changes the SCM's configuration nor registers for Safe
+//! Mode. An administrator can still end the process, disable the service or
 //! delete it: refusing a stop request is a deterrent, not a barrier.
 
 use std::error::Error;
@@ -55,7 +57,7 @@ use crate::policies::PolicyRoot;
 use crate::runtime::{self, StopReason};
 use crate::stop_gate::StopGate;
 use crate::uninstall_guard::UninstallGuard;
-use crate::{error_chain, logging, recovery};
+use crate::{error_chain, logging, recovery, safe_boot};
 
 /// The service's name in the SCM, which the installer registers it under.
 pub const SERVICE_NAME: &str = "Keitora";
@@ -174,6 +176,7 @@ fn run_service(data_dir: Option<&Path>) -> windows_service::Result<()> {
     // start time out; before the runtime, so that the restart actions are
     // in place before anything there can fail.
     assert_scm_config();
+    register_for_safe_mode(&policies);
     // Installed, the service runs as `SYSTEM` and ends only the processes of
     // the user who started the session, in every Windows session of theirs.
     runtime::run_with_stop_gate(
@@ -209,6 +212,19 @@ fn assert_scm_config() {
             "setting the service's start and recovery in the Service Control Manager panicked; \
              it runs with what is set there"
         ),
+    }
+}
+
+/// Registers the service in `root`'s Safe Mode keys, and logs a failure, or even
+/// a panic, which changes nothing else.
+fn register_for_safe_mode(root: &PolicyRoot) {
+    match catch_unwind(|| safe_boot::register(root)) {
+        Ok(Ok(())) => tracing::info!("the service also starts in Safe Mode"),
+        Ok(Err(error)) => tracing::error!(
+            "couldn't register the service for Safe Mode, so it may not start there: {}",
+            error_chain(&error)
+        ),
+        Err(_) => tracing::error!("registering the service for Safe Mode panicked"),
     }
 }
 
