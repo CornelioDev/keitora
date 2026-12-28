@@ -34,7 +34,8 @@
 //!   the service refuses a stop request during the strict session and accepts
 //!   it before and after (#298); the MSI's second check refuses on its own
 //!   (#298); the Safe Mode keys are there while Keitora is installed, and the
-//!   service puts them back when it starts (#297).
+//!   service puts them back when it starts (#297); Keitora can be uninstalled
+//!   when its service program is missing.
 //!
 //! # Not covered here
 //!
@@ -741,5 +742,25 @@ mod cycle {
         for key in SAFE_BOOT_KEYS {
             assert!(!machine_key_exists(key), "nor {key}");
         }
+
+        // Without its service program, as when an antivirus takes it away, the
+        // second check still runs. What that program cleans may stay.
+        let code = msiexec("/i", &package.msi, &OsString::new(), "t5-5-install-2");
+        assert_eq!(code, 0, "installs again: {}", log_tail("t5-5-install-2"));
+        wait_until_accepted(stop_too, "installed again: a stop is accepted");
+        let service_handle = service().expect("the service is installed");
+        service_handle.stop().expect("stops the service");
+        wait_until("the service stops", || {
+            state(&service_handle) == ServiceState::Stopped
+        });
+        drop(service_handle);
+        let program = program_dir().join("keitora-service.exe");
+        wait_until("the service program is deleted", || {
+            fs::remove_file(&program).is_ok()
+        });
+        let code = msiexec("/x", &package.msi, &OsString::new(), "t5-5-uninstall-2");
+        assert_eq!(code, 0, "uninstalls: {}", log_tail("t5-5-uninstall-2"));
+        wait_until("the service is deleted again", || service().is_none());
+        assert!(!program_dir().exists(), "no program files are left");
     }
 }

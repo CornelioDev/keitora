@@ -11,7 +11,8 @@
 //! # Criteria covered
 //!
 //! - **F1 Safe Mode** (#297): `the_msi_writes_both_safe_mode_keys_and_removes_them`.
-//! - **F3 The second check** (#298), by the installed service program as
+//! - **F3 The second check** (#298), by a copy of the service program inside
+//!   the MSI, so that a missing installed one stops no repair or uninstall, as
 //!   `SYSTEM`, right before the service is stopped, whenever a version is
 //!   already installed:
 //!   `it_checks_again_right_before_it_stops_the_service`,
@@ -30,6 +31,8 @@ mod msi;
 #[path = "acceptance_t6_9/safe_boot.rs"]
 #[expect(dead_code, reason = "this file only names the keys")]
 mod safe_boot;
+
+use std::fs;
 
 use msi::{Database, Row, evaluate, package, properties};
 use safe_boot::{SAFE_BOOT_KEYS, SAFE_BOOT_KIND};
@@ -79,13 +82,20 @@ fn it_checks_again_right_before_it_stops_the_service() {
     };
     let database = &package.database;
     let action = check(database);
-    // An installed program, deferred, as SYSTEM, and nothing else: its exit
+    // A program inside the MSI, deferred, as SYSTEM, and nothing else: its exit
     // code counts, it is waited for, and it isn't only for a rollback or a
     // commit.
-    assert_eq!(action.number("Type"), 18 | 0x400 | 0x800, "{action:?}");
+    assert_eq!(action.number("Type"), 2 | 0x400 | 0x800, "{action:?}");
+    // The helpers read a stream as its size.
+    let shipped = fs::metadata(package.files.join("keitora-service.exe"))
+        .expect("the service program")
+        .len();
     assert_eq!(
-        action.text("Source"),
-        database.file("keitora-service.exe").text("File")
+        database
+            .row("Binary", "Name", action.text("Source"))
+            .text("Data"),
+        shipped.to_string(),
+        "it is the service program that the MSI installs"
     );
 
     let at = database.sequence(action.text("Action"));
@@ -113,7 +123,7 @@ fn it_checks_again_unless_nothing_was_installed() {
         // The old version's own removal, in an upgrade.
         ("replaced", true),
         ("install", false),
-        // The new version, whose program isn't there yet.
+        // The new version: the old one's removal checks.
         ("upgrade", false),
     ] {
         assert_eq!(database.holds(scenario, action), runs, "{scenario}");
