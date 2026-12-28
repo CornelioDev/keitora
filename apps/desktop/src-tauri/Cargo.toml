@@ -26,8 +26,8 @@ keitora-core.workspace = true
 # service's own decoder before it is sent, and every frame read is decoded
 # with it before it reaches the interface.
 keitora-ipc.workspace = true
-# The one Win32 call the client needs, reading who owns the pipe it opened,
-# and opening the pipe itself (ADR-0012).
+# The Win32 calls the client needs: opening the pipe, reading who owns it, and
+# this user's `Run` entry in the registry (`autostart`) (ADR-0012).
 keitora-sys.workspace = true
 # The native open-file dialog behind "Browse for .exe…" (`pick_executable`,
 # T-3.8). Used directly rather than through tauri-plugin-dialog, which would
@@ -45,9 +45,6 @@ specta-typescript = "0.0.16"
 # the app its icon and menu in the notification area (`tray`, T-3.11).
 tauri = { version = "2.13", features = ["specta", "tray-icon"] }
 tauri-specta = { version = "=2.0.0-rc.30", features = ["derive", "typescript"] }
-# Launch at login: the app's value under HKCU\...\Run (`autostart`, T-3.13).
-# Only its Rust API is used: the interface gets no `autostart:*` permission.
-tauri-plugin-autostart = "2"
 # Windows toasts on a phase change, a completed session and a blocked app
 # (`notify`, T-3.12). Only its Rust API is used: the interface gets no
 # `notification:*` permission (capabilities/default.json).
