@@ -271,6 +271,15 @@ jobs:
           $env:KEITORA_TEST_MSI = (Get-Item target\msi\keitora-*-x64.msi).FullName
           cargo test --locked -p keitora-service --test acceptance_t6_1_msi -- --test-threads=1 --nocapture
 
+      # After the step above, as both need a computer without Keitora. It waits for a
+      # strict session of three minutes to end.
+      - name: Test that the MSI refuses to uninstall during a strict session
+        env:
+          KEITORA_TEST_MSI_INSTALL: "1"
+        run: |
+          $env:KEITORA_TEST_MSI = (Get-Item target\msi\keitora-*-x64.msi).FullName
+          cargo test --locked -p keitora-service --test acceptance_t5_5_msi -- --test-threads=1 --nocapture
+
   # Its own job, and not part of `just check`: a new advisory can fail it with no
   # change in the repository, and the result depends on the npm registry. It only
   # audits: the npm license check (`just npm-licenses`) is off as a gate during the
