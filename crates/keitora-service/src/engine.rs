@@ -603,7 +603,8 @@ impl ServiceEngine {
     /// session, before its events and its save, so a change reaches the
     /// monitor even while the store makes the rest wait.
     ///
-    /// A session with no known owner enforces nothing.
+    /// A session with no known owner enforces nothing, but still counts as
+    /// strict if it is.
     fn publish_enforcement(&self, state: &State) {
         let enforcement = match &state.session {
             Some(Session {
@@ -619,7 +620,12 @@ impl ServiceEngine {
             ),
             _ => Enforcement::idle(),
         };
-        self.enforcement.publish(enforcement);
+        let strict = state
+            .session
+            .as_ref()
+            .filter(|session| matches!(session.lock, LockKind::UntilTimerEnds))
+            .map(|_| state.engine.clone());
+        self.enforcement.publish(enforcement.with_strict(strict));
     }
 
     /// Who requests handled in this process without a pipe come from: the
@@ -2334,6 +2340,32 @@ mod tests {
             .store
             .save_bound_snapshot(&bound)
             .expect("saves");
+    }
+
+    #[test]
+    fn only_an_active_strict_session_counts_as_strict() {
+        let preset = || PomodoroPreset::new(1, 1, 1, 1).expect("valid");
+        let strict =
+            |engine: &ServiceEngine| engine.enforcement().strict_session_at(engine.clock());
+        let h = harness("strict-session");
+        assert!(!strict(&h.engine), "no session");
+        for lock in [LockKind::None, LockKind::RandomText { len: 8 }] {
+            h.start(preset(), lock);
+            assert!(!strict(&h.engine), "{lock:?}");
+            h.clock.advance(Duration::from_secs(121));
+        }
+        h.start(preset(), LockKind::UntilTimerEnds);
+        assert!(strict(&h.engine), "focus");
+        h.clock.advance(Duration::from_secs(61));
+        assert!(strict(&h.engine), "a break");
+        h.engine.checkpoint();
+        rebind(&h, |bound| bound.owner = None);
+        assert!(strict(&restart(&h)), "restored, with no known starter");
+        h.clock.advance(Duration::from_secs(60));
+        assert!(
+            !strict(&h.engine),
+            "the schedule ran out, even before a tick"
+        );
     }
 
     #[test]

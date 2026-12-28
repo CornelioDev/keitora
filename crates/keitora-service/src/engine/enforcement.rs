@@ -26,6 +26,10 @@ use crate::pipe::ClientIdentity;
 pub struct Enforcement {
     /// The session, if any.
     session: Option<Enforced>,
+    /// The core engine of a strict session, as its last change left it. Kept
+    /// apart from `session`, as a strict session whose starter isn't known
+    /// enforces nothing but is still strict.
+    strict: Option<Engine>,
 }
 
 /// A session to enforce.
@@ -89,7 +93,27 @@ impl Enforcement {
                 owner,
                 block_system_tools,
             }),
+            strict: None,
         }
+    }
+
+    /// The same, for a strict session if `strict` is its core engine.
+    pub(crate) fn with_strict(self, strict: Option<Engine>) -> Self {
+        Self { strict, ..self }
+    }
+
+    /// Whether a strict (`UntilTimerEnds`) session is active at the instant
+    /// `clock` reads now, in focus or in a break, whoever started it.
+    ///
+    /// While it is, the uninstaller is told so ([`crate::uninstall_guard`],
+    /// T-5.5). Like [`Enforcement::blocking_at`], it is false once the
+    /// schedule has run out, even before a tick records the end.
+    #[must_use]
+    pub fn strict_session_at(&self, clock: &(dyn Clock + Send + Sync)) -> bool {
+        // `can_stop` refuses exactly while a strict session's schedule runs.
+        self.strict
+            .as_ref()
+            .is_some_and(|engine| engine.can_stop(clock).is_err())
     }
 
     /// Who started the session, if there is one. Only their processes may

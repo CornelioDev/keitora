@@ -90,7 +90,7 @@ pub const ADDED_ENTRIES_KEY: &str = r"SOFTWARE\Keitora\ForceInstallEntries";
 
 /// The key, under the root, that holds everything Keitora keeps in the
 /// registry.
-const KEITORA_KEY: &str = r"SOFTWARE\Keitora";
+pub(crate) const KEITORA_KEY: &str = r"SOFTWARE\Keitora";
 
 /// The update URL of the Chrome Web Store, for Chrome's and Brave's
 /// force-install list.
@@ -115,7 +115,8 @@ pub const RELEASE_EXTENSION_IDS: ExtensionIds = ExtensionIds {
     edge_add_ons: None,
 };
 
-/// Where the policies are written.
+/// Where the policies, and the uninstall guard
+/// ([`crate::uninstall_guard`]), are written.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PolicyRoot(Root);
 
@@ -205,7 +206,7 @@ impl PolicyRoot {
 
     /// Opens `key`, a path under the root, for `access`; `None` if it
     /// doesn't exist.
-    fn open(&self, key: &str, access: Access) -> Result<Option<Key>, PolicyError> {
+    pub(crate) fn open(&self, key: &str, access: Access) -> Result<Option<Key>, PolicyError> {
         let (hive, path) = self.locate(key);
         Key::open(hive, &path, access).map_err(|source| PolicyError::Registry {
             action: "open",
@@ -216,7 +217,7 @@ impl PolicyRoot {
 
     /// Opens `key`, a path under the root, for reading and writing,
     /// creating it if needed.
-    fn create(&self, key: &str) -> Result<Key, PolicyError> {
+    pub(crate) fn create(&self, key: &str) -> Result<Key, PolicyError> {
         let (hive, path) = self.locate(key);
         Key::create(hive, &path, Access::ReadWrite).map_err(|source| PolicyError::Registry {
             action: "open or create",
@@ -247,7 +248,8 @@ impl fmt::Display for PolicyRoot {
     }
 }
 
-/// Why a policy couldn't be set, put back or added.
+/// Why a policy couldn't be set, put back or added, or the uninstall guard
+/// ([`crate::uninstall_guard`]) published.
 #[derive(Debug, thiserror::Error)]
 pub enum PolicyError {
     /// [`PolicyRoot::current_user`] was given an empty subkey, or one with
@@ -449,7 +451,7 @@ fn dword_of(value: &Value) -> Option<u32> {
 }
 
 /// `number` as a `REG_DWORD`.
-fn dword(number: u32) -> Value {
+pub(crate) fn dword(number: u32) -> Value {
     Value {
         kind: REG_DWORD,
         data: number.to_le_bytes().to_vec(),

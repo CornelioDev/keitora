@@ -22,7 +22,8 @@
 //! have an active extension; the monitor treats one that hasn't, during a
 //! session that blocks a website, as a blocked app. While the session's
 //! blocklist has a website, the service also sets browser policies that
-//! close the ways around the extension ([`policies`]). In service mode, it
+//! close the ways around the extension ([`policies`]), and during a strict one
+//! it tells the uninstaller to refuse ([`uninstall_guard`]). In service mode, it
 //! sets its own automatic start and restart after a failure in the SCM at
 //! every start ([`recovery`]).
 //!
@@ -51,6 +52,7 @@ pub mod runtime;
 pub mod service;
 pub mod setup;
 pub mod store;
+pub mod uninstall_guard;
 
 /// The executable's name, which starts every message it prints on stderr.
 pub const PROGRAM_NAME: &str = "keitora-service";

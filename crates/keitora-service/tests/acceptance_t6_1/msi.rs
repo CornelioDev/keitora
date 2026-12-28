@@ -2,7 +2,7 @@
 
 //! The MSI under test: where the environment says it is, what its database
 //! holds, its files, and running `msiexec`. T-6.1 wrote it; T-5.5's
-//! uninstall guard can include it too.
+//! uninstall guard uses it too.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -29,13 +29,8 @@ const MSIEXEC_LIMIT: Duration = Duration::from_secs(600);
 /// `ERROR_INSTALL_ALREADY_RUNNING`: Windows is busy with another MSI.
 const INSTALL_ALREADY_RUNNING: i32 = 1618;
 
-/// Prints the MSI `KEITORA_T61_MSI`, read only, one tab-separated line per
-/// item: `S` a summary property, `R` a row of a table as `column=value`
-/// cells (a stream as its size), and `C` a condition of an action or a
-/// launch condition, evaluated by Windows Installer in each scenario: 0
-/// false, 1 true, 2 none, 3 invalid. Opening the package this way installs
-/// nothing and ignores what this computer has installed.
-const READ_SCRIPT: &str = r#"
+/// What both scripts start with.
+const PRELUDE: &str = r#"
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 function Call($object, $name, $kind, $arguments) { $object.GetType().InvokeMember($name, $kind, $null, $object, $arguments) }
@@ -45,6 +40,12 @@ function Line($cells) {
 }
 $installer = New-Object -ComObject WindowsInstaller.Installer
 $installer.UILevel = 2
+"#;
+
+/// Prints the MSI `KEITORA_T61_MSI`, read only, one tab-separated line per
+/// item: `S` a summary property, and `R` a row of a table as `column=value`
+/// cells (a stream as its size).
+const READ_SCRIPT: &str = r#"
 $database = Call $installer 'OpenDatabase' 'InvokeMethod' @($env:KEITORA_T61_MSI, 0)
 $summary = Call $database 'SummaryInformation' 'GetProperty' @(0)
 foreach ($id in 7, 15) { Line @('S', $id, (Call $summary 'Property' 'GetProperty' @($id))) }
@@ -66,39 +67,25 @@ function Rows($table) {
     $null = Call $view 'Close' 'InvokeMethod' $null
     , $rows
 }
-$tables = @{}
 foreach ($row in (Rows '_Tables')) {
     $table = $row['Name']
-    $tables[$table] = Rows $table
-    foreach ($item in $tables[$table]) {
+    foreach ($item in (Rows $table)) {
         Line (@('R', $table) + @($item.Keys | ForEach-Object { "$_=$($item[$_])" }))
     }
 }
-$some = '{11111111-2222-3333-4444-555555555555}'
-$installed = @{ Installed = '2026/12/28 10:00:00' }
-$scenarios = [ordered]@{
-    install = @{}
-    upgrade = @{}
-    downgrade = @{}
-    uninstall = $installed + @{ REMOVE = 'ALL' }
-    replaced = $installed + @{ REMOVE = 'ALL'; UPGRADINGPRODUCTCODE = $some }
-    repair = $installed + @{ REINSTALL = 'ALL'; REINSTALLMODE = 'omus' }
-}
-foreach ($row in $tables['Upgrade']) {
-    $scenario = if ([int]$row['Attributes'] -band 2) { 'downgrade' } else { 'upgrade' }
-    $scenarios[$scenario][$row['ActionProperty']] = $some
-}
+"#;
+
+/// Evaluates `KEITORA_T61_SCENARIOS`: prints a line per scenario with
+/// Windows Installer's result for each condition: 0 false, 1 true, 2 none, 3
+/// invalid. Opening the package this way installs nothing and ignores what
+/// this computer has installed.
+const EVALUATE_SCRIPT: &str = r#"
+$asked = $env:KEITORA_T61_SCENARIOS | ConvertFrom-Json
 $session = Call $installer 'OpenPackage' 'InvokeMethod' @($env:KEITORA_T61_MSI, 1)
-foreach ($scenario in $scenarios.Keys) {
-    $properties = $scenarios[$scenario]
-    foreach ($name in $properties.Keys) { $null = Call $session 'Property' 'SetProperty' @($name, $properties[$name]) }
-    foreach ($row in $tables['InstallExecuteSequence']) {
-        Line @('C', $scenario, $row['Action'], (Call $session 'EvaluateCondition' 'InvokeMethod' @([string]$row['Condition'])))
-    }
-    foreach ($row in $tables['LaunchCondition']) {
-        Line @('C', $scenario, ('launch: ' + $row['Condition']), (Call $session 'EvaluateCondition' 'InvokeMethod' @([string]$row['Condition'])))
-    }
-    foreach ($name in $properties.Keys) { $null = Call $session 'Property' 'SetProperty' @($name, '') }
+foreach ($scenario in $asked.scenarios) {
+    foreach ($property in $scenario.properties) { $null = Call $session 'Property' 'SetProperty' @($property.name, $property.value) }
+    Line @($asked.conditions | ForEach-Object { Call $session 'EvaluateCondition' 'InvokeMethod' @([string]$_) })
+    foreach ($property in $scenario.properties) { $null = Call $session 'Property' 'SetProperty' @($property.name, '') }
 }
 "#;
 
@@ -171,33 +158,90 @@ impl Row {
 pub(crate) struct Database {
     tables: BTreeMap<String, Vec<Row>>,
     summary: BTreeMap<String, String>,
-    conditions: BTreeMap<(String, String), String>,
+    conditions: BTreeMap<(String, String), bool>,
+}
+
+/// Runs [`PRELUDE`] and `script` on `msi` with `scenarios`, and returns the
+/// cells of each line it prints.
+fn run_script(script: &str, msi: &Path, scenarios: &str) -> Vec<Vec<String>> {
+    let output = Command::new(system_tool(r"WindowsPowerShell\v1.0\powershell.exe"))
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+        ])
+        .arg(format!("{PRELUDE}{script}"))
+        .env_remove("PSModulePath")
+        .env("KEITORA_T61_MSI", msi)
+        .env("KEITORA_T61_SCENARIOS", scenarios)
+        .stdin(Stdio::null())
+        .output()
+        .expect("runs Windows PowerShell");
+    assert!(
+        output.status.success(),
+        "couldn't read the MSI's database: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout)
+        .expect("UTF-8")
+        .lines()
+        .map(|line| line.split('\t').map(unescape).collect())
+        .collect()
+}
+
+/// The properties a scenario sets, by name.
+pub(crate) type Properties = Vec<(String, String)>;
+
+/// [`Properties`] from literals.
+pub(crate) fn properties(pairs: &[(&str, &str)]) -> Properties {
+    pairs
+        .iter()
+        .map(|&(name, value)| (name.to_owned(), value.to_owned()))
+        .collect()
+}
+
+/// What Windows Installer makes of each of `conditions` with the properties
+/// of each of `scenarios`: whether it holds. An empty condition does.
+pub(crate) fn evaluate(
+    msi: &Path,
+    scenarios: &[Properties],
+    conditions: &[&str],
+) -> Vec<Vec<bool>> {
+    let scenarios: Vec<_> = scenarios
+        .iter()
+        .map(|properties| {
+            let properties: Vec<_> = properties
+                .iter()
+                .map(|(name, value)| serde_json::json!({ "name": name, "value": value }))
+                .collect();
+            serde_json::json!({ "properties": properties })
+        })
+        .collect();
+    let asked = serde_json::json!({ "scenarios": scenarios, "conditions": conditions });
+    let answers = run_script(EVALUATE_SCRIPT, msi, &asked.to_string());
+    assert_eq!(answers.len(), scenarios.len(), "a line per scenario");
+    answers
+        .iter()
+        .map(|line| {
+            assert_eq!(line.len(), conditions.len(), "a result per condition");
+            line.iter()
+                .zip(conditions)
+                .map(|(result, condition)| match result.as_str() {
+                    "0" => false,
+                    "1" | "2" => true,
+                    other => panic!("the condition {condition:?} evaluates to {other:?}"),
+                })
+                .collect()
+        })
+        .collect()
 }
 
 impl Database {
     fn read(msi: &Path) -> Self {
-        let output = Command::new(system_tool(r"WindowsPowerShell\v1.0\powershell.exe"))
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-Command",
-                READ_SCRIPT,
-            ])
-            .env_remove("PSModulePath")
-            .env("KEITORA_T61_MSI", msi)
-            .stdin(Stdio::null())
-            .output()
-            .expect("runs Windows PowerShell");
-        assert!(
-            output.status.success(),
-            "couldn't read the MSI's database: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
         let mut database = Self::default();
-        for line in String::from_utf8(output.stdout).expect("UTF-8").lines() {
-            let cells: Vec<String> = line.split('\t').map(unescape).collect();
+        for cells in run_script(READ_SCRIPT, msi, "") {
             match cells.as_slice() {
                 [kind, id, value] if kind == "S" => {
                     database.summary.insert(id.clone(), value.clone());
@@ -216,16 +260,59 @@ impl Database {
                         .or_default()
                         .push(Row(row));
                 }
-                [kind, scenario, what, result] if kind == "C" => {
-                    database
-                        .conditions
-                        .insert((scenario.clone(), what.clone()), result.clone());
-                }
                 other => panic!("unexpected line: {other:?}"),
             }
         }
         assert!(!database.tables.is_empty(), "the MSI has tables");
+        database.evaluate_scenarios(msi);
         database
+    }
+
+    /// Evaluates every action's condition of `InstallExecuteSequence` and
+    /// every launch condition in the usual scenarios, for [`Database::holds`].
+    fn evaluate_scenarios(&mut self, msi: &Path) {
+        let some = "{11111111-2222-3333-4444-555555555555}";
+        let installed = ("Installed", "2026/12/28 10:00:00");
+        // msidbUpgradeAttributesOnlyDetect.
+        let detected = |newer: bool| -> Properties {
+            self.rows("Upgrade")
+                .iter()
+                .filter(|row| (row.number("Attributes") & 2 != 0) == newer)
+                .map(|row| (row.text("ActionProperty").to_owned(), some.to_owned()))
+                .collect()
+        };
+        let (names, scenarios): (Vec<_>, Vec<_>) = [
+            ("install", Vec::new()),
+            ("upgrade", detected(false)),
+            ("downgrade", detected(true)),
+            ("uninstall", properties(&[installed, ("REMOVE", "ALL")])),
+            (
+                "replaced",
+                properties(&[installed, ("REMOVE", "ALL"), ("UPGRADINGPRODUCTCODE", some)]),
+            ),
+            (
+                "repair",
+                properties(&[installed, ("REINSTALL", "ALL"), ("REINSTALLMODE", "omus")]),
+            ),
+        ]
+        .into_iter()
+        .unzip();
+        let (what, conditions): (Vec<String>, Vec<&str>) = self
+            .rows("InstallExecuteSequence")
+            .iter()
+            .map(|row| (row.text("Action").to_owned(), row.text("Condition")))
+            .chain(self.rows("LaunchCondition").iter().map(|row| {
+                let condition = row.text("Condition");
+                (format!("launch: {condition}"), condition)
+            }))
+            .unzip();
+        let mut evaluated = BTreeMap::new();
+        for (scenario, results) in names.iter().zip(evaluate(msi, &scenarios, &conditions)) {
+            for (what, result) in what.iter().zip(results) {
+                evaluated.insert(((*scenario).to_owned(), what.clone()), result);
+            }
+        }
+        self.conditions = evaluated;
     }
 
     /// The rows of `table`; none if the MSI has no such table.
@@ -264,11 +351,10 @@ impl Database {
     /// `InstallExecuteSequence`, or `launch: <condition>`.
     pub(crate) fn holds(&self, scenario: &str, what: &str) -> bool {
         let key = (scenario.to_owned(), what.to_owned());
-        match self.conditions.get(&key).map(String::as_str) {
-            Some("0") => false,
-            Some("1" | "2") => true,
-            other => panic!("the condition of {what} in {scenario} evaluates to {other:?}"),
-        }
+        *self
+            .conditions
+            .get(&key)
+            .unwrap_or_else(|| panic!("no condition of {what} in {scenario}"))
     }
 
     /// The row of `File` whose file is named `name`.
@@ -293,7 +379,7 @@ impl Database {
     }
 }
 
-/// Undoes the escapes of `READ_SCRIPT`.
+/// Undoes the escapes of [`PRELUDE`]'s `Line`.
 fn unescape(cell: &str) -> String {
     let mut text = String::new();
     let mut characters = cell.chars();
@@ -426,8 +512,8 @@ pub(crate) fn msiexec(verb: &str, msi: &Path, arguments: &OsString, log: &str) -
     }
 }
 
-/// The lines of the log `name` that say what failed, and its last ones.
-pub(crate) fn log_tail(name: &str) -> String {
+/// The whole log `name`, which `msiexec` writes in UTF-16.
+pub(crate) fn log_text(name: &str) -> String {
     let bytes = fs::read(log_path(name)).unwrap_or_default();
     let units: Vec<u16> = bytes
         .as_chunks::<2>()
@@ -435,7 +521,12 @@ pub(crate) fn log_tail(name: &str) -> String {
         .iter()
         .map(|&pair| u16::from_le_bytes(pair))
         .collect();
-    let text = String::from_utf16_lossy(&units);
+    String::from_utf16_lossy(&units)
+}
+
+/// The lines of the log `name` that say what failed, and its last ones.
+pub(crate) fn log_tail(name: &str) -> String {
+    let text = log_text(name);
     let lines: Vec<&str> = text.lines().collect();
     let last = lines.len().saturating_sub(40);
     let shown: Vec<&str> = lines
