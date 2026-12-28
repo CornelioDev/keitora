@@ -490,9 +490,24 @@ mod cycle {
     #[derive(Debug, PartialEq)]
     struct Installed {
         files: Vec<(PathBuf, u64, SystemTime)>,
-        keys: Vec<String>,
+        keys: Vec<Vec<String>>,
         service: ServiceState,
         process: Option<u32>,
+    }
+
+    /// Every line `reg query /s` shows, each with the key it belongs to, sorted:
+    /// a rollback can write a key's values back in another order.
+    fn lines_by_key(shown: &str) -> Vec<String> {
+        let mut key = "";
+        let mut lines = Vec::new();
+        for line in shown.lines() {
+            if line.starts_with("HKEY_") {
+                key = line;
+            }
+            lines.push(format!("{key}: {line}"));
+        }
+        lines.sort();
+        lines
     }
 
     impl Installed {
@@ -526,7 +541,7 @@ mod cycle {
                 .map(|key| {
                     let shown = reg(&["query", &format!(r"HKEY_LOCAL_MACHINE\{key}"), "/s"]);
                     assert!(shown.status.success(), "{key} is there");
-                    String::from_utf8_lossy(&shown.stdout).into_owned()
+                    lines_by_key(&String::from_utf8_lossy(&shown.stdout))
                 })
                 .collect(),
                 service: state(&service().expect("the service is installed")),
@@ -705,9 +720,11 @@ mod cycle {
             assert!(deleted.status.success(), "test setup: {deleted:?}");
         }
         run_tool("sc.exe", &["config", SERVICE_NAME, "start=", "auto"]);
-        service_handle
-            .start::<&OsStr>(&[])
-            .expect("starts the service");
+        // Said, not asserted: the SCM's own restart, a second after the process
+        // ended, may come first. Either way it must run.
+        if let Err(error) = service_handle.start::<&OsStr>(&[]) {
+            eprintln!("starting the service: {error:?}");
+        }
         wait_until("the service runs", || {
             state(&service_handle) == ServiceState::Running
         });
