@@ -59,6 +59,10 @@
 //!    answered. Until the engine exists it stays as it is: a session that
 //!    can't be read may be a strict one. A failure is logged and tried again
 //!    every tick; it never changes the session.
+//!
+//!    In service mode, the Service Control Manager is told at the same moments
+//!    whether it may stop the service (#298): not during a strict session.
+//!    Until the engine exists, the guard that an earlier run left says so.
 //! 5. When told to stop, it closes the pipe, stops the monitor and saves a
 //!    last checkpoint. The uninstall guard stays set if a strict session is
 //!    still active. The browser policies stay as they are: a session the
@@ -100,6 +104,7 @@ use crate::extension::{ExtensionSettings, Extensions, identify};
 use crate::monitor::{Owner, ProcessMonitor, SystemTools};
 use crate::pipe::{ClientIdentity, PIPE_NAME, PipeServer, Reporter, RequestHandler};
 use crate::policies::{BrowserPolicies, PolicyRoot, RELEASE_EXTENSION_IDS};
+use crate::stop_gate::StopGate;
 use crate::store::{Distrust, Store, StoreFiles};
 use crate::uninstall_guard::GuardKeeper;
 
@@ -199,13 +204,50 @@ pub fn run_with_system_tools(
         data_dir,
         owner.as_ref(),
         (extension, system_tools),
-        Some(policies),
+        Outside {
+            policies: Some(policies),
+            stop_gate: None,
+        },
     )
+}
+
+/// [`run`] in service mode: `stop_gate` tells the Service Control Manager
+/// whether it may stop the service (#298).
+pub(crate) fn run_with_stop_gate(
+    stop: &Receiver<StopReason>,
+    data_dir: Option<&Path>,
+    owner: Option<Owner>,
+    extension: &ExtensionSettings,
+    policies: &PolicyRoot,
+    stop_gate: &Arc<StopGate>,
+) -> StopReason {
+    run_on(
+        PIPE_NAME,
+        &Arc::new(EngineSlot::default()),
+        stop,
+        data_dir,
+        owner.as_ref(),
+        (extension, &SystemTools::default()),
+        Outside {
+            policies: Some(policies),
+            stop_gate: Some(stop_gate),
+        },
+    )
+}
+
+/// What the service keeps in step with the session outside its data folder:
+/// nothing, by default.
+#[derive(Debug, Clone, Copy, Default)]
+struct Outside<'a> {
+    /// Where the browser policies and the uninstall guard are written.
+    policies: Option<&'a PolicyRoot>,
+    /// What tells the Service Control Manager whether it may stop the service.
+    stop_gate: Option<&'a Arc<StopGate>>,
 }
 
 /// [`run_with_system_tools`], serving `handler` on the pipe `pipe_name`:
 /// the unit tests serve a name of their own, ask `handler` directly, and
-/// write nothing in the registry (`policies` `None`). The settings of the
+/// write nothing in the registry (`outside` by default). The settings of the
 /// programs the monitor ends by file name, the browsers' and the system
 /// tools', come as one pair.
 fn run_on(
@@ -215,7 +257,7 @@ fn run_on(
     data_dir: Option<&Path>,
     owner: Option<&Owner>,
     (extension, system_tools): (&ExtensionSettings, &SystemTools),
-    policies: Option<&PolicyRoot>,
+    outside: Outside<'_>,
 ) -> StopReason {
     tracing::info!("running");
     if data_dir.is_none() {
@@ -238,18 +280,21 @@ fn run_on(
         Arc::clone(&clock),
         Arc::<PipeEvents>::clone(&events),
     ));
-    let guard = policies.cloned().map(GuardKeeper::new).map(Arc::new);
+    let followers = Arc::new(Followers {
+        guard: outside.policies.cloned().map(GuardKeeper::new),
+        stop_gate: outside.stop_gate.cloned(),
+    });
     let served: Arc<dyn RequestHandler> = Arc::new(ServiceHandler {
         engine: Arc::clone(handler),
         extensions: Arc::clone(&extensions),
-        guard: guard.clone(),
+        followers: Arc::clone(&followers),
     });
     let mut pipe_retry = Retry::default();
     let mut store_retry = Retry::default();
     let mut engine: Option<Arc<ServiceEngine>> = None;
     let mut monitor: Option<ProcessMonitor> = None;
     let mut monitor_failed = false;
-    let mut policies = policies.cloned().map(PolicyKeeper::start);
+    let mut policies = outside.policies.cloned().map(PolicyKeeper::start);
     let reason = loop {
         // The pipe first, so that its name is held while the store opens.
         if !events.is_serving() && pipe_retry.is_due() {
@@ -287,7 +332,7 @@ fn run_on(
                     }
                     store_retry.succeeded();
                     // Before anyone can see a restored session.
-                    follow_session(guard.as_deref(), &started);
+                    followers.start(&started);
                     handler.install(&started);
                     engine = Some(started);
                 }
@@ -325,7 +370,7 @@ fn run_on(
             if catch_unwind(AssertUnwindSafe(|| engine.tick())).is_err() {
                 tracing::error!("a tick of the engine panicked; the next one runs as usual");
             }
-            follow_session(guard.as_deref(), engine);
+            followers.follow(engine);
             if let Some(monitor) = monitor.as_mut()
                 && catch_unwind(AssertUnwindSafe(|| monitor.check_progress())).is_err()
             {
@@ -342,6 +387,8 @@ fn run_on(
                     tracing::error!("keeping the browser policies in step panicked");
                 }
             }
+        } else {
+            followers.update_stop_gate();
         }
         if catch_unwind(AssertUnwindSafe(|| extensions.expire())).is_err() {
             tracing::error!("expiring the extensions' reports panicked");
@@ -361,19 +408,51 @@ fn run_on(
             tracing::error!("the last checkpoint panicked");
         }
         // A session that has just ended doesn't leave it set.
-        follow_session(guard.as_deref(), &engine);
+        followers.follow(&engine);
     }
     tracing::info!("stopping: {reason}");
     reason
 }
 
-/// Brings the uninstall guard, if any, in step with `engine`'s session. A
-/// panic is logged, like one in any other of the main loop's work.
-fn follow_session(guard: Option<&GuardKeeper>, engine: &ServiceEngine) {
-    if let Some(guard) = guard
-        && catch_unwind(AssertUnwindSafe(|| guard.follow(engine))).is_err()
-    {
-        tracing::error!("keeping the uninstall guard in step panicked");
+/// What must know at once whether a strict session is active: the uninstall
+/// guard and the Service Control Manager. A panic in either is logged, like one
+/// in any other of the main loop's work, and doesn't keep the other from it.
+#[derive(Debug)]
+struct Followers {
+    /// The uninstall guard.
+    guard: Option<GuardKeeper>,
+    /// What tells the Service Control Manager.
+    stop_gate: Option<Arc<StopGate>>,
+}
+
+impl Followers {
+    /// Follows `engine`, which has just started, from now on.
+    fn start(&self, engine: &Arc<ServiceEngine>) {
+        if let Some(gate) = &self.stop_gate {
+            gate.engine_started(engine);
+        }
+        self.follow(engine);
+    }
+
+    /// Brings both in step with `engine`'s session.
+    fn follow(&self, engine: &ServiceEngine) {
+        if let Some(guard) = &self.guard
+            && catch_unwind(AssertUnwindSafe(|| guard.follow(engine))).is_err()
+        {
+            tracing::error!("keeping the uninstall guard in step panicked");
+        }
+        self.update_stop_gate();
+    }
+
+    /// Tells the Service Control Manager whether it may stop the service, if
+    /// that changed: by the engine's session, or by the uninstall guard while
+    /// there is no engine.
+    fn update_stop_gate(&self) {
+        if let Some(gate) = &self.stop_gate
+            && catch_unwind(AssertUnwindSafe(|| gate.update())).is_err()
+        {
+            tracing::error!("telling the Service Control Manager about the session panicked");
+        }
     }
 }
 
@@ -868,8 +947,8 @@ struct ServiceHandler {
     engine: Arc<EngineSlot>,
     /// The browsers' extension statuses.
     extensions: Arc<Extensions>,
-    /// The uninstall guard, set before a strict start is answered.
-    guard: Option<Arc<GuardKeeper>>,
+    /// What knows of a strict session before its start is answered.
+    followers: Arc<Followers>,
 }
 
 impl ServiceHandler {
@@ -881,9 +960,10 @@ impl ServiceHandler {
     }
 
     /// The engine's answer to `request`, as `handle` gets it. If it starts a
-    /// session, the uninstall guard follows it before the answer is sent, once
-    /// the engine's lock is free again. The request itself plays no part in
-    /// what is written: only the engine's session does.
+    /// session, the uninstall guard and the Service Control Manager know it
+    /// before the answer is sent, once the engine's lock is free again. The
+    /// request itself plays no part in what they are told: only the engine's
+    /// session does.
     fn engine_answer(
         &self,
         request: Request,
@@ -895,7 +975,7 @@ impl ServiceHandler {
             && answer == Response::Ok
             && let Some(engine) = self.engine.engine()
         {
-            follow_session(self.guard.as_deref(), &engine);
+            self.followers.follow(&engine);
         }
         answer
     }
@@ -1006,6 +1086,7 @@ impl EventSink for PipeEvents {
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc;
     use std::time::Instant;
 
@@ -1014,6 +1095,7 @@ mod tests {
     use keitora_ipc::Phase;
 
     use super::*;
+    use crate::uninstall_guard::UninstallGuard;
 
     /// A pipe name of this test's own, so that no test serves the real one.
     fn test_pipe(test_name: &str) -> String {
@@ -1040,7 +1122,7 @@ mod tests {
                 None,
                 None,
                 (&ExtensionSettings::default(), &SystemTools::default()),
-                None
+                Outside::default()
             ),
             StopReason::StdinClosed
         );
@@ -1058,7 +1140,7 @@ mod tests {
                 None,
                 None,
                 (&ExtensionSettings::default(), &SystemTools::default()),
-                None
+                Outside::default()
             ),
             StopReason::NoStopSource
         );
@@ -1275,6 +1357,98 @@ mod tests {
         failer.join().expect("fails");
     }
 
+    /// What a [`StopGate`] told the Service Control Manager, in order.
+    type Reports = Arc<Mutex<Vec<bool>>>;
+
+    /// A gate whose uninstall guard is under `HKEY_CURRENT_USER\<subkey>`, and
+    /// what it reports. While `broken` is set, reporting fails.
+    fn gate(subkey: &str, broken: &Arc<AtomicBool>) -> (Arc<StopGate>, Reports) {
+        let reports = Reports::default();
+        let gate = StopGate::new(
+            UninstallGuard::new(PolicyRoot::current_user(subkey).expect("no empty part")),
+            {
+                let (reports, broken) = (Arc::clone(&reports), Arc::clone(broken));
+                move |strict| {
+                    if broken.load(Ordering::SeqCst) {
+                        return Err(windows_service::Error::LaunchArgumentsNotSupported);
+                    }
+                    reports.lock().expect("not poisoned").push(strict);
+                    Ok(())
+                }
+            },
+        );
+        (Arc::new(gate), reports)
+    }
+
+    fn reported(reports: &Reports) -> Vec<bool> {
+        reports.lock().expect("not poisoned").clone()
+    }
+
+    /// A subkey that nothing creates: no uninstall guard is there.
+    const NO_GUARD: &str = r"Software\Keitora-test\t6-9-never-created";
+
+    #[test]
+    fn a_strict_start_is_answered_once_no_stop_is_accepted() {
+        let sandbox = Sandbox::new("stop-gate");
+        let broken = Arc::new(AtomicBool::new(true));
+        // A NUL makes every registry call fail before it is made.
+        let (stop_gate, reports) = gate("Software\0Keitora-test", &broken);
+        assert!(
+            stop_gate.strict_session_active(),
+            "a guard that can't be read counts as a strict session"
+        );
+        stop_gate.update();
+        broken.store(false, Ordering::SeqCst);
+        assert!(
+            reported(&reports).is_empty(),
+            "test setup: the report failed"
+        );
+        stop_gate.update();
+        stop_gate.update();
+        assert_eq!(reported(&reports), [true], "tried again, then said once");
+
+        let engine = Arc::new(engine_in(&sandbox.0.join("data")));
+        let slot = Arc::new(EngineSlot::default());
+        slot.install(&engine);
+        let followers = Arc::new(Followers {
+            guard: None,
+            stop_gate: Some(Arc::clone(&stop_gate)),
+        });
+        followers.start(&engine);
+        assert_eq!(reported(&reports), [true, false], "the engine knows better");
+        let clock = Arc::new(SystemClock::new());
+        let handler = ServiceHandler {
+            engine: slot,
+            extensions: Arc::new(Extensions::new(
+                ExtensionSettings::default(),
+                clock,
+                Arc::new(PipeEvents::default()),
+            )),
+            followers,
+        };
+        let start = |lock| Request::StartSession {
+            blocklist_id: "work".to_owned(),
+            preset: PomodoroPreset::default(),
+            lock,
+        };
+        assert_eq!(handler.handle(start(LockKind::None)), Response::Ok);
+        assert_eq!(reported(&reports), [true, false], "it isn't strict");
+        let stopped = handler.handle(Request::StopSession { text: None });
+        assert_eq!(stopped, Response::Ok);
+        assert_eq!(
+            handler.handle(start(LockKind::UntilTimerEnds)),
+            Response::Ok
+        );
+        assert!(stop_gate.strict_session_active());
+        assert_eq!(reported(&reports), [true, false, true]);
+
+        // Once the service says that it stops, nothing says otherwise.
+        let (closed, reports) = gate(NO_GUARD, &broken);
+        closed.close();
+        closed.update();
+        assert!(reported(&reports).is_empty());
+    }
+
     /// The SID of a console's user in these tests.
     const CONSOLE_SID: &str = "S-1-5-21-1-2-3-1001";
 
@@ -1417,8 +1591,9 @@ mod tests {
 
         let slot = Arc::new(EngineSlot::default());
         let (stop, receiver) = mpsc::channel();
+        let (stop_gate, reports) = gate(NO_GUARD, &Arc::default());
         let reason = std::thread::scope(|scope| {
-            let (slot, data_dir) = (&slot, &data_dir);
+            let (slot, data_dir, stop_gate) = (&slot, &data_dir, &stop_gate);
             // The receiver moves: it can't be shared between threads.
             let runner = scope.spawn(move || {
                 run_on(
@@ -1428,7 +1603,10 @@ mod tests {
                     Some(data_dir),
                     None,
                     (&ExtensionSettings::default(), &SystemTools::default()),
-                    None,
+                    Outside {
+                        policies: None,
+                        stop_gate: Some(stop_gate),
+                    },
                 )
             });
             // The first attempt fails: the request waits for it, then gets
@@ -1448,6 +1626,12 @@ mod tests {
                     }
                 }
             };
+            assert_eq!(
+                reported(&reports),
+                [false, true],
+                "a stop is accepted without an engine, as no uninstall guard is there, and no \
+                 longer by the time the restored session is served"
+            );
             assert_eq!(restored.phase, Phase::Focus);
             assert_eq!(restored.blocklist_id.as_deref(), Some("work"));
             assert_eq!(

@@ -5,14 +5,23 @@
 //! - `keitora-service --prepare-install`, before the service first starts:
 //!   [`prepare_data_dir`] makes sure it finds a data folder it trusts. If it
 //!   fails, the installation is rolled back;
+//! - `keitora-service --check-uninstall`, right before the MSI stops a service
+//!   that is already installed: it fails if a strict session is active, which
+//!   may have started since the MSI first looked ([`crate::uninstall_guard`],
+//!   ADR-0037), and what the MSI had done is rolled back;
 //! - `keitora-service --clean-uninstall`, once the service has stopped and
-//!   while its program is still there: [`clean_browser_policies`] leaves no
-//!   browser policy behind. If it fails, the uninstallation goes on. An
-//!   upgrade never runs it.
+//!   before its files go: [`clean_browser_policies`] leaves no browser policy
+//!   behind. If it fails, the uninstallation goes on. An upgrade never runs it.
+//!
+//! The MSI runs the last two from a copy of the program inside itself, which
+//! Windows Installer puts in its own folder, so that a missing installed one
+//! stops no repair or uninstallation. They find everything by fixed names,
+//! never by the folder they run from.
 //!
 //! The user's data stays where it is on uninstall. Windows Installer keeps
-//! nothing of what these modes print, so they also write to the service's log
-//! files, once there is a data folder that can be trusted with them. They have
+//! nothing of what these modes print, so all but `--check-uninstall`, which only
+//! reads, also write to the service's log files, once there is a data folder
+//! that can be trusted with them. They have
 //! no console to show it in either: release builds use the GUI subsystem, so
 //! that no window of a `SYSTEM` process opens on the user's desktop.
 
@@ -28,6 +37,7 @@ use crate::data_dir::{
     DataDirRefused, create_secured, default_data_dir, logs_dir, secure_data_dir,
 };
 use crate::policies::{BrowserPolicies, PolicyError, PolicyRoot, collect};
+use crate::uninstall_guard::UninstallGuard;
 use crate::{error_chain, logging, print_error};
 
 /// How many times [`prepare_data_dir`] looks at the folder again after moving
@@ -210,6 +220,36 @@ pub fn run_prepare_install(dll_search_restricted: io::Result<()>) -> ExitCode {
     }
 }
 
+/// `--check-uninstall`: succeeds only if the machine's uninstall guard is
+/// certainly not there, so only if no strict session is active.
+/// `dll_search_restricted` is as in [`run_prepare_install`].
+pub fn run_check_uninstall(dll_search_restricted: io::Result<()>) -> ExitCode {
+    if let Err(error) = dll_search_restricted {
+        return refuse_to_run(&error);
+    }
+    match check_uninstall(&PolicyRoot::local_machine()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(reason) => {
+            print_error(&reason);
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Why Keitora can't be uninstalled, repaired or changed now, if it can't, by
+/// the uninstall guard under `root`. One that can't be read counts as a strict
+/// session.
+fn check_uninstall(root: &PolicyRoot) -> Result<(), String> {
+    match UninstallGuard::new(root.clone()).is_published() {
+        Ok(false) => Ok(()),
+        Ok(true) => Err("a strict session is active".to_owned()),
+        Err(error) => Err(format!(
+            "couldn't tell whether a strict session is active: {}",
+            error_chain(&error)
+        )),
+    }
+}
+
 /// `--clean-uninstall`: [`clean_browser_policies`] on the machine's policies.
 /// `dll_search_restricted` is as in [`run_prepare_install`].
 pub fn run_clean_uninstall(dll_search_restricted: io::Result<()>) -> ExitCode {
@@ -310,6 +350,18 @@ mod tests {
             .map(|entry| entry.expect("an entry").file_name())
             .collect();
         assert_eq!(names, ["Keitora"], "nothing else is created");
+    }
+
+    #[test]
+    fn a_guard_that_cant_be_read_counts_as_a_strict_session() {
+        // Nothing is ever there.
+        let absent = PolicyRoot::current_user(r"Software\Keitora-test\t6-9-never-created")
+            .expect("no empty part");
+        assert_eq!(check_uninstall(&absent), Ok(()));
+        // No registry call takes a NUL.
+        let unreadable = PolicyRoot::current_user("Software\0Keitora-test").expect("no empty part");
+        let reason = check_uninstall(&unreadable).expect_err("it can't tell");
+        assert!(reason.contains("couldn't tell"), "{reason}");
     }
 
     #[test]

@@ -15,7 +15,8 @@ use crate::extension::is_valid_prefix;
 /// with the setting `block_system_tools` on: Task Manager, the Microsoft
 /// Management Console (which runs `services.msc`), the command-line tools
 /// that stop services and processes, System Configuration and Resource
-/// Monitor. Compared without regard to ASCII case.
+/// Monitor, whose `resmon.exe` only starts `perfmon.exe` and exits (#299), so
+/// Performance Monitor closes too. Compared without regard to ASCII case.
 pub const SYSTEM_TOOLS: &[&str] = &[
     "Taskmgr.exe",
     "mmc.exe",
@@ -25,6 +26,7 @@ pub const SYSTEM_TOOLS: &[&str] = &[
     "taskkill.exe",
     "msconfig.exe",
     "resmon.exe",
+    "perfmon.exe",
 ];
 
 /// Development setting, read by `--console` in builds with debug assertions

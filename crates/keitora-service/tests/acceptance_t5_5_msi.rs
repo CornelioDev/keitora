@@ -30,7 +30,12 @@
 //!   `the_message_says_why_and_what_to_do_in_both_languages`.
 //! - **U5 The real cycle**, also with the service stopped and with
 //!   properties meant to switch the guard off:
-//!   `the_msi_is_refused_until_the_strict_session_ends`.
+//!   `the_msi_is_refused_until_the_strict_session_ends`. T-6.9 added to it:
+//!   the service refuses a stop request during the strict session and accepts
+//!   it before and after (#298); the MSI's second check refuses on its own
+//!   (#298); the Safe Mode keys are there while Keitora is installed, and the
+//!   service puts them back when it starts (#297); Keitora can be uninstalled
+//!   when its service program is missing.
 //!
 //! # Not covered here
 //!
@@ -61,6 +66,9 @@ mod machine;
 #[path = "acceptance_t6_1/msi.rs"]
 #[expect(dead_code, reason = "this file uses part of the MSI helpers")]
 mod msi;
+
+#[path = "acceptance_t6_9/safe_boot.rs"]
+mod safe_boot;
 
 use keitora_service::uninstall_guard::{GUARD_KEY, GUARD_VALUE};
 
@@ -272,6 +280,7 @@ mod cycle {
     use std::ffi::{OsStr, OsString};
     use std::fs;
     use std::path::PathBuf;
+    use std::process::{Command, Stdio};
     use std::thread;
     use std::time::{Duration, Instant, SystemTime};
 
@@ -280,9 +289,12 @@ mod cycle {
         Envelope, Message, MessageId, Phase, Request, Response, SessionState, ValidatedBlocklist,
         decode, encode,
     };
-    use windows_service::service::ServiceState;
+    use keitora_service::service::SERVICE_NAME;
+    use keitora_sys::registry::Hive;
+    use windows_service::service::{Service, ServiceControlAccept, ServiceState};
 
     use super::*;
+    use crate::folders::system_tool;
     use crate::harness::{Client, app_blocklist, block_on};
     use crate::machine::{
         SETTLE, data_dir, folder, machine_key_exists, package_to_install, program_dir,
@@ -290,9 +302,16 @@ mod cycle {
     };
     use crate::msi::{find, log_tail, log_text, msiexec, work_folder};
     use crate::registry::{dword, reg, values_at};
+    use crate::safe_boot::{SAFE_BOOT_KEYS, SAFE_BOOT_KIND, default_text};
 
     /// `ERROR_INSTALL_FAILURE`, what a launch condition ends `msiexec` with.
     const INSTALL_FAILURE: i32 = 1603;
+
+    /// `ERROR_INVALID_SERVICE_CONTROL`: the service doesn't accept it now.
+    const NOT_ACCEPTED: i32 = 1052;
+
+    /// "Within a couple of seconds", on a loaded machine.
+    const PROMPT: Duration = Duration::from_secs(5);
 
     /// The scheduled task that talks to the service as `SYSTEM`.
     const TASK_NAME: &str = "Keitora-test-t5-5";
@@ -315,6 +334,11 @@ mod cycle {
         work_folder().join("t5-5-answers.jsonl")
     }
 
+    /// What the service accepted from the SCM after each answer.
+    fn controls_file() -> PathBuf {
+        work_folder().join("t5-5-controls.txt")
+    }
+
     fn line(message: Message) -> String {
         let id = MessageId::new("t5-5").expect("a valid id");
         let frame = encode(&Envelope::new(id, message)).expect("encodes");
@@ -330,13 +354,16 @@ mod cycle {
             return;
         };
         let mut answers = String::new();
+        let mut controls = Vec::new();
         block_on(async {
             let mut client = Client::connect().await;
             for request in requests.lines() {
                 let answer = client.call_raw(request).await;
+                controls.push(format!("{:?}", accepted()));
                 answers.push_str(&line(Message::Response(answer)));
             }
         });
+        fs::write(controls_file(), controls.join("\n")).expect("writes what it accepted");
         let written = answers_file().with_extension("tmp");
         fs::write(&written, answers).expect("writes the answers");
         fs::rename(&written, answers_file()).expect("hands them over");
@@ -392,6 +419,65 @@ mod cycle {
         value.is_some()
     }
 
+    /// What the service accepts from the SCM now.
+    fn accepted() -> ServiceControlAccept {
+        let service = service().expect("the service is installed");
+        let status = service.query_status().expect("reads the service's status");
+        status.controls_accepted
+    }
+
+    fn wait_until_accepted(controls: ServiceControlAccept, what: &str) {
+        let start = Instant::now();
+        while accepted() != controls {
+            assert!(
+                start.elapsed() < PROMPT,
+                "{what}, {PROMPT:?} later: {:?}",
+                accepted()
+            );
+            thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    fn run_tool(program: &str, arguments: &[&str]) {
+        let output = Command::new(system_tool(program))
+            .args(arguments)
+            .stdin(Stdio::null())
+            .output();
+        // Said, not asserted: the cleanup uses it too.
+        if !output.as_ref().is_ok_and(|output| output.status.success()) {
+            eprintln!("{program} {arguments:?}: {output:?}");
+        }
+    }
+
+    /// Takes the service down during a strict session, as only an
+    /// administrator can: its process ends, and the SCM can't restart it.
+    fn take_down(service: &Service) {
+        run_tool("sc.exe", &["config", SERVICE_NAME, "start=", "disabled"]);
+        if let Some(id) = service.query_status().ok().and_then(|now| now.process_id) {
+            run_tool("taskkill.exe", &["/F", "/PID", &id.to_string()]);
+        }
+    }
+
+    /// Whether the installed program's `--check-uninstall` allows it.
+    fn check_allows() -> bool {
+        Command::new(program_dir().join("keitora-service.exe"))
+            .arg("--check-uninstall")
+            .stdin(Stdio::null())
+            .status()
+            .expect("runs the installed service program")
+            .success()
+    }
+
+    fn assert_registered_for_safe_mode() {
+        for key in SAFE_BOOT_KEYS {
+            assert_eq!(
+                default_text(Hive::LocalMachine, key).as_deref(),
+                Some(SAFE_BOOT_KIND),
+                "{key}"
+            );
+        }
+    }
+
     fn process_id() -> Option<u32> {
         let service = service().expect("the service is installed");
         service
@@ -404,9 +490,24 @@ mod cycle {
     #[derive(Debug, PartialEq)]
     struct Installed {
         files: Vec<(PathBuf, u64, SystemTime)>,
-        keys: Vec<String>,
+        keys: Vec<Vec<String>>,
         service: ServiceState,
         process: Option<u32>,
+    }
+
+    /// Every line `reg query /s` shows, each with the key it belongs to, sorted:
+    /// a rollback can write a key's values back in another order.
+    fn lines_by_key(shown: &str) -> Vec<String> {
+        let mut key = "";
+        let mut lines = Vec::new();
+        for line in shown.lines() {
+            if line.starts_with("HKEY_") {
+                key = line;
+            }
+            lines.push(format!("{key}: {line}"));
+        }
+        lines.sort();
+        lines
     }
 
     impl Installed {
@@ -440,7 +541,7 @@ mod cycle {
                 .map(|key| {
                     let shown = reg(&["query", &format!(r"HKEY_LOCAL_MACHINE\{key}"), "/s"]);
                     assert!(shown.status.success(), "{key} is there");
-                    String::from_utf8_lossy(&shown.stdout).into_owned()
+                    lines_by_key(&String::from_utf8_lossy(&shown.stdout))
                 })
                 .collect(),
                 service: state(&service().expect("the service is installed")),
@@ -455,13 +556,19 @@ mod cycle {
     struct Machine(&'static Package);
 
     impl Machine {
+        /// The launch condition refuses it.
         fn refuses(&self, what: &str, verb: &str, arguments: &str) {
+            self.refuses_saying(what, verb, arguments, "strict session");
+        }
+
+        /// It fails, with `words` in its log, and changes nothing.
+        fn refuses_saying(&self, what: &str, verb: &str, arguments: &str, words: &str) {
             let before = Installed::now(self.0);
             let log = format!("t5-5-{what}");
             let code = msiexec(verb, &self.0.msi, &OsString::from(arguments), &log);
             assert_eq!(code, INSTALL_FAILURE, "{what}: {}", log_tail(&log));
             assert!(
-                log_text(&log).to_lowercase().contains("strict session"),
+                log_text(&log).to_lowercase().contains(words),
                 "{what}: it was the guard that refused: {}",
                 log_tail(&log)
             );
@@ -471,10 +578,11 @@ mod cycle {
 
     impl Drop for Machine {
         fn drop(&mut self) {
-            // Stopped first, or it would set the value again. A failure's
-            // cause is already reported; this does what it can.
+            // Taken down first, or it would set the value again, and it refuses
+            // a stop request during the strict session. A failure's cause is
+            // already reported; this does what it can.
             if let Some(service) = service() {
-                let _ = service.stop();
+                take_down(&service);
                 let start = Instant::now();
                 while start.elapsed() < SETTLE
                     && service
@@ -518,6 +626,10 @@ mod cycle {
         let code = msiexec("/i", &package.msi, &OsString::new(), "t5-5-install");
         assert_eq!(code, 0, "installs: {}", log_tail("t5-5-install"));
         wait_until("the stale value goes", || !guard_is_set());
+        let stop_too = ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN;
+        wait_until_accepted(stop_too, "no session: a stop is accepted");
+        assert!(check_allows(), "no session: the second check allows it");
+        assert_registered_for_safe_mode();
 
         let blocklist = app_blocklist("work", "Work", &["zq-t5-5-never-started.exe"]);
         let answers = ask(vec![
@@ -540,6 +652,14 @@ mod cycle {
             panic!("test setup: the strict session starts: {answers:?}");
         };
         assert!(guard_is_set(), "a strict session is active");
+        let controls = fs::read_to_string(controls_file()).expect("reads what it accepted");
+        let shutdown_only = format!("{:?}", ServiceControlAccept::SHUTDOWN);
+        assert_eq!(
+            controls.lines().nth(1),
+            Some(shutdown_only.as_str()),
+            "no stop is accepted by the time the start is answered: {controls}"
+        );
+        assert!(!check_allows(), "the second check refuses");
 
         let guard = guard_property(&package.database);
         let feature = package.database.rows("Feature")[0].text("Feature");
@@ -564,24 +684,60 @@ mod cycle {
         ] {
             machine.refuses(what, verb, &arguments);
         }
+        // Past the launch conditions, as when the session starts after they
+        // were checked: the search is skipped, and its other results given.
+        let mut forged = "SECONDSEQUENCE=1".to_owned();
+        for row in package.database.rows("AppSearch") {
+            let property = row.text("Property");
+            if property != guard {
+                forged.push_str(&format!(" {property}=1"));
+            }
+        }
+        // The log shows a deferred program's arguments only once it runs.
+        machine.refuses_saying("uninstall-second-check", "/x", &forged, "--check-uninstall");
+
+        let service_handle = service().expect("the service is installed");
+        match service_handle.stop() {
+            Err(windows_service::Error::Winapi(error)) => {
+                assert_eq!(error.raw_os_error(), Some(NOT_ACCEPTED), "{error}");
+            }
+            other => panic!("a stop request during a strict session: {other:?}"),
+        }
+        assert_eq!(state(&service_handle), ServiceState::Running);
         let now = session_state();
         assert_ne!(now.phase, Phase::Idle, "the session goes on: {now:?}");
         assert_eq!(now.lock, Some(LockKind::UntilTimerEnds));
         assert_eq!(now.started_at_unix_ms, started.started_at_unix_ms);
 
-        // With the service stopped, the stored session still counts.
-        let service_handle = service().expect("the service is installed");
-        service_handle.stop().expect("stops the service");
+        // With the service down, the stored session still counts.
+        take_down(&service_handle);
         wait_until("the service stops", || {
             state(&service_handle) == ServiceState::Stopped
         });
         machine.refuses("uninstall-service-stopped", "/x", "");
-        service_handle
-            .start::<&OsStr>(&[])
-            .expect("starts the service");
+        for key in SAFE_BOOT_KEYS {
+            let deleted = reg(&["delete", &format!(r"HKEY_LOCAL_MACHINE\{key}"), "/f"]);
+            assert!(deleted.status.success(), "test setup: {deleted:?}");
+        }
+        run_tool("sc.exe", &["config", SERVICE_NAME, "start=", "auto"]);
+        // Said, not asserted: the SCM's own restart, a second after the process
+        // ended, may come first. Either way it must run.
+        if let Err(error) = service_handle.start::<&OsStr>(&[]) {
+            eprintln!("starting the service: {error:?}");
+        }
         wait_until("the service runs", || {
             state(&service_handle) == ServiceState::Running
         });
+        wait_until("it registers itself for Safe Mode again", || {
+            SAFE_BOOT_KEYS
+                .iter()
+                .all(|key| default_text(Hive::LocalMachine, key).is_some())
+        });
+        assert_registered_for_safe_mode();
+        wait_until_accepted(
+            ServiceControlAccept::SHUTDOWN,
+            "the restored session refuses a stop",
+        );
 
         let start = Instant::now();
         while guard_is_set() {
@@ -591,6 +747,8 @@ mod cycle {
             );
             thread::sleep(Duration::from_secs(1));
         }
+        wait_until_accepted(stop_too, "the session ended: a stop is accepted");
+        assert!(check_allows(), "the session ended: the second check allows");
         assert_eq!(session_state().phase, Phase::Idle, "the session ended");
         drop(service_handle);
         let code = msiexec("/x", &package.msi, &OsString::new(), "t5-5-uninstall");
@@ -598,5 +756,28 @@ mod cycle {
         wait_until("the service is deleted", || service().is_none());
         assert!(!program_dir().exists(), "no program files are left");
         assert!(!machine_key_exists(GUARD_KEY), "nor Keitora's own key");
+        for key in SAFE_BOOT_KEYS {
+            assert!(!machine_key_exists(key), "nor {key}");
+        }
+
+        // Without its service program, as when an antivirus takes it away, the
+        // second check still runs. What that program cleans may stay.
+        let code = msiexec("/i", &package.msi, &OsString::new(), "t5-5-install-2");
+        assert_eq!(code, 0, "installs again: {}", log_tail("t5-5-install-2"));
+        wait_until_accepted(stop_too, "installed again: a stop is accepted");
+        let service_handle = service().expect("the service is installed");
+        service_handle.stop().expect("stops the service");
+        wait_until("the service stops", || {
+            state(&service_handle) == ServiceState::Stopped
+        });
+        drop(service_handle);
+        let program = program_dir().join("keitora-service.exe");
+        wait_until("the service program is deleted", || {
+            fs::remove_file(&program).is_ok()
+        });
+        let code = msiexec("/x", &package.msi, &OsString::new(), "t5-5-uninstall-2");
+        assert_eq!(code, 0, "uninstalls: {}", log_tail("t5-5-uninstall-2"));
+        wait_until("the service is deleted again", || service().is_none());
+        assert!(!program_dir().exists(), "no program files are left");
     }
 }

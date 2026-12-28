@@ -26,7 +26,8 @@
 //!   captured value is on, the process monitor ends these programs of the
 //!   session's starter like blocked apps, matched by the executable's file
 //!   name without regard to case: `Taskmgr.exe`, `mmc.exe`, `sc.exe`,
-//!   `net.exe`, `net1.exe`, `taskkill.exe`, `msconfig.exe`, `resmon.exe`.
+//!   `net.exe`, `net1.exe`, `taskkill.exe`, `msconfig.exe`, `resmon.exe`
+//!   and `perfmon.exe` (T-6.9: what Resource Monitor runs as, #299).
 //!   Unlocked and `RandomText` sessions (not strict, docs/architecture.md)
 //!   and strict sessions captured off never end them. The list is fixed in
 //!   the service; no client can change it, and it is in no blocklist.
@@ -54,7 +55,7 @@
 //!   schedule hasn't run out (focus or break, before a tick records the
 //!   end, as `blocking_at` and `session_has_a_website_at` behave).
 //! - `keitora_service::monitor::SYSTEM_TOOLS: &[&str]`, a public constant:
-//!   the eight executable file names (in any letter case; compared here in
+//!   the nine executable file names (in any letter case; compared here in
 //!   lowercase).
 //!
 //! # Criteria covered
@@ -66,8 +67,8 @@
 //!   - `the_store_keeps_the_setting_and_reads_it_off_by_default`
 //!   - `a_settings_row_written_before_t5_6_reads_the_setting_off`
 //!   - `get_settings_answers_off_by_default_and_update_settings_keeps_it_across_a_restart`
-//! - **S2 The list.** Exactly the eight tools.
-//!   - `the_system_tools_are_the_eight_listed`
+//! - **S2 The list.** Exactly the nine tools.
+//!   - `the_system_tools_are_the_nine_listed`
 //! - **S3 When.** A strict session captured on blocks them in every phase,
 //!   focus and breaks, with a blocklist that doesn't block during breaks
 //!   and has no app target; never before the start or once the schedule
@@ -425,7 +426,7 @@ fn get_settings_answers_off_by_default_and_update_settings_keeps_it_across_a_res
 // ---------------------------------------------------------------------------
 
 #[test]
-fn the_system_tools_are_the_eight_listed() {
+fn the_system_tools_are_the_nine_listed() {
     let listed: BTreeSet<String> = SYSTEM_TOOLS
         .iter()
         .map(|name| name.to_ascii_lowercase())
@@ -439,12 +440,13 @@ fn the_system_tools_are_the_eight_listed() {
         "taskkill.exe",
         "msconfig.exe",
         "resmon.exe",
+        "perfmon.exe",
     ]
     .into_iter()
     .map(str::to_owned)
     .collect();
     assert_eq!(listed, expected);
-    assert_eq!(SYSTEM_TOOLS.len(), 8, "each listed once: {SYSTEM_TOOLS:?}");
+    assert_eq!(SYSTEM_TOOLS.len(), 9, "each listed once: {SYSTEM_TOOLS:?}");
 }
 
 // ---------------------------------------------------------------------------

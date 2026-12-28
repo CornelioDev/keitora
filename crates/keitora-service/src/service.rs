@@ -17,28 +17,37 @@
 //!    failed at the start of `main`: it logs why and reports itself stopped
 //!    with an error, because a process running as `SYSTEM` must not load
 //!    DLLs from folders a user could write to;
-//! 3. reports itself running, accepting stop and shutdown requests;
+//! 3. reports itself running. It always accepts a shutdown request, and a stop
+//!    request unless a strict session is active (#298, ADR-0037): it reports
+//!    what it accepts when such a session starts, ends or is restored, and
+//!    until its engine has read the stored session it goes by the uninstall
+//!    guard ([`crate::uninstall_guard`]) that an earlier run left;
 //! 4. sets its own automatic start and restart after a failure in the SCM
 //!    ([`crate::recovery`], T-5.2): if that fails, it logs what failed and
-//!    runs all the same;
+//!    runs all the same. The same goes for registering itself for Safe Mode
+//!    ([`crate::safe_boot`], #297);
 //! 5. runs [`crate::runtime`] until a stop or shutdown request arrives, then
 //!    reports itself stopped.
 //!
-//! Console mode never changes the SCM's configuration.
+//! Console mode never changes the SCM's configuration nor registers for Safe
+//! Mode. An administrator can still end the process, disable the service or
+//! delete it: refusing a stop request is a deterrent, not a barrier.
 
 use std::error::Error;
 use std::ffi::OsString;
 use std::io;
 use std::panic::catch_unwind;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use windows_service::service::{
     ServiceControl, ServiceControlAccept, ServiceExitCode, ServiceState, ServiceStatus, ServiceType,
 };
-use windows_service::service_control_handler::{self, ServiceControlHandlerResult};
+use windows_service::service_control_handler::{
+    self, ServiceControlHandlerResult, ServiceStatusHandle,
+};
 use windows_service::{define_windows_service, service_dispatcher};
 
 use crate::data_dir::{default_data_dir, logs_dir, secure_data_dir};
@@ -46,7 +55,9 @@ use crate::extension::ExtensionSettings;
 use crate::monitor::Owner;
 use crate::policies::PolicyRoot;
 use crate::runtime::{self, StopReason};
-use crate::{error_chain, logging, recovery};
+use crate::stop_gate::StopGate;
+use crate::uninstall_guard::UninstallGuard;
+use crate::{error_chain, logging, recovery, safe_boot};
 
 /// The service's name in the SCM, which the installer registers it under.
 pub const SERVICE_NAME: &str = "Keitora";
@@ -54,6 +65,17 @@ pub const SERVICE_NAME: &str = "Keitora";
 /// The exit code the service reports when it refuses to run, as a
 /// service-specific error.
 const REFUSED_TO_RUN: u32 = 1;
+
+/// `ERROR_SERVICE_CANNOT_ACCEPT_CTRL`: what the handler answers to a stop
+/// request during a strict session.
+const CANNOT_ACCEPT_CONTROL: u32 = 1061;
+
+/// What answers the SCM's requests, once there is one (see
+/// [`register_control_handler`]).
+static CONTROL_HANDLER: Mutex<Option<ControlHandler>> = Mutex::new(None);
+
+/// See [`CONTROL_HANDLER`].
+type ControlHandler = Box<dyn Fn(ServiceControl) -> ServiceControlHandlerResult + Send>;
 
 /// What restricting the DLL search order returned at the start of `main`.
 /// The SCM calls [`service_main`] with no context of ours, so it is kept
@@ -119,8 +141,7 @@ fn service_main(_arguments: Vec<OsString>) {
 /// Registers for the SCM's requests, runs the service with its files in
 /// `data_dir`, and reports its state.
 fn run_service(data_dir: Option<&Path>) -> windows_service::Result<()> {
-    let (stop, stop_requests) = mpsc::channel();
-    let status = service_control_handler::register(SERVICE_NAME, control_handler(stop))?;
+    let status = register_control_handler(answer_control)?;
 
     let refusal = match DLL_SEARCH_RESTRICTED.get() {
         Some(Ok(())) => None,
@@ -136,24 +157,37 @@ fn run_service(data_dir: Option<&Path>) -> windows_service::Result<()> {
         return Ok(());
     }
 
-    status.set_service_status(service_status(
-        ServiceState::Running,
-        ServiceExitCode::Win32(0),
-    ))?;
+    // Where the browsers read their machine policies (T-5.1).
+    let policies = PolicyRoot::local_machine();
+    let gate = Arc::new(StopGate::new(
+        UninstallGuard::new(policies.clone()),
+        move |strict| status.set_service_status(running_status(strict)),
+    ));
+    let (stop, stop_requests) = mpsc::channel();
+    let handler = control_handler(stop, {
+        let gate = Arc::clone(&gate);
+        move || gate.strict_session_active()
+    });
+    *CONTROL_HANDLER
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Some(Box::new(handler));
+    status.set_service_status(running_status(gate.strict_session_active()))?;
     // After reporting itself running, so that a slow SCM can't make the
     // start time out; before the runtime, so that the restart actions are
     // in place before anything there can fail.
     assert_scm_config();
+    register_for_safe_mode(&policies);
     // Installed, the service runs as `SYSTEM` and ends only the processes of
     // the user who started the session, in every Windows session of theirs.
-    runtime::run(
+    runtime::run_with_stop_gate(
         &stop_requests,
         data_dir,
         Some(Owner::InteractiveUser),
         &ExtensionSettings::default(),
-        // Where the browsers read their machine policies (T-5.1).
-        &PolicyRoot::local_machine(),
+        &policies,
+        &gate,
     );
+    gate.close();
     status.set_service_status(service_status(
         ServiceState::Stopped,
         ServiceExitCode::Win32(0),
@@ -181,12 +215,62 @@ fn assert_scm_config() {
     }
 }
 
+/// Registers the service in `root`'s Safe Mode keys, and logs a failure, or even
+/// a panic, which changes nothing else.
+fn register_for_safe_mode(root: &PolicyRoot) {
+    match catch_unwind(|| safe_boot::register(root)) {
+        Ok(Ok(())) => tracing::info!("the service also starts in Safe Mode"),
+        Ok(Err(error)) => tracing::error!(
+            "couldn't register the service for Safe Mode, so it may not start there: {}",
+            error_chain(&error)
+        ),
+        Err(_) => tracing::error!("registering the service for Safe Mode panicked"),
+    }
+}
+
+/// Registers `handler` with the SCM as the service's handler.
+///
+/// It must hold no data, which a function doesn't: `windows-service` frees the
+/// handler after any stop or shutdown request, whatever it answered, and calls
+/// it again if another request comes. After a refused stop, a handler with data
+/// would be used after it was freed. So what it needs is in
+/// [`CONTROL_HANDLER`], and a handler with data doesn't compile.
+fn register_control_handler<F>(handler: F) -> windows_service::Result<ServiceStatusHandle>
+where
+    F: Fn(ServiceControl) -> ServiceControlHandlerResult + Send + 'static,
+{
+    const { assert!(size_of::<F>() == 0, "the handler must hold no data") };
+    service_control_handler::register(SERVICE_NAME, handler)
+}
+
+/// The handler registered with the SCM: it hands the request to
+/// [`CONTROL_HANDLER`]. The SCM sends one request at a time.
+fn answer_control(control: ServiceControl) -> ServiceControlHandlerResult {
+    CONTROL_HANDLER
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_ref()
+        .map_or(ServiceControlHandlerResult::NotImplemented, |handler| {
+            handler(control)
+        })
+}
+
 /// The handler of the SCM's requests: stop and shutdown send
 /// [`StopReason::ServiceControl`] on `stop`.
-fn control_handler(
+///
+/// It asks `strict_session_active` at each stop request, and refuses it if so
+/// (#298). The SCM normally refuses it first, as the service reports what it
+/// accepts ([`accepted_controls`]); this is for one that slips through before
+/// that is up to date. A shutdown is never refused.
+pub fn control_handler(
     stop: Sender<StopReason>,
+    strict_session_active: impl Fn() -> bool + Send + 'static,
 ) -> impl Fn(ServiceControl) -> ServiceControlHandlerResult + Send + 'static {
     move |control| match control {
+        ServiceControl::Stop if strict_session_active() => {
+            tracing::warn!("refused a stop request: a strict session is active");
+            ServiceControlHandlerResult::Other(CANNOT_ACCEPT_CONTROL)
+        }
         ServiceControl::Stop | ServiceControl::Shutdown => {
             // An error means the service is already stopping.
             let _ = stop.send(StopReason::ServiceControl);
@@ -197,18 +281,31 @@ fn control_handler(
     }
 }
 
-/// The status to report in `state`, with `exit_code`. A running service
-/// accepts stop and shutdown requests; in any other state it accepts none.
-fn service_status(state: ServiceState, exit_code: ServiceExitCode) -> ServiceStatus {
-    let controls_accepted = if state == ServiceState::Running {
-        ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN
+/// What a running service reports it accepts: a stop only if no strict session
+/// is active (#298), and a shutdown always.
+#[must_use]
+pub fn accepted_controls(strict_session_active: bool) -> ServiceControlAccept {
+    if strict_session_active {
+        ServiceControlAccept::SHUTDOWN
     } else {
-        ServiceControlAccept::empty()
-    };
+        ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN
+    }
+}
+
+/// The status of a running service.
+fn running_status(strict_session_active: bool) -> ServiceStatus {
+    ServiceStatus {
+        controls_accepted: accepted_controls(strict_session_active),
+        ..service_status(ServiceState::Running, ServiceExitCode::Win32(0))
+    }
+}
+
+/// The status to report in `state`, with `exit_code`, accepting no request.
+fn service_status(state: ServiceState, exit_code: ServiceExitCode) -> ServiceStatus {
     ServiceStatus {
         service_type: ServiceType::OWN_PROCESS,
         current_state: state,
-        controls_accepted,
+        controls_accepted: ServiceControlAccept::empty(),
         exit_code,
         checkpoint: 0,
         wait_hint: Duration::ZERO,
@@ -224,7 +321,7 @@ mod tests {
     fn stop_and_shutdown_requests_stop_the_service() {
         for control in [ServiceControl::Stop, ServiceControl::Shutdown] {
             let (stop, stop_requests) = mpsc::channel();
-            let handler = control_handler(stop);
+            let handler = control_handler(stop, || false);
             assert!(matches!(
                 handler(control),
                 ServiceControlHandlerResult::NoError
@@ -236,7 +333,7 @@ mod tests {
     #[test]
     fn other_requests_dont_stop_the_service() {
         let (stop, stop_requests) = mpsc::channel();
-        let handler = control_handler(stop);
+        let handler = control_handler(stop, || false);
         assert!(matches!(
             handler(ServiceControl::Interrogate),
             ServiceControlHandlerResult::NoError
@@ -250,11 +347,11 @@ mod tests {
 
     #[test]
     fn only_a_running_service_accepts_requests() {
-        let running = service_status(ServiceState::Running, ServiceExitCode::Win32(0));
-        assert_eq!(
-            running.controls_accepted,
-            ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN
-        );
+        for strict in [false, true] {
+            let running = running_status(strict);
+            assert_eq!(running.current_state, ServiceState::Running);
+            assert_eq!(running.controls_accepted, accepted_controls(strict));
+        }
         let stopped = service_status(
             ServiceState::Stopped,
             ServiceExitCode::ServiceSpecific(REFUSED_TO_RUN),

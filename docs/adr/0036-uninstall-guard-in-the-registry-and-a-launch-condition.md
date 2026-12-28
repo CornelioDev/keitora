@@ -1,6 +1,6 @@
 # 0036 — The uninstall guard: a registry value and a launch condition
 
-- **Status:** Accepted
+- **Status:** Accepted, extended by [ADR-0037](0037-refuse-stop-requests-and-run-in-safe-mode.md) (a second check)
 - **Date:** 2026-12-28
 
 ## Context
@@ -29,7 +29,7 @@ Uninstalling Keitora ends a strict session at once, and it takes two clicks in S
 - **With the service stopped the refusal lasts**, as a session's time runs only while the service does. The message says so: start the service and let the session end.
 - **Accepted limitation:** an administrator can delete the value, edit the MSI or pass it made-up properties. As with stopping the service, this is a deterrent against impulse, not a barrier.
 - **If the service can't start any more**, or can't read its store, nothing removes the value. An administrator does, elevated, and can then repair or uninstall: `reg delete HKLM\SOFTWARE\Keitora /v StrictSessionActive /f`.
-- **Accepted race:** a strict session that starts after the check and before the service is stopped, normally within seconds, isn't seen. With a full interface that includes the time the UAC prompt waits. The data is kept, so installing again restores the session.
+- **Race:** the launch condition doesn't see a strict session that starts after it and before the service is stopped. That time has no limit: the UAC prompt and Windows Installer's own dialogs, such as the one about files in use, wait for the user in it. So the MSI checks again right before it stops the service ([ADR-0037](0037-refuse-stop-requests-and-run-in-safe-mode.md)). The data is kept, so installing again restores the session.
 - If Keitora is gone but the value was left behind, a new installation is allowed, and the service's first start removes it.
 - The name of the key and value are in `installer/keitora.wxs` and in the service, and the tests compare them.
 - CI's `Installer` job checks the refusals on an installed service. A real upgrade during a strict session stays for T-6.6.

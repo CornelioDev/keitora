@@ -7,6 +7,7 @@
 //! keitora-service                               service mode (started by the SCM)
 //! keitora-service --console [--data-dir <DIR>]  console mode (development builds only)
 //! keitora-service --prepare-install             run by the MSI before the service starts
+//! keitora-service --check-uninstall             run by the MSI before it stops the service
 //! keitora-service --clean-uninstall             run by the MSI when Keitora is uninstalled
 //! ```
 
@@ -46,6 +47,7 @@ fn main() -> ExitCode {
     match mode {
         Mode::Console { data_dir } => console::run(data_dir, dll_search_restricted),
         Mode::PrepareInstall => setup::run_prepare_install(dll_search_restricted),
+        Mode::CheckUninstall => setup::run_check_uninstall(dll_search_restricted),
         Mode::CleanUninstall => setup::run_clean_uninstall(dll_search_restricted),
         Mode::Service => match service::run(dll_search_restricted) {
             Ok(()) => ExitCode::SUCCESS,

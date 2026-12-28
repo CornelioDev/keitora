@@ -6,6 +6,7 @@
 //! keitora-service                               service mode (started by the SCM)
 //! keitora-service --console [--data-dir <DIR>]  console mode (development builds only)
 //! keitora-service --prepare-install             run by the MSI before the service starts
+//! keitora-service --check-uninstall             run by the MSI before it stops the service
 //! keitora-service --clean-uninstall             run by the MSI when Keitora is uninstalled
 //! ```
 //!
@@ -13,7 +14,7 @@
 //! mode exists only in builds with debug assertions (the `dev` and `test`
 //! profiles): a release build rejects `--console` like any unknown argument,
 //! so the installed service can't be started in a mode meant for development
-//! (F0 security review, L9). The installer's two modes ([`crate::setup`]) exist
+//! (F0 security review, L9). The installer's modes ([`crate::setup`]) exist
 //! in every build, and take no other argument.
 
 use std::ffi::{OsStr, OsString};
@@ -25,6 +26,8 @@ const CONSOLE: &str = "--console";
 const DATA_DIR: &str = "--data-dir";
 /// The option that prepares the data folder for the service.
 const PREPARE_INSTALL: &str = "--prepare-install";
+/// The option that says whether a strict session is active.
+const CHECK_UNINSTALL: &str = "--check-uninstall";
 /// The option that takes back what the service changed in the registry.
 const CLEAN_UNINSTALL: &str = "--clean-uninstall";
 
@@ -45,6 +48,9 @@ pub enum Mode {
     /// `--prepare-install`: prepare the data folder and exit
     /// ([`crate::setup::run_prepare_install`]).
     PrepareInstall,
+    /// `--check-uninstall`: fail if a strict session is active, and exit
+    /// ([`crate::setup::run_check_uninstall`]).
+    CheckUninstall,
     /// `--clean-uninstall`: clean the browser policies and exit
     /// ([`crate::setup::run_clean_uninstall`]).
     CleanUninstall,
@@ -80,6 +86,8 @@ pub fn usage(console_mode_available: bool) -> String {
          run as a Windows service (started by the Service Control Manager)\n  \
          keitora-service --prepare-install             \
          prepare the data folder (run by the installer)\n  \
+         keitora-service --check-uninstall             \
+         fail if a strict session is active (run by the installer)\n  \
          keitora-service --clean-uninstall             \
          restore the browser policies (run by the uninstaller)",
     );
@@ -111,6 +119,7 @@ where
     let args: Vec<OsString> = args.into_iter().collect();
     for (option, mode) in [
         (PREPARE_INSTALL, Mode::PrepareInstall),
+        (CHECK_UNINSTALL, Mode::CheckUninstall),
         (CLEAN_UNINSTALL, Mode::CleanUninstall),
     ] {
         if args.iter().any(|arg| arg == OsStr::new(option)) {

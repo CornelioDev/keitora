@@ -125,6 +125,8 @@ const MANIFESTS: [(&str, &str, &str); 2] = [
 /// The custom actions' command lines.
 const PREPARE: &str = "--prepare-install";
 const CLEAN: &str = "--clean-uninstall";
+/// T-6.9's, tested in `acceptance_t6_9_msi.rs`.
+const CHECK: &str = "--check-uninstall";
 
 /// The workspace's version without a pre-release suffix, as MSI has it.
 fn numeric_version() -> &'static str {
@@ -546,7 +548,7 @@ fn custom_actions_run_only_the_service_binary_as_system() {
             _ => panic!("not a custom action that runs {SERVICE}: {row:?}"),
         }
         assert!(
-            [PREPARE, CLEAN].contains(&row.text("Target").trim()),
+            [PREPARE, CLEAN, CHECK].contains(&row.text("Target").trim()),
             "it runs one of the installer's modes: {row:?}"
         );
         // msidbCustomActionTypeInScript and NoImpersonate.
