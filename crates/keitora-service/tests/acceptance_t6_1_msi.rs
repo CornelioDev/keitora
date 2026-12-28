@@ -73,6 +73,9 @@ mod folders;
 #[expect(dead_code, reason = "this file uses part of the registry helpers")]
 mod registry;
 
+#[path = "acceptance_t6_1/machine.rs"]
+mod machine;
+
 #[path = "acceptance_t6_1/msi.rs"]
 mod msi;
 
@@ -714,36 +717,30 @@ fn a_newer_or_equal_version_replaces_and_a_downgrade_is_refused() {
 mod cycle {
     use std::cell::RefCell;
     use std::ffi::OsString;
-    use std::thread;
-    use std::time::{Duration, Instant};
 
+    use keitora_service::pipe;
     use keitora_service::policies::{BrowserPolicies, PolicyRoot};
     use keitora_service::recovery::SCM_CONFIG;
     use keitora_service::store::DB_FILE_NAME;
-    use keitora_service::{error_chain, pipe};
     use keitora_sys::registry::{Access, Hive, Key, REG_SZ};
     use windows_service::service::{
-        Service, ServiceAccess, ServiceAction, ServiceActionType, ServiceFailureResetPeriod,
-        ServiceState, ServiceType,
+        ServiceAction, ServiceActionType, ServiceFailureResetPeriod, ServiceState, ServiceType,
     };
-    use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
 
     use super::*;
     use crate::folders::{
-        ADMINISTRATORS, SYSTEM, assert_data_folder_dacl, is_elevated, junction, own_sid, security,
+        ADMINISTRATORS, SYSTEM, assert_data_folder_dacl, junction, own_sid, security,
         set_owner_to_this_user,
     };
-    use crate::msi::{INSTALL_ENV, Package, install_requested, log_tail, msiexec};
+    use crate::machine::{
+        data_dir, folder, machine_key_exists, package_to_install, program_dir, run_as_system,
+        service, state, wait_until,
+    };
+    use crate::msi::{Package, log_tail, msiexec};
     use crate::registry::{
         BRAVE, CHROME, RECORD, Reg, both_ids, cws_entry, forcelist, local_machine_policies, reg,
         values_at,
     };
-
-    /// How long the SCM and the service may take to settle.
-    const SETTLE: Duration = Duration::from_secs(60);
-
-    /// `ERROR_SERVICE_DOES_NOT_EXIST`.
-    const NO_SUCH_SERVICE: i32 = 1060;
 
     /// `INTERACTIVE`.
     const INTERACTIVE: &str = "S-1-5-4";
@@ -774,57 +771,6 @@ $lines = try {
 [System.IO.File]::WriteAllLines($PSScriptRoot + '\pipe.tmp', [string[]]$lines)
 Move-Item -LiteralPath ($PSScriptRoot + '\pipe.tmp') -Destination ($PSScriptRoot + '\pipe.txt')
 ";
-
-    fn folder(variable: &str) -> PathBuf {
-        PathBuf::from(std::env::var_os(variable).unwrap_or_else(|| panic!("{variable} is set")))
-    }
-
-    fn data_dir() -> PathBuf {
-        folder("ProgramData").join("Keitora")
-    }
-
-    fn program_dir() -> PathBuf {
-        folder("ProgramW6432").join("Keitora")
-    }
-
-    fn wait_until(what: &str, condition: impl Fn() -> bool) {
-        let start = Instant::now();
-        while !condition() {
-            assert!(start.elapsed() < SETTLE, "{what}, {SETTLE:?} later");
-            thread::sleep(Duration::from_millis(200));
-        }
-    }
-
-    /// The installed service; `None` if there is none.
-    fn service() -> Option<Service> {
-        let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
-            .expect("connects to the SCM");
-        let access =
-            ServiceAccess::QUERY_CONFIG | ServiceAccess::QUERY_STATUS | ServiceAccess::STOP;
-        match manager.open_service(SERVICE_NAME, access) {
-            Ok(service) => Some(service),
-            Err(windows_service::Error::Winapi(error))
-                if error.raw_os_error() == Some(NO_SUCH_SERVICE) =>
-            {
-                None
-            }
-            Err(error) => panic!("opens the service: {}", error_chain(&error)),
-        }
-    }
-
-    fn state(service: &Service) -> ServiceState {
-        service
-            .query_status()
-            .expect("reads the service's status")
-            .current_state
-    }
-
-    /// Whether `subkey` of `HKEY_LOCAL_MACHINE` exists, in the 64-bit view.
-    fn machine_key_exists(subkey: &str) -> bool {
-        Key::open(Hive::LocalMachine, subkey, Access::Read)
-            .expect("opens a machine key")
-            .is_some()
-    }
 
     /// The default value, a `REG_SZ`, of a key of `HKEY_LOCAL_MACHINE`.
     fn machine_default(subkey: &str) -> String {
@@ -1031,29 +977,11 @@ Move-Item -LiteralPath ($PSScriptRoot + '\pipe.tmp') -Destination ($PSScriptRoot
         let script = scratch.path("pipe.ps1");
         let answer = scratch.path("pipe.txt");
         fs::write(&script, PIPE_SCRIPT).expect("writes the script");
-        let schtasks = |args: &[&str]| {
-            Command::new(system_tool("schtasks.exe"))
-                .args(args)
-                .stdin(Stdio::null())
-                .output()
-                .expect("runs schtasks")
-        };
         let command = format!(
             "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"{}\"",
             script.display()
         );
-        let created = schtasks(&[
-            "/Create", "/F", "/TN", TASK_NAME, "/RU", "SYSTEM", "/SC", "ONCE", "/ST", "00:00",
-            "/TR", &command,
-        ]);
-        assert!(created.status.success(), "test setup: {created:?}");
-        let started = schtasks(&["/Run", "/TN", TASK_NAME]);
-        let start = Instant::now();
-        while !answer.is_file() && start.elapsed() < SETTLE {
-            thread::sleep(Duration::from_millis(200));
-        }
-        let _ = schtasks(&["/Delete", "/F", "/TN", TASK_NAME]);
-        assert!(started.status.success(), "test setup: {started:?}");
+        run_as_system(TASK_NAME, &command, &answer);
 
         let text = fs::read_to_string(&answer).expect("test setup: SYSTEM read the pipe");
         let mut lines: Vec<&str> = text.lines().collect();
@@ -1117,23 +1045,9 @@ Move-Item -LiteralPath ($PSScriptRoot + '\pipe.tmp') -Destination ($PSScriptRoot
     #[test]
     fn installing_and_uninstalling_leaves_a_running_service_then_nothing_but_the_data() {
         let test = "installing_and_uninstalling_leaves_a_running_service_then_nothing_but_the_data";
-        if !install_requested() {
-            eprintln!("skipped {test}: {INSTALL_ENV} isn't 1 (only on a disposable computer)");
+        let Some(package) = package_to_install(test) else {
             return;
-        }
-        assert!(
-            is_elevated(),
-            "{INSTALL_ENV}=1 needs an elevated process, to install an MSI"
-        );
-        let package = package(test).expect("an MSI, or the call fails");
-        // Before anything is changed or would be cleaned up.
-        assert!(
-            service().is_none()
-                && !data_dir().exists()
-                && !program_dir().exists()
-                && !machine_key_exists(r"SOFTWARE\Keitora"),
-            "Keitora is or was installed on this computer: run this only on a disposable one"
-        );
+        };
         let scratch = Scratch::new(SUITE, "cycle");
         let machine = Machine {
             package,
