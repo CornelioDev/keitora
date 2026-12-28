@@ -341,7 +341,7 @@ gh pr merge <number> --squash --delete-branch --author-email <email>
 
 [`.github/workflows/fuzz.yml`](.github/workflows/fuzz.yml) runs each [fuzz target](#fuzzing) for a minute, on Linux, on pull requests that change `keitora-core`, `keitora-ipc`, `keitora-nmh`, `fuzz/` or the workflow itself, and for ten minutes every night. It is not a required check, since most pull requests never run it, but a crash it finds is a bug to fix before merging.
 
-The checks in the table, with the `DCO` app's, are required to merge (`Desktop end-to-end` and `Installer` once the maintainer adds them to the `main` ruleset), and a branch must be up to date with `main`. So a new advisory can block every merge until a pull request updates the package or ignores the advisory by ID. To ignore one, add its GHSA ID to `auditConfig.ignoreGhsas` in the `pnpm-workspace.yaml` of the project it affects, with a reason and a review date next to it, and to the list in [`scripts/check-npm-audit.spec.mjs`](scripts/check-npm-audit.spec.mjs). No tool enforces the review date, so it needs someone to look at it.
+The checks in the table, with the `DCO` app's, are required to merge (`Desktop end-to-end` once the maintainer adds it to the `main` ruleset), and a branch must be up to date with `main`. So a new advisory can block every merge until a pull request updates the package or ignores the advisory by ID. To ignore one, add its GHSA ID to `auditConfig.ignoreGhsas` in the `pnpm-workspace.yaml` of the project it affects, with a reason and a review date next to it, and to the list in [`scripts/check-npm-audit.spec.mjs`](scripts/check-npm-audit.spec.mjs). No tool enforces the review date, so it needs someone to look at it.
 
 ### What CI proves
 

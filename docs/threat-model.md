@@ -46,7 +46,7 @@ Because the service runs as `SYSTEM` and accepts input from user-level processes
 
   The MSI deals with a folder planted before the installation (#9): it renames a `Keitora`, or only a `logs`, that the service would refuse to `<name>.moved-<digits>` next to it, without following, changing or deleting it, and creates a fresh one. Known limitation: a folder whose DACL denies everyone, or that a program holds open without sharing deletion, can't be renamed. The installation then fails and is rolled back until an administrator removes the folder. An opportunistic lock on what was planted can also make the installation hang, not only fail, for as long as it is held (#286). So a standard user can block an installation. They may also still leave one that enforces nothing: an existing folder owned by `SYSTEM` or Administrators that a user can rename to `Keitora` is trusted by its owner and kept, so the service can end up without its engine. This is tracked in #308.
 
-- Release binaries will be signed, and release artifacts will carry build provenance attestations (F6).
+- Release artifacts will carry build provenance attestations (T-6.5). The first beta's binaries and MSI aren't signed; signing comes after it (T-6.2).
 
 The service was reviewed against this section on 2026-12-24; the claims checked, the findings and the state of the open issues are in [the review](reviews/2026-12-service-privilege-boundary.md).
 
