@@ -2,7 +2,9 @@
 
 //! The uninstall guard (T-5.5, ADR-0036): a registry value that tells the MSI
 //! that a strict session is active, so that it refuses to uninstall, repair,
-//! change or upgrade Keitora until the session ends.
+//! change or upgrade Keitora until the session ends. The MSI looks for it
+//! twice: before anything else, and again right before it stops the service,
+//! with `keitora-service --check-uninstall` ([`crate::setup`], ADR-0037).
 //!
 //! While a strict (`UntilTimerEnds`) session is active, breaks included,
 //! `<root>\`[`GUARD_KEY`] has the `REG_DWORD` [`GUARD_VALUE`], set to 1;
@@ -71,6 +73,25 @@ impl UninstallGuard {
         } else {
             Ok(())
         }
+    }
+
+    /// Whether the value is there, whatever it holds, as the MSI sees it.
+    ///
+    /// # Errors
+    ///
+    /// [`PolicyError::Registry`] if it can't tell. Take that for a value that
+    /// is there.
+    pub fn is_published(&self) -> Result<bool, PolicyError> {
+        let Some(key) = self.root.open(GUARD_KEY, Access::Read)? else {
+            return Ok(false);
+        };
+        key.query(GUARD_VALUE)
+            .map(|value| value.is_some())
+            .map_err(|source| PolicyError::Registry {
+                action: "read",
+                key: format!(r"{GUARD_KEY}\{GUARD_VALUE}"),
+                source,
+            })
     }
 }
 

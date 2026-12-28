@@ -7,7 +7,7 @@
 //!
 //! The `keitora-service` binary is a thin entry point: it parses its command
 //! line with [`cli`] and runs one of two modes, which share [`runtime`],
-//! or one of the two short tasks of the installer ([`setup`]):
+//! or one of the short tasks of the installer ([`setup`]):
 //!
 //! - [`service`]: started by the Service Control Manager (SCM), as installed;
 //! - [`console`]: in the foreground of a terminal, for development builds only.
@@ -23,9 +23,9 @@
 //! session that blocks a website, as a blocked app. While the session's
 //! blocklist has a website, the service also sets browser policies that
 //! close the ways around the extension ([`policies`]), and during a strict one
-//! it tells the uninstaller to refuse ([`uninstall_guard`]). In service mode, it
-//! sets its own automatic start and restart after a failure in the SCM at
-//! every start ([`recovery`]).
+//! it tells the uninstaller to refuse ([`uninstall_guard`]) and refuses to be
+//! stopped ([`service`]). In service mode, at every start, it sets its own
+//! automatic start and restart after a failure in the SCM ([`recovery`]).
 //!
 //! This crate contains no `unsafe` code: Win32 calls go through the safe
 //! wrappers of `keitora-sys` (ADR-0012).
@@ -51,6 +51,7 @@ pub mod recovery;
 pub mod runtime;
 pub mod service;
 pub mod setup;
+mod stop_gate;
 pub mod store;
 pub mod uninstall_guard;
 
