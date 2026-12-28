@@ -48,6 +48,9 @@
 //! doesn't stop the other connections. The pipe is in byte mode, because the
 //! frames are lines of text and may be far longer than a pipe message.
 //!
+//! Warnings that a client can cause as often as it likes, such as a refused
+//! connection, are logged at most once a minute each ([`RepeatedWarning`]).
+//!
 //! [`docs/threat-model.md`]: https://github.com/CornelioDev/keitora/blob/main/docs/threat-model.md
 
 use std::collections::HashMap;
@@ -70,6 +73,8 @@ use tokio::runtime::Builder;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, watch};
 use tokio::time::Instant;
+
+use crate::logging::RepeatedWarning;
 
 /// The name of the service's pipe.
 pub const PIPE_NAME: &str = r"\\.\pipe\keitora";
@@ -253,6 +258,16 @@ pub struct Reporter {
     pub identity: ClientIdentity,
 }
 
+/// A connection beyond [`MAX_CONNECTIONS`] was refused.
+static TOO_MANY_CONNECTIONS: RepeatedWarning = RepeatedWarning::new();
+
+/// A client couldn't be identified, as when it opens the pipe at the anonymous
+/// level.
+static UNIDENTIFIED_CLIENT: RepeatedWarning = RepeatedWarning::new();
+
+/// A client's process id couldn't be read.
+static NO_CLIENT_PROCESS_ID: RepeatedWarning = RepeatedWarning::new();
+
 /// Who a pipe client is: the user and the Terminal Services session of the
 /// token Windows captured when the client opened the pipe
 /// ([`keitora_sys::named_pipe::client_token`]).
@@ -294,7 +309,9 @@ impl ClientIdentity {
         match identity {
             Ok(identity) => Some(identity),
             Err(error) => {
-                tracing::warn!("couldn't identify a pipe client: {error}");
+                if let Some(suppressed) = UNIDENTIFIED_CLIENT.allow(std::time::Instant::now()) {
+                    tracing::warn!(suppressed, "couldn't identify a pipe client: {error}");
+                }
                 None
             }
         }
@@ -640,7 +657,9 @@ impl Acceptor {
                 continue;
             }
             let Ok(permit) = Arc::clone(&self.slots).try_acquire_owned() else {
-                tracing::warn!("too many connections, one was refused");
+                if let Some(suppressed) = TOO_MANY_CONNECTIONS.allow(std::time::Instant::now()) {
+                    tracing::warn!(suppressed, "too many connections, one was refused");
+                }
                 continue;
             };
             let number = self.connections.fetch_add(1, Ordering::Relaxed);
@@ -779,7 +798,13 @@ impl Connection {
                 let process_id = match client_process_id(pipe.as_handle()) {
                     Ok(id) => id,
                     Err(error) => {
-                        tracing::warn!("couldn't read a pipe client's process id: {error}");
+                        let now = std::time::Instant::now();
+                        if let Some(suppressed) = NO_CLIENT_PROCESS_ID.allow(now) {
+                            tracing::warn!(
+                                suppressed,
+                                "couldn't read a pipe client's process id: {error}"
+                            );
+                        }
                         return None;
                     }
                 };

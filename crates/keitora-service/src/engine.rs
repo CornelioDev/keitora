@@ -142,7 +142,7 @@
 
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use keitora_core::app::ProtectedProcesses;
 use keitora_core::clock::{Clock, MonotonicInstant};
@@ -158,6 +158,7 @@ use keitora_ipc::{
 };
 
 use crate::apps;
+use crate::logging::RepeatedWarning;
 use crate::pipe::{ClientIdentity, RequestHandler};
 use crate::store::{
     BlockEvent, BlocklistSummary as StoredSummary, BoundSnapshot, SessionOutcome, SessionRecord,
@@ -170,6 +171,10 @@ mod stop_text;
 use self::enforcement::Published;
 pub use self::enforcement::{Blocking, Enforcement};
 use self::stop_text::StopText;
+
+/// A session start was refused because its client couldn't be identified, which
+/// a client can cause as often as it likes.
+static UNIDENTIFIED_STARTER: RepeatedWarning = RepeatedWarning::new();
 
 /// Logs a failed save of the snapshot: at `WARN` when saves start failing,
 /// then at `DEBUG` while they keep failing, so that a tick retrying every
@@ -859,7 +864,12 @@ impl ServiceEngine {
         // Fail closed: a session nobody can be named the owner of would
         // bind no processes, or the wrong ones (ADR-0018).
         let Some(owner) = client.cloned() else {
-            tracing::warn!("a session start was refused: its client couldn't be identified");
+            if let Some(suppressed) = UNIDENTIFIED_STARTER.allow(Instant::now()) {
+                tracing::warn!(
+                    suppressed,
+                    "a session start was refused: its client couldn't be identified"
+                );
+            }
             return Err(ProtocolError::Internal);
         };
         // Captured now, for the whole session (T-5.6); only a strict session
