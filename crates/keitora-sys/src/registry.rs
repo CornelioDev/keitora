@@ -16,7 +16,8 @@ use windows_sys::Win32::Foundation::{
 use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, KEY_SET_VALUE, KEY_WOW64_64KEY,
     REG_OPTION_NON_VOLATILE, REG_SAM_FLAGS, RRF_RT_REG_SZ, RegCloseKey, RegCreateKeyExW,
-    RegDeleteValueW, RegEnumValueW, RegGetValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
+    RegDeleteTreeW, RegDeleteValueW, RegEnumValueW, RegGetValueW, RegOpenKeyExW, RegQueryValueExW,
+    RegSetValueExW,
 };
 
 /// How many bytes [`local_machine_string`] makes room for at first.
@@ -394,6 +395,35 @@ impl Drop for Key {
     }
 }
 
+/// Deletes the key `subkey` of `hive` with every key and value below it, with
+/// `RegDeleteTreeW`, in the calling process's view of the registry (the
+/// 64-bit one, as Keitora is only built for x64). Returns whether it existed:
+/// deleting a missing key changes nothing. A failure can leave part of the
+/// tree deleted.
+///
+/// # Errors
+///
+/// [`io::ErrorKind::InvalidInput`] if `subkey` is empty, which would mean the
+/// whole hive, or has a NUL; the Win32 error otherwise, such as
+/// `ERROR_ACCESS_DENIED` (5).
+pub fn delete_tree(hive: Hive, subkey: &str) -> io::Result<bool> {
+    if subkey.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "deleting a whole hive isn't allowed",
+        ));
+    }
+    let subkey = to_wide(OsStr::new(subkey))?;
+    // SAFETY: the hive's handle is a predefined key; `subkey` is a
+    // NUL-terminated UTF-16 string that lives past the call.
+    let error = unsafe { RegDeleteTreeW(hive.handle(), subkey.as_ptr()) };
+    match error {
+        ERROR_SUCCESS => Ok(true),
+        ERROR_FILE_NOT_FOUND => Ok(false),
+        error => Err(win32_error(error)),
+    }
+}
+
 /// The Win32 error `error` as an [`io::Error`].
 fn win32_error(error: WIN32_ERROR) -> io::Error {
     io::Error::from_raw_os_error(i32::try_from(error).unwrap_or(i32::MAX))
@@ -495,6 +525,28 @@ mod tests {
             kind: REG_DWORD,
             data: value.to_le_bytes().to_vec(),
         }
+    }
+
+    #[test]
+    fn a_tree_is_deleted_whole_but_never_a_hive() {
+        let test = TestKey::new("tree");
+        let nested = format!(r"{}\Nested\Deeper", test.0);
+        Key::create(Hive::CurrentUser, &nested, Access::ReadWrite)
+            .expect("creates")
+            .set("Number", &dword(7))
+            .expect("sets");
+        assert!(delete_tree(Hive::CurrentUser, &test.0).expect("deletes"));
+        assert!(
+            Key::open(Hive::CurrentUser, &test.0, Access::Read)
+                .expect("opens")
+                .is_none()
+        );
+        assert!(
+            !delete_tree(Hive::CurrentUser, &test.0).expect("nothing to delete"),
+            "it was already gone"
+        );
+        let error = delete_tree(Hive::CurrentUser, "").expect_err("the whole hive");
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
     }
 
     #[test]

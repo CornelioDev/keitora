@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Console control events: Ctrl+C and Ctrl+Break.
+//! Console control events, Ctrl+C and Ctrl+Break, and leaving the console.
 
 use std::fmt;
 use std::io;
 use std::sync::OnceLock;
 
 use windows_sys::Win32::Foundation::{FALSE, TRUE};
-use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, CTRL_C_EVENT, SetConsoleCtrlHandler};
+use windows_sys::Win32::System::Console::{
+    CTRL_BREAK_EVENT, CTRL_C_EVENT, FreeConsole, SetConsoleCtrlHandler,
+};
 use windows_sys::core::BOOL;
 
 /// A console key combination that asks the process to stop.
@@ -72,6 +74,22 @@ where
     } else {
         Ok(())
     }
+}
+
+/// Detaches the process from its console, if it has one, with `FreeConsole`;
+/// a console with no process left closes its window. What the process prints
+/// afterwards is lost.
+///
+/// # Errors
+///
+/// The Win32 error if there was no console to leave, or it couldn't be left.
+pub fn leave_console() -> io::Result<()> {
+    // SAFETY: `FreeConsole` takes no arguments and touches no memory of ours.
+    let succeeded = unsafe { FreeConsole() };
+    if succeeded == FALSE {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 /// The `HandlerRoutine` Windows calls on a console control event. Returns
