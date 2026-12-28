@@ -17,7 +17,8 @@
 //! - **S1 A folder others prepared** (#308) is moved aside whole, unchanged,
 //!   although `SYSTEM` or Administrators own it, if as it is found, before
 //!   anything is secured:
-//!   - its DACL lets another account write:
+//!   - its DACL lets another account write, one that is neither `SYSTEM`,
+//!     Administrators nor a direct member of that group:
 //!     `a_folder_that_others_may_change_is_moved_aside_unchanged`;
 //!   - or the service's own check refuses its store's files:
 //!     `a_folder_whose_store_files_the_service_would_refuse_is_moved_aside`.
@@ -25,6 +26,7 @@
 //!   most, as a reinstallation must not lose the history:
 //!   `a_folder_as_the_service_leaves_it_is_kept_with_its_data`,
 //!   `a_folder_that_others_may_only_read_is_kept_with_its_data`,
+//!   `a_folder_that_explorer_opened_to_an_administrator_is_kept_and_secured`,
 //!   `a_refused_logs_folder_moves_alone_and_the_data_stays`.
 //! - **S3 Where the folder is** (#310):
 //!   `the_data_folder_comes_from_windows_not_from_the_environment`. Console
@@ -71,6 +73,52 @@ const EVERYONE: &str = "S-1-1-0";
 
 /// `Authenticated Users`.
 const AUTHENTICATED_USERS: &str = "S-1-5-11";
+
+/// `LOCAL SERVICE`: one account, which exists on every computer and is no
+/// administrator. Someone could add it to Administrators, so the tests that use
+/// it check first that it isn't there ([`assert_not_an_administrator`]).
+const NOT_AN_ADMINISTRATOR: &str = "S-1-5-19";
+
+/// Prints the SID of each direct member of the local Administrators group, whose
+/// name depends on Windows' language.
+const ADMINISTRATORS_SCRIPT: &str = r#"
+$ErrorActionPreference = 'Stop'
+$group = [Security.Principal.SecurityIdentifier]::new('S-1-5-32-544').Translate([Security.Principal.NTAccount]).Value.Split('\')[-1]
+([ADSI]"WinNT://./$group,group").psbase.Invoke('Members') | ForEach-Object {
+    [Security.Principal.SecurityIdentifier]::new($_.GetType().InvokeMember('objectSid', 'GetProperty', $null, $_, $null), 0).Value
+}
+"#;
+
+/// The SIDs of the direct members of the local Administrators group.
+fn administrators() -> Vec<String> {
+    let output = Command::new(folders::system_tool(
+        r"WindowsPowerShell\v1.0\powershell.exe",
+    ))
+    .args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        ADMINISTRATORS_SCRIPT,
+    ])
+    .env_remove("PSModulePath")
+    .stdin(Stdio::null())
+    .output()
+    .expect("runs Windows PowerShell");
+    assert!(
+        output.status.success(),
+        "test setup: lists Administrators: {output:?}"
+    );
+    let text = String::from_utf8(output.stdout).expect("SIDs are ASCII");
+    text.lines().map(|line| line.trim().to_owned()).collect()
+}
+
+fn assert_not_an_administrator() {
+    let members = administrators();
+    assert!(
+        !members.iter().any(|sid| sid == NOT_AN_ADMINISTRATOR),
+        "test setup: LOCAL SERVICE is an administrator here: {members:?}"
+    );
+}
 
 /// What follows `keitora.db` in the names of the store's files.
 const DB: &str = "";
@@ -200,8 +248,8 @@ fn a_folder_that_others_may_change_is_moved_aside_unchanged() {
     if !elevated_or_skip("a_folder_that_others_may_change_is_moved_aside_unchanged") {
         return;
     }
+    assert_not_an_administrator();
     let scratch = Scratch::new(SUITE, "writable");
-    let this_user = own_sid();
     for (case, sid, rights) in [
         ("users-modify", USERS, "(OI)(CI)(M)"),
         // What C:\ProgramData hands down to a folder created in it.
@@ -214,7 +262,7 @@ fn a_folder_that_others_may_change_is_moved_aside_unchanged() {
         ("users-take-it", USERS, "(WO)"),
         ("everyone", EVERYONE, "(M)"),
         ("authenticated-users", AUTHENTICATED_USERS, "(M)"),
-        ("one-user", this_user.as_str(), "(F)"),
+        ("one-user", NOT_AN_ADMINISTRATOR, "(F)"),
     ] {
         let data = installed_folder(&scratch, case);
         icacls(&data, &["/grant", &format!("*{sid}:{rights}")]);
@@ -231,6 +279,7 @@ fn a_folder_whose_store_files_the_service_would_refuse_is_moved_aside() {
     if !elevated_or_skip("a_folder_whose_store_files_the_service_would_refuse_is_moved_aside") {
         return;
     }
+    assert_not_an_administrator();
     let scratch = Scratch::new(SUITE, "store-files");
     let elsewhere = scratch.folder("elsewhere");
     fs::write(elsewhere.join("theirs.txt"), b"theirs").expect("test setup: a file elsewhere");
@@ -239,13 +288,17 @@ fn a_folder_whose_store_files_the_service_would_refuse_is_moved_aside() {
         set_owner_to_this_user(path);
     };
     let users_may_write: Plant = |path, _| grant_users(path, "(M)");
-    let cases: [(&str, &str, Plant); 10] = [
+    let one_user_may_write: Plant = |path, _| {
+        icacls(path, &["/grant", &format!("*{NOT_AN_ADMINISTRATOR}:(F)")]);
+    };
+    let cases: [(&str, &str, Plant); 11] = [
         ("db-users-own", DB, users_own),
         ("journal-users-own", JOURNAL, users_own),
         ("wal-users-own", WAL, users_own),
         ("shm-users-own", SHM, users_own),
         ("db-users-may-write", DB, users_may_write),
         ("journal-users-may-write", JOURNAL, users_may_write),
+        ("db-one-user-may-write", DB, one_user_may_write),
         ("db-linked", DB, |path, elsewhere| {
             fs::hard_link(path, elsewhere.join("linked.db")).expect("test setup: links the file");
         }),
@@ -329,6 +382,61 @@ fn a_folder_that_others_may_only_read_is_kept_with_its_data() {
     fs::write(&other, b"notes").expect("test setup: another file");
     grant_users(&other, "(M)");
     assert_kept(&data, "users may write a file that isn't the store's");
+}
+
+/// Explorer's "Click Continue to permanently get access to this folder" gives
+/// the administrator who clicks it Full Control of the folder and all it holds.
+#[test]
+fn a_folder_that_explorer_opened_to_an_administrator_is_kept_and_secured() {
+    if !elevated_or_skip("a_folder_that_explorer_opened_to_an_administrator_is_kept_and_secured") {
+        return;
+    }
+    let administrator = own_sid();
+    let members = administrators();
+    assert!(
+        members.contains(&administrator),
+        "test setup: this process's account, {administrator}, must be a direct member of the \
+         local Administrators group: {members:?}"
+    );
+    let scratch = Scratch::new(SUITE, "explorer");
+    for case in ["inherited", "explicit"] {
+        let data = installed_folder(&scratch, case);
+        let logs = logs_dir(&data);
+        let mut held = vec![store_file(&data, DB), store_file(&data, JOURNAL)];
+        held.extend(
+            fs::read_dir(&logs)
+                .expect("lists logs")
+                .map(|entry| entry.expect("an entry").path()),
+        );
+        held.push(logs);
+        icacls(&data, &["/grant", &format!("*{administrator}:(OI)(CI)(F)")]);
+        if case == "explicit" {
+            for path in &held {
+                icacls(path, &["/grant", &format!("*{administrator}:(F)")]);
+            }
+        }
+        for path in held.iter().chain([&data]) {
+            let aces = folders::aces_at(path, case);
+            assert!(
+                aces.iter().any(|ace| ace.sid == administrator
+                    && folders::is_full(ace.mask)
+                    && (path == &data
+                        || (ace.flags & folders::INHERITED != 0) == (case == "inherited"))),
+                "test setup: {case}: {} is open to {administrator}: {aces:?}",
+                path.display()
+            );
+        }
+
+        let prepared = prepare(&data);
+
+        assert!(matches!(prepared, Prepared::Kept), "{case}: {prepared:?}");
+        // Before anything else secures them.
+        assert_data_folder_dacl(&data, case);
+        for path in &held {
+            folders::assert_admin_only(path, &format!("{case}: {}", path.display()));
+        }
+        assert_kept(&data, case);
+    }
 }
 
 #[test]

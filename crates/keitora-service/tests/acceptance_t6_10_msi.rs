@@ -31,13 +31,16 @@
 //!   through every custom action.
 //! - **I2 Why the folder couldn't be prepared** (#309), **I3 why the service
 //!   refuses its folder** (#285), **I4 a folder others prepared**, installed
-//!   for real (#308), and **I5 no event source is left**:
+//!   for real (#308), with an event that says what it was and its new name, and
+//!   **I5 no event source is left**:
 //!   `cycle::a_bad_data_folder_is_replaced_or_explained_in_the_event_log`.
 //!
 //! # Not covered here
 //!
 //! An installation that fails after the service started: nothing these tests
 //! have makes one fail there. I1 checks the MSI's tables. For T-6.6's VM.
+//! Nor the event for a `logs` folder moved alone: no installation here plants
+//! one. For review.
 
 #![cfg(test)]
 
@@ -331,9 +334,18 @@ $events | Where-Object { $_.Index -gt $since -and $_.Source -eq $env:KEITORA_T61
         fs::write(&db, b"planted").expect("test setup: plants a database");
         set_owner_to_this_user(&db);
         assert_eq!(security(&data).owner, ADMINISTRATORS, "test setup");
+        let since = now();
         let log = "t6-10-install-prepared";
         assert_eq!(machine.install(log), 0, "installs: {}", log_tail(log));
         let moved = aside(b"planted").expect("the prepared folder was moved aside, not deleted");
+        let new_name = moved.file_name().expect("a name").to_string_lossy();
+        let events = event_log("Keitora", since).1;
+        assert!(
+            // The new path starts with the old one, which must be there too.
+            events.iter().any(|text| text.contains(&*new_name)
+                && text.replace(&*new_name, "").contains(&data_text)),
+            "the event log says that {data_text} is now {new_name}: {events:?}"
+        );
         machine.planted.borrow_mut().push(moved);
         // The engine creates its store only in a folder it trusts.
         wait_until("the service creates its own store", || {
