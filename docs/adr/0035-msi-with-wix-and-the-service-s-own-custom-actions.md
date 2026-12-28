@@ -1,6 +1,6 @@
 # 0035 — One MSI, built with WiX 6, whose custom actions are the service's own
 
-- **Status:** Accepted, extended by [ADR-0037](0037-refuse-stop-requests-and-run-in-safe-mode.md) (a third custom action, and a copy of the program inside the MSI)
+- **Status:** Accepted, extended by [ADR-0037](0037-refuse-stop-requests-and-run-in-safe-mode.md) (a third custom action, and a copy of the program inside the MSI) and [ADR-0038](0038-judge-a-found-data-folder-and-report-refusals-in-the-event-log.md) (how a folder is judged, and a rollback custom action)
 - **Date:** 2026-12-28
 
 ## Context
@@ -40,7 +40,6 @@ An installer also runs as `SYSTEM`, so whatever it runs is attack surface.
 ## Consequences
 
 - **Known limitation:** a standard user can still plant `C:\ProgramData\Keitora` with a DACL that denies everyone, or hold it open without sharing deletion. Neither can be renamed, so the installation fails and rolls back, leaving the folder for an administrator to remove. With an opportunistic lock on what they planted, they can also make the installation hang rather than fail, for as long as they hold it ([#286](https://github.com/CornelioDev/keitora/issues/286)).
-- **Known limitation:** a folder is trusted by its owner. If a user can rename an existing folder owned by `SYSTEM` or Administrators to `C:\ProgramData\Keitora`, `--prepare-install` keeps it with what it holds, and the installation can still end with a service that runs without its engine and enforces nothing. This is tracked in #308.
 - Uninstalling during a strict session is refused by the guard of T-5.5 ([ADR-0036](0036-uninstall-guard-in-the-registry-and-a-launch-condition.md)), with no other custom action.
 - CI's `Installer` job installs and uninstalls the MSI for real. A real upgrade from one version to another is only checked in the MSI's tables, and stays for T-6.6.
 - The static C runtime gets its security fixes from the Visual Studio that builds a release, not from Windows Update.

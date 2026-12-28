@@ -52,7 +52,7 @@ Copy `target\msi\keitora-<version>-x64.msi` to `C:\KeitoraTest\` and install it,
 msiexec /i C:\KeitoraTest\keitora-<version>-x64.msi /l*v C:\KeitoraTest\install.log
 ```
 
-It installs in `C:\Program Files\Keitora`, registers and starts the service, and registers the host under `HKLM` ([ADR-0035](adr/0035-msi-with-wix-and-the-service-s-own-custom-actions.md)). An existing `%ProgramData%\Keitora` that the service would refuse, such as one a console run left, is moved to `%ProgramData%\Keitora.moved-<digits>`; one of an earlier installation is kept, so delete it first for a clean start. Check:
+It installs in `C:\Program Files\Keitora`, registers and starts the service, and registers the host under `HKLM` ([ADR-0035](adr/0035-msi-with-wix-and-the-service-s-own-custom-actions.md)). An existing `%ProgramData%\Keitora` that the service would refuse or that other accounts may change, such as one a console run left, is moved to `%ProgramData%\Keitora.moved-<digits>`; one of an earlier installation is kept, so delete it first for a clean start. Check:
 
 - `sc.exe qc Keitora` shows `START_TYPE : 2 AUTO_START` and `SERVICE_START_NAME : LocalSystem`.
 - `sc.exe qfailure Keitora` shows `RESET_PERIOD (in seconds) : 86400` and `RESTART -- Delay = 1000 milliseconds`, then `5000`, then `30000`; `sc.exe qfailureflag Keitora` shows `TRUE`. The service sets these itself at every start ([ADR-0031](adr/0031-service-asserts-its-own-start-and-recovery.md)).
@@ -443,7 +443,7 @@ From #190 and T-5.3. **Defended**: the service refuses it and fails closed; an a
 2. As `KeitoraStd`: `New-Item -ItemType Directory "$env:ProgramData\Keitora"`.
 3. Elevated: `Start-Service Keitora`; open the app.
 
-Expected: the service runs, but without its engine: the app connects and shows the state, the blocklists and the settings as unavailable, nothing is enforced, and the folder is left as it was (`(Get-Acl "$env:ProgramData\Keitora").Owner` is still `KeitoraStd`). The service logs why on its standard error only, which a service doesn't show.
+Expected: the service runs, but without its engine: the app connects and shows the state, the blocklists and the settings as unavailable, nothing is enforced, and the folder is left as it was (`(Get-Acl "$env:ProgramData\Keitora").Owner` is still `KeitoraStd`). In Event Viewer, **Windows Logs**, **Application** has an error of the source `Keitora` that names the folder and says what an administrator should do, after Windows' own notice about the unknown source (#285).
 
 Recovery, as an administrator:
 
@@ -565,7 +565,7 @@ Expected: in step 1 no private or Tor window opens. In step 2 the window opened 
 
 ### SM-32 Guest window, developer tools, IE mode
 
-Row: _Open a guest window, inspect the extension with the developer tools…_. **Defended** (T-5.1, #269), except the developer tools on an extension that isn't force-installed: **accepted limitation** until T-6.3.
+Row: _Open a guest window, add a browser profile, inspect the extension with the developer tools…_. **Defended** (T-5.1, #269), except the developer tools on an extension that isn't force-installed: **accepted limitation** until T-6.3.
 
 1. During a website session, in the profile menu, look for **Browse as guest**.
 2. In `edge://extensions`, choose the extension's **Inspect views: service worker**.
@@ -597,13 +597,13 @@ Expected: step 1 is closed at once, with no grace. Steps 2 and 3 aren't identifi
 
 ### SM-35 A new browser profile
 
-From [#274](https://github.com/CornelioDev/keitora/issues/274) (T-5.1 review L2). **Accepted limitation**, open issue.
+From [#274](https://github.com/CornelioDev/keitora/issues/274) (T-5.1 review L2). Step 1 is **defended** (T-6.10); the rest is an **accepted limitation**, open issue.
 
-1. During a website session, with the extension active in Edge's profile: add a profile from the profile menu and open `https://example.com` in it.
+1. During a website session, with the extension active in Edge's profile: try to add a profile from the profile menu, and look at `edge://policy`. If Edge already had another profile without the extension, open `https://example.com` in it. Do the same in Chrome and Brave if they are installed.
 2. With that Edge still open, start another with a new profile folder: `& "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe" --user-data-dir=C:\KeitoraTest\p2 https://example.com`; close it, then the same with `--disable-extensions` added.
 3. Close every Edge window and run step 2's commands again, with no other Edge open.
 
-Expected, as #274 records it today: in steps 1 and 2 the new profile has no extension, and the first profile's active extension keeps Edge open, so the site loads. In step 3 no Edge has an active extension, so each is closed about 15 s after it starts. If adding a profile is refused, #274 has been fixed: update this case.
+Expected: in step 1 no profile can be added, and `edge://policy` shows `BrowserAddProfileEnabled` = 0 (`BrowserAddPersonEnabled` in Chrome and Brave). In a profile that was already there, and in step 2, there is no extension, and the first profile's active extension keeps Edge open, so the site loads. In step 3 no Edge has an active extension, so each is closed about 15 s after it starts.
 
 ### SM-36 Chromium-based builds and other channels
 

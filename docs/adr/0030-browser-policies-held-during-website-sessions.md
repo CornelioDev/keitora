@@ -1,6 +1,6 @@
 # 0030 — Hold browser policies during website sessions, with recorded originals
 
-- **Status:** Accepted
+- **Status:** Accepted, extended by [ADR-0038](0038-judge-a-found-data-folder-and-report-refusals-in-the-event-log.md) (no new browser profile)
 - **Date:** 2026-12-23
 
 ## Context
@@ -36,4 +36,4 @@ These policies are machine-wide, and some of them break things the user relies o
 - The native messaging host must be registered under HKLM (T-6.1): with the dev host in HKCU only, an installed service would end the browsers in every website session. Uninstalling must restore the recorded values and remove the forcelist entries and `HKLM\SOFTWARE\Keitora` (#272).
 - A private window already open when the session starts may stay open, since the policies only stop new ones. Developer tools are protected only for a force-installed extension, which arrives with T-6.3.
 - Tests can't write HKLM, so the refresh was checked by hand on 2026-12-23 with an elevated script and Chrome for Testing 161: a value written to the registry did not show in a running browser within 30 s, and showed 1 s after `RefreshPolicyEx`. Edge and Brave share Chromium's policy loader, and weren't tested, to keep the maintainer's own browsers out of it. Each refresh re-applies all computer Group Policy, which isn't rate-limited yet (#275).
-- Restoring doesn't check whether an administrator changed a value during the session, and held values aren't re-asserted (#273). New profiles and Chromium builds aren't covered (#274).
+- Restoring doesn't check whether an administrator changed a value during the session, and held values aren't re-asserted (#273). Chromium builds aren't covered (#274).
