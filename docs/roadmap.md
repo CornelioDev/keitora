@@ -176,7 +176,7 @@ MVP phases: **F0 → F6**. Later: **F7 → F9**.
 
 - [x] **T-6.1** MSI (WiX v6): installs UI, service, NMH; registers the service and native messaging manifests.
   - Install the service as Automatic, not delayed-start, so that it opens the store as early as possible at boot, before a user can hold a lock on it (T-2.7 security review, M2; [threat model](threat-model.md)).
-- [ ] **T-5.5** Uninstall guard: the MSI queries the service and aborts while a strict session is active.
+- [~] **T-5.5** Uninstall guard: the MSI queries the service and aborts while a strict session is active.
   - Depends on: T-6.1. Moved from F5 at its close, because it needs the MSI (2026-12-24).
 - [ ] **T-6.2** Code signing for binaries and MSI (e.g. SignPath Foundation's free program for open-source projects).
 - [ ] **T-6.3** Publish the extension to the Chrome Web Store and Edge Add-ons (required for `ExtensionInstallForcelist`).
