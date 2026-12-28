@@ -51,8 +51,17 @@
 //!    changes the session. After a change to the machine's policies, never
 //!    under `--console`, it asks Windows to refresh Group Policy, on a
 //!    thread of its own, so that running browsers read them at once.
+//!
+//!    Each tick also keeps the uninstall guard in step with the session
+//!    ([`crate::uninstall_guard`], T-5.5): set while a strict session is
+//!    active, removed otherwise. It is also set before the engine is served,
+//!    so before anyone sees a restored session, and before a start is
+//!    answered. Until the engine exists it stays as it is: a session that
+//!    can't be read may be a strict one. A failure is logged and tried again
+//!    every tick; it never changes the session.
 //! 5. When told to stop, it closes the pipe, stops the monitor and saves a
-//!    last checkpoint. The browser policies stay as they are: a session the
+//!    last checkpoint. The uninstall guard stays set if a strict session is
+//!    still active. The browser policies stay as they are: a session the
 //!    next start restores keeps them, and otherwise that start puts them
 //!    back.
 //!
@@ -92,6 +101,7 @@ use crate::monitor::{Owner, ProcessMonitor, SystemTools};
 use crate::pipe::{ClientIdentity, PIPE_NAME, PipeServer, Reporter, RequestHandler};
 use crate::policies::{BrowserPolicies, PolicyRoot, RELEASE_EXTENSION_IDS};
 use crate::store::{Distrust, Store, StoreFiles};
+use crate::uninstall_guard::GuardKeeper;
 
 /// How often the engine is ticked.
 pub const TICK_INTERVAL: Duration = Duration::from_secs(1);
@@ -145,8 +155,8 @@ impl fmt::Display for StopReason {
 /// as when console mode can't read its own user, it doesn't run, and
 /// nothing is ended. `extension` says which programs are the browsers and
 /// the heartbeat's times: the defaults in service mode. `policies` is where
-/// the browser policies are written: `HKEY_LOCAL_MACHINE` in service mode,
-/// never in console mode.
+/// the browser policies and the uninstall guard are written:
+/// `HKEY_LOCAL_MACHINE` in service mode, never in console mode.
 ///
 /// With no `data_dir`, as when `%ProgramData%` isn't set, there is never an
 /// engine: the pipe answers every request with the `internal` error (see
@@ -195,7 +205,7 @@ pub fn run_with_system_tools(
 
 /// [`run_with_system_tools`], serving `handler` on the pipe `pipe_name`:
 /// the unit tests serve a name of their own, ask `handler` directly, and
-/// write no browser policies (`policies` `None`). The settings of the
+/// write nothing in the registry (`policies` `None`). The settings of the
 /// programs the monitor ends by file name, the browsers' and the system
 /// tools', come as one pair.
 fn run_on(
@@ -228,9 +238,11 @@ fn run_on(
         Arc::clone(&clock),
         Arc::<PipeEvents>::clone(&events),
     ));
+    let guard = policies.cloned().map(GuardKeeper::new).map(Arc::new);
     let served: Arc<dyn RequestHandler> = Arc::new(ServiceHandler {
         engine: Arc::clone(handler),
         extensions: Arc::clone(&extensions),
+        guard: guard.clone(),
     });
     let mut pipe_retry = Retry::default();
     let mut store_retry = Retry::default();
@@ -274,6 +286,8 @@ fn run_on(
                         );
                     }
                     store_retry.succeeded();
+                    // Before anyone can see a restored session.
+                    follow_session(guard.as_deref(), &started);
                     handler.install(&started);
                     engine = Some(started);
                 }
@@ -311,6 +325,7 @@ fn run_on(
             if catch_unwind(AssertUnwindSafe(|| engine.tick())).is_err() {
                 tracing::error!("a tick of the engine panicked; the next one runs as usual");
             }
+            follow_session(guard.as_deref(), engine);
             if let Some(monitor) = monitor.as_mut()
                 && catch_unwind(AssertUnwindSafe(|| monitor.check_progress())).is_err()
             {
@@ -341,13 +356,25 @@ fn run_on(
     if let Some(monitor) = monitor {
         monitor.shutdown();
     }
-    if let Some(engine) = engine
-        && catch_unwind(AssertUnwindSafe(|| engine.checkpoint())).is_err()
-    {
-        tracing::error!("the last checkpoint panicked");
+    if let Some(engine) = engine {
+        if catch_unwind(AssertUnwindSafe(|| engine.checkpoint())).is_err() {
+            tracing::error!("the last checkpoint panicked");
+        }
+        // A session that has just ended doesn't leave it set.
+        follow_session(guard.as_deref(), &engine);
     }
     tracing::info!("stopping: {reason}");
     reason
+}
+
+/// Brings the uninstall guard, if any, in step with `engine`'s session. A
+/// panic is logged, like one in any other of the main loop's work.
+fn follow_session(guard: Option<&GuardKeeper>, engine: &ServiceEngine) {
+    if let Some(guard) = guard
+        && catch_unwind(AssertUnwindSafe(|| guard.follow(engine))).is_err()
+    {
+        tracing::error!("keeping the uninstall guard in step panicked");
+    }
 }
 
 /// Opens the store in `data_dir` and creates the engine on it, which
@@ -841,6 +868,8 @@ struct ServiceHandler {
     engine: Arc<EngineSlot>,
     /// The browsers' extension statuses.
     extensions: Arc<Extensions>,
+    /// The uninstall guard, set before a strict start is answered.
+    guard: Option<Arc<GuardKeeper>>,
 }
 
 impl ServiceHandler {
@@ -850,17 +879,40 @@ impl ServiceHandler {
             browsers: self.extensions.statuses(),
         })
     }
+
+    /// The engine's answer to `request`, as `handle` gets it. If it starts a
+    /// session, the uninstall guard follows it before the answer is sent, once
+    /// the engine's lock is free again. The request itself plays no part in
+    /// what is written: only the engine's session does.
+    fn engine_answer(
+        &self,
+        request: Request,
+        handle: impl FnOnce(&EngineSlot, Request) -> Response,
+    ) -> Response {
+        let starts = matches!(request, Request::StartSession { .. });
+        let answer = handle(&self.engine, request);
+        if starts
+            && answer == Response::Ok
+            && let Some(engine) = self.engine.engine()
+        {
+            follow_session(self.guard.as_deref(), &engine);
+        }
+        answer
+    }
 }
 
 impl RequestHandler for ServiceHandler {
     fn handle(&self, request: Request) -> Response {
         self.extension_answer(&request)
-            .unwrap_or_else(|| self.engine.handle(request))
+            .unwrap_or_else(|| self.engine_answer(request, EngineSlot::handle))
     }
 
     fn handle_from(&self, client: Option<&ClientIdentity>, request: Request) -> Response {
-        self.extension_answer(&request)
-            .unwrap_or_else(|| self.engine.handle_from(client, request))
+        self.extension_answer(&request).unwrap_or_else(|| {
+            self.engine_answer(request, |engine, request| {
+                engine.handle_from(client, request)
+            })
+        })
     }
 
     /// Accepts the report only from a client that a supported browser
