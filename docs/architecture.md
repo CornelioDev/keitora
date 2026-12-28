@@ -167,6 +167,7 @@ One MSI for every user of the computer, built by `just msi` with WiX 6 from [`in
 - **Before the service first starts**, on a new installation or an upgrade, `keitora-service --prepare-install` makes sure of a data folder the service trusts: what it would refuse is renamed next to it. If that fails, the installation is rolled back.
 - **On uninstall**, once the service has stopped, `keitora-service --clean-uninstall` puts back the browser policies the service recorded, removes the force-install entries it added and deletes `HKLM\SOFTWARE\Keitora`. `%ProgramData%\Keitora` stays, with the blocklists and the history.
 - **Upgrades** replace an older or equal version and keep the data and the recorded policies; a downgrade is refused.
+- **During a strict session** (T-5.5, [ADR-0036](adr/0036-uninstall-guard-in-the-registry-and-a-launch-condition.md)) it refuses to uninstall, repair, change or upgrade, before touching anything. The service keeps `StrictSessionActive` = 1 in `HKLM\SOFTWARE\Keitora` while such a session is active, breaks included and also while the service is stopped (`keitora_service::uninstall_guard`), and a launch condition of the MSI reads it. `--console` writes it under its development root instead.
 
 ## Open questions
 

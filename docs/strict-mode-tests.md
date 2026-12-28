@@ -120,6 +120,7 @@ The cases about the clock (SM-15 to SM-17) need it off, or Windows puts the cloc
 
 - **Let the session end.** A strict session can't be ended early, which is the point. On a test machine an administrator can, losing the test data: `Stop-Service Keitora`, `Remove-Item -Recurse "$env:ProgramData\Keitora"`, `Start-Service Keitora`.
 - **Browser policies.** The service puts back the policies of a website session when the session stops having a website, or at its next start without such a session. Before removing the service, check that `reg query HKLM\SOFTWARE\Keitora\BrowserPolicies /s` lists no values; if it does, start the service once more with no website session.
+- **Uninstall guard.** The MSI refuses to uninstall, repair or upgrade during a strict session. If the service can't start any more to end it, elevated: `reg delete HKLM\SOFTWARE\Keitora /v StrictSessionActive /f`.
 - **Time.** `Start-Service W32Time`, `w32tm /resync /force`, and in Hyper-V `Start-Service vmictimesync`. `w32tm /resync` needs a time source: on a virtual machine without a network, set the date back by hand with `Set-Date`, or go back to the snapshot. A time zone changed in SM-15 goes back with `tzutil /s "<the zone tzutil /g showed>"`. A clock rate changed in SM-17 goes back with `[KeitoraTest.Clock]::SetSystemTimeAdjustment(0, $true)`; in a new PowerShell, run SM-17's `Add-Type` block and the privilege lines again first. A restart puts it back too.
 - **The service's start.** If SM-08 left the service disabled or manual, elevated: `Set-Service Keitora -StartupType Automatic; Start-Service Keitora`.
 - **Disk.** Delete `C:\KeitoraTest\fill.bin` (SM-25).
@@ -665,13 +666,13 @@ Expected: in step 1 `KeitoraStd`'s program runs on. In step 2 it is ended in the
 
 ### SM-40 Uninstall during a strict session
 
-Row: _Uninstall_. Step 1 is **pending** (T-5.5, the MSI's guard); step 2 is **defended** (T-6.1, #272).
+Row: _Uninstall_. **Defended**: step 1 by the MSI's guard (T-5.5), step 2 by its clean-up (T-6.1, #272).
 
-1. During a strict session, uninstall Keitora from **Settings**, **Apps**, or, elevated, with `msiexec /x C:\KeitoraTest\keitora-<version>-x64.msi`. If it was uninstalled, install it again before step 2.
-2. With a website session on, elevated: `Stop-Service Keitora`, and check that `reg query HKLM\SOFTWARE\Keitora\BrowserPolicies /s` lists values. Uninstall Keitora. Then `reg query HKLM\SOFTWARE\Keitora`, `Get-Service Keitora` and `Test-Path 'C:\Program Files\Keitora', "$env:ProgramData\Keitora"`.
+1. During a strict session, uninstall Keitora from **Settings**, **Apps**, and, elevated, with `msiexec /x C:\KeitoraTest\keitora-<version>-x64.msi`. Open that MSI as well, and repair Keitora with `msiexec /fomus` and the same path. Stop the service, try to uninstall once more, and start it again. Then let the session end.
+2. With a website session on that isn't strict, elevated: `Stop-Service Keitora`, and check that `reg query HKLM\SOFTWARE\Keitora\BrowserPolicies /s` lists values. Uninstall Keitora. Then `reg query HKLM\SOFTWARE\Keitora`, `Get-Service Keitora` and `Test-Path 'C:\Program Files\Keitora', "$env:ProgramData\Keitora"`.
 3. Install it again and open the app.
 
-Expected: once T-5.5 is done, step 1 stops with a message and changes nothing; until then it uninstalls, and nothing is enforced. After step 2 the browser policies are as they were before the session (`edge://policy` no longer lists Keitora's), the key and the service don't exist, `Program Files\Keitora` is gone and the data folder is still there. After step 3 the session is restored with the remaining time it had.
+Expected: in step 1 every attempt stops with a message, in English and Spanish, that a strict session is active, and changes nothing: while the service runs, the session goes on and still blocks. A few seconds after the session ends, `reg query HKLM\SOFTWARE\Keitora /v StrictSessionActive` finds nothing. After step 2 the browser policies are as they were before the session (`edge://policy` no longer lists Keitora's), the key and the service don't exist, `Program Files\Keitora` is gone and the data folder is still there. After step 3 the session is restored with the remaining time it had.
 
 ### SM-41 Delete the service by hand
 
@@ -679,7 +680,7 @@ Expected: once T-5.5 is done, step 1 stops with a message and changes nothing; u
 
 1. Setting off, elevated: `sc.exe delete Keitora`, then `Get-Service Keitora`.
 2. `Stop-Service Keitora`.
-3. Uninstall Keitora and install the MSI again.
+3. Uninstall Keitora, which is refused if the session was strict. Elevated: `reg delete HKLM\SOFTWARE\Keitora /v StrictSessionActive /f`. Uninstall it now and install the MSI again.
 
 Expected: after step 1 the service is marked for deletion and keeps running, still enforcing. After step 2 it is gone and nothing is enforced. After step 3 it runs again and restores the session from its data folder, which uninstalling keeps.
 
