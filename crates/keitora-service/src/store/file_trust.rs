@@ -60,7 +60,7 @@ use super::DB_FILE_NAME;
 const SYSTEM: &str = "S-1-5-18";
 
 /// `BUILTIN\Administrators`.
-const ADMINISTRATORS: &str = "S-1-5-32-544";
+pub(crate) const ADMINISTRATORS: &str = "S-1-5-32-544";
 
 /// The accounts that may own and write a trusted file. No other account
 /// gets write access to the data folder (`crate::data_dir::DATA_DIR_DACL`),

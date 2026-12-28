@@ -3,9 +3,9 @@
 //! What the MSI's custom actions run (T-6.1, ADR-0035), as `SYSTEM`:
 //!
 //! - `keitora-service --prepare-install`, before the service first starts:
-//!   [`prepare_data_dir`] makes sure it finds a data folder it trusts. If it
-//!   fails, it writes why to Windows' event log (#309), and the installation is
-//!   rolled back;
+//!   [`prepare_data_dir`] makes sure it finds a data folder it trusts. It writes
+//!   to Windows' event log what it moves aside and, if it fails, why (#309); the
+//!   installation is then rolled back;
 //! - `keitora-service --check-uninstall`, right before the MSI stops a service
 //!   that is already installed: it fails if a strict session is active, which
 //!   may have started since the MSI first looked ([`crate::uninstall_guard`],
@@ -41,7 +41,8 @@ use crate::data_dir::{
     DataDirRefused, create_secured, default_data_dir, logs_dir, secure_data_dir,
 };
 use crate::policies::{BrowserPolicies, PolicyError, PolicyRoot, collect};
-use crate::store::{HoldError, StoreFiles};
+use crate::service::SERVICE_NAME;
+use crate::store::{ADMINISTRATORS, Distrust, HoldError, StoreFiles};
 use crate::uninstall_guard::UninstallGuard;
 use crate::{error_chain, logging, print_error, report_event};
 
@@ -60,8 +61,8 @@ pub enum Prepared {
     Created,
     /// The folder can be trusted: it was kept with its data.
     Kept,
-    /// Something the service would refuse was in the way: the folder, or only
-    /// the `logs` folder of a trusted one. This is its new name.
+    /// Something that can't be trusted was in the way: the folder, or only the
+    /// `logs` folder of a trusted one. This is its new name.
     MovedAside(PathBuf),
 }
 
@@ -72,7 +73,7 @@ pub enum PrepareError {
     /// the answer or didn't help.
     #[error(transparent)]
     Refused(#[from] DataDirRefused),
-    /// What the service would refuse couldn't be renamed, as when a program
+    /// What can't be trusted couldn't be renamed, as when a program
     /// holds it open. It is left as it was.
     #[error("couldn't move {} aside", path.display())]
     MoveAside {
@@ -116,6 +117,12 @@ pub enum PrepareError {
 /// It can also wait without a limit: a program that holds an opportunistic
 /// lock on what it opens can keep it waiting (#286).
 pub fn prepare_data_dir(data_dir: &Path) -> Result<Prepared, PrepareError> {
+    prepare_reporting(data_dir, |_| {})
+}
+
+/// [`prepare_data_dir`], calling `report` with a text for the user right after
+/// each move, so that one is reported even if what follows fails.
+fn prepare_reporting(data_dir: &Path, report: impl Fn(&str)) -> Result<Prepared, PrepareError> {
     let mut moved: Option<PathBuf> = None;
     for _ in 0..ATTEMPTS {
         match create_secured(data_dir) {
@@ -131,7 +138,11 @@ pub fn prepare_data_dir(data_dir: &Path) -> Result<Prepared, PrepareError> {
             }
         }
         let aside = match StoreFiles::hold_trusted(data_dir).map_err(cannot_judge)? {
-            Err(_untrusted) => move_aside(data_dir)?,
+            Err(reason) => {
+                let aside = move_aside(data_dir)?;
+                report(&folder_moved(data_dir, &aside, reason));
+                aside
+            }
             Ok(held) => {
                 let refused = match secure_data_dir(data_dir) {
                     Ok(()) => {
@@ -146,10 +157,12 @@ pub fn prepare_data_dir(data_dir: &Path) -> Result<Prepared, PrepareError> {
                     Err(refused) => refused,
                 };
                 // The folder is trusted, so this is its `logs`.
-                match refused.untrusted_path() {
-                    Some(path) => move_aside(path)?,
-                    None => return Err(refused.into()),
-                }
+                let Some(logs) = refused.untrusted_path() else {
+                    return Err(refused.into());
+                };
+                let aside = move_aside(logs)?;
+                report(&logs_moved(logs, &aside));
+                aside
             }
         };
         moved.get_or_insert(aside);
@@ -158,6 +171,31 @@ pub fn prepare_data_dir(data_dir: &Path) -> Result<Prepared, PrepareError> {
         path: data_dir.to_path_buf(),
         source: io::Error::other("something keeps taking its place"),
     })
+}
+
+/// What tells the user that the whole data folder `old` is now `new`, why, and
+/// how to bring its data back.
+fn folder_moved(old: &Path, new: &Path, reason: Distrust) -> String {
+    let (old, new) = (old.display(), new.display());
+    format!(
+        "While installing, Keitora moved the folder {old} to {new}, with everything in it, and \
+         made a new, empty one: {reason}, so another account may have changed what it holds. \
+         Nothing in it was changed or deleted. If you trust what it holds, an administrator can \
+         bring its history and settings back: stop the service {SERVICE_NAME}, move {old} away, \
+         rename {new} to {old}, run icacls \"{old}\" /setowner *{ADMINISTRATORS} /T /L and start \
+         the service again, which takes every other account's access away"
+    )
+}
+
+/// What tells the user that only the `logs` folder `old` is now `new`.
+fn logs_moved(old: &Path, new: &Path) -> String {
+    let (old, new) = (old.display(), new.display());
+    format!(
+        "While installing, Keitora moved {old} to {new}: the service only uses a logs folder that \
+         is a real folder and that SYSTEM or Administrators own. It only holds old logs, which \
+         weren't changed or deleted and can be read there. The history and the settings weren't \
+         moved, so there is nothing to bring back"
+    )
 }
 
 /// The error of a folder that couldn't be judged.
@@ -220,7 +258,8 @@ pub fn clean_browser_policies(root: &PolicyRoot) -> Result<(), PolicyError> {
     result
 }
 
-/// `--prepare-install`: [`prepare_data_dir`] on the service's data folder.
+/// `--prepare-install`: [`prepare_data_dir`] on the service's data folder. It
+/// writes what it moves aside to Windows' event log, where the user can find it.
 ///
 /// `dll_search_restricted` is what restricting the DLL search order to
 /// `System32` returned at the start of `main`; if it failed, this refuses to
@@ -233,15 +272,15 @@ pub fn run_prepare_install(dll_search_restricted: io::Result<()>) -> ExitCode {
         Ok(data_dir) => data_dir,
         Err(error) => return fail_installation(&error_chain(&error)),
     };
-    match prepare_data_dir(&data_dir) {
+    match prepare_reporting(&data_dir, report_event) {
         Ok(prepared) => {
             let _logs = logging::init(&logs_dir(&data_dir));
             match prepared {
                 Prepared::Created => tracing::info!("installer: created the data folder"),
                 Prepared::Kept => tracing::info!("installer: kept the data folder"),
                 Prepared::MovedAside(aside) => tracing::warn!(
-                    "installer: the service would have refused what was in the data folder's \
-                     place, so it was moved to {}",
+                    "installer: what was in the place of the data folder, or of its logs, \
+                     couldn't be trusted, so it was moved to {}; Windows' event log says why",
                     aside.display()
                 ),
             }
@@ -387,6 +426,37 @@ mod tests {
             .args(args)
             .output()
             .expect("runs icacls");
+    }
+
+    #[test]
+    fn a_folder_moved_aside_is_reported_with_its_old_and_new_name() {
+        let sandbox = Sandbox::new("reported");
+        let data = sandbox.0.join("Keitora");
+        // A file in its place: refused whoever owns it, elevated or not.
+        fs::write(&data, b"x").expect("writes");
+        let reports = std::cell::RefCell::new(Vec::new());
+
+        let prepared = prepare_reporting(&data, |text| reports.borrow_mut().push(text.to_owned()));
+
+        let Ok(Prepared::MovedAside(aside)) = prepared else {
+            panic!("{prepared:?}");
+        };
+        let reports = reports.into_inner();
+        let [text] = reports.as_slice() else {
+            panic!("one move, one report: {reports:?}");
+        };
+        let new = aside.display().to_string();
+        assert!(text.contains(&new), "{text}");
+        let rest = text.replace(&new, "");
+        assert!(rest.contains(&data.display().to_string()), "{text}");
+        assert_eq!(fs::read(&aside).expect("reads"), b"x");
+    }
+
+    #[test]
+    fn moved_logs_are_reported_without_a_way_to_bring_data_back() {
+        let text = logs_moved(Path::new(r"C:\d\logs"), Path::new(r"C:\d\logs.moved-1"));
+        assert!(text.contains(r"C:\d\logs to C:\d\logs.moved-1"), "{text}");
+        assert!(!text.contains("icacls"), "{text}");
     }
 
     #[test]
