@@ -345,6 +345,8 @@ fn a_second_folder_moved_aside_never_replaces_the_first() {
     let data = scratch.path("Keitora");
     plant_user_folder(&data, b"first");
     let first = moved_aside(&data);
+    // An unelevated owner can't delete a folder whose DACL names only SYSTEM and Administrators.
+    folders::icacls(&data, &["/reset"]);
     fs::remove_dir(&data).expect("test setup: removes the fresh folder");
     plant_user_folder(&data, b"second");
 
