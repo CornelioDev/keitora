@@ -195,392 +195,23 @@ mod native;
 )]
 mod browsers;
 
-use std::cell::RefCell;
+#[path = "acceptance_t5_1/registry.rs"]
+mod registry;
+
 use std::mem::ManuallyDrop;
-use std::path::PathBuf;
-use std::process::{Command, Output};
-use std::thread;
-use std::time::{Duration, Instant};
 
 use keitora_service::policies::{
-    BrowserPolicies, CHROME_UPDATE_URL, CONSOLE_POLICY_ROOT, DEV_POLICY_ROOT_ENV, EDGE_UPDATE_URL,
-    ExtensionIds, PolicyRoot, RECORD_KEY, RELEASE_EXTENSION_IDS,
+    CHROME_UPDATE_URL, CONSOLE_POLICY_ROOT, DEV_POLICY_ROOT_ENV, EDGE_UPDATE_URL, ExtensionIds,
+    PolicyRoot, RECORD_KEY, RELEASE_EXTENSION_IDS,
 };
 
-// ---------------------------------------------------------------------------
-// The policies
-// ---------------------------------------------------------------------------
+use registry::{
+    BRAVE, CHROME, EDGE, EDGE_ID, RECORD, Reg, SESSION_VALUES, TestRoot, absent, applied,
+    assert_values, both_ids, cws_entry, dword, edge_entry, forcelist, sz,
+};
 
-/// Chrome's policy key, under the root.
-const CHROME: &str = r"SOFTWARE\Policies\Google\Chrome";
-/// Edge's policy key, under the root.
-const EDGE: &str = r"SOFTWARE\Policies\Microsoft\Edge";
-/// Brave's policy key, under the root.
-const BRAVE: &str = r"SOFTWARE\Policies\BraveSoftware\Brave";
-/// Where the service records what it changed, under the root.
-const RECORD: &str = r"SOFTWARE\Keitora\BrowserPolicies";
-/// The force-install list's subkey of a browser's policy key.
-const FORCELIST: &str = "ExtensionInstallForcelist";
-
-/// Every session value: its key, its name, and what the service sets it to.
-const SESSION_VALUES: [(&str, &str, u32); 14] = [
-    (CHROME, "IncognitoModeAvailability", 1),
-    (CHROME, "BrowserGuestModeEnabled", 0),
-    (CHROME, "NativeMessagingUserLevelHosts", 0),
-    (CHROME, "DeveloperToolsAvailability", 0),
-    (EDGE, "InPrivateModeAvailability", 1),
-    (EDGE, "BrowserGuestModeEnabled", 0),
-    (EDGE, "NativeMessagingUserLevelHosts", 0),
-    (EDGE, "DeveloperToolsAvailability", 0),
-    (EDGE, "InternetExplorerIntegrationReloadInIEModeAllowed", 0),
-    (BRAVE, "IncognitoModeAvailability", 1),
-    (BRAVE, "TorDisabled", 1),
-    (BRAVE, "BrowserGuestModeEnabled", 0),
-    (BRAVE, "NativeMessagingUserLevelHosts", 0),
-    (BRAVE, "DeveloperToolsAvailability", 0),
-];
-
-/// A Chrome Web Store id: 32 letters from `a` to `p`.
-const CWS_ID: &str = "aaaabbbbccccddddeeeeffffgggghhhh";
-/// An Edge Add-ons id.
-const EDGE_ID: &str = "ppppoooonnnnmmmmllllkkkkjjjjiiii";
-
-/// Chrome's and Brave's force-list entry for [`CWS_ID`].
-fn cws_entry() -> String {
-    format!("{CWS_ID};https://clients2.google.com/service/update2/crx")
-}
-
-/// Edge's force-list entry for [`EDGE_ID`].
-fn edge_entry() -> String {
-    format!("{EDGE_ID};https://edge.microsoft.com/extensionwebstorebase/v1/crx")
-}
-
-/// The force-install list's key of a browser's policy key.
-fn forcelist(browser: &str) -> String {
-    format!(r"{browser}\{FORCELIST}")
-}
-
-// ---------------------------------------------------------------------------
-// The registry, through reg.exe
-// ---------------------------------------------------------------------------
-
-/// A registry value, as `reg.exe` shows it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Reg {
-    Dword(u32),
-    Sz(String),
-    Other { kind: String, data: String },
-}
-
-/// `reg.exe`, from the Windows folder.
-fn reg_exe() -> PathBuf {
-    PathBuf::from(std::env::var_os("SystemRoot").expect("SystemRoot is set"))
-        .join("System32")
-        .join("reg.exe")
-}
-
-fn reg(args: &[&str]) -> Output {
-    Command::new(reg_exe())
-        .args(args)
-        .output()
-        .expect("runs reg.exe")
-}
-
-/// The value on one line of `reg query`'s output, which shows each as four
-/// spaces, its name, four spaces, its type, four spaces and its data.
-fn parse_value_line(line: &str) -> Option<(String, Reg)> {
-    let rest = line.strip_prefix("    ")?;
-    let mut parts = rest.splitn(3, "    ");
-    let name = parts.next()?.to_owned();
-    if name.starts_with('(') {
-        // The unnamed default value, whose label is localized.
-        return None;
-    }
-    let kind = parts.next()?.trim().to_owned();
-    let data = parts.next().unwrap_or("").trim_end().to_owned();
-    let value = match kind.as_str() {
-        "REG_DWORD" => Reg::Dword(
-            u32::from_str_radix(data.trim_start_matches("0x"), 16).expect("a DWORD in hex"),
-        ),
-        "REG_SZ" => Reg::Sz(data),
-        _ => Reg::Other { kind, data },
-    };
-    Some((name, value))
-}
-
-/// Every value of the key at the full path `path`; none if it doesn't
-/// exist.
-fn values_at(path: &str) -> Vec<(String, Reg)> {
-    let output = reg(&["query", path]);
-    if !output.status.success() {
-        return Vec::new();
-    }
-    String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .filter_map(parse_value_line)
-        .collect()
-}
-
-/// Windows PowerShell's script that adds (or, with `KEITORA_T51_UNLOCK`,
-/// removes) an entry denying the current user the right to set values,
-/// create subkeys and delete, on the `HKEY_CURRENT_USER` subkey
-/// `KEITORA_T51_KEY`, creating the key first.
-const ACL_SCRIPT: &str = r"
-$ErrorActionPreference = 'Stop'
-$path = $env:KEITORA_T51_KEY
-if (-not $env:KEITORA_T51_UNLOCK) { [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($path).Close() }
-$key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($path, [Microsoft.Win32.RegistryKeyPermissionCheck]::ReadWriteSubTree, [System.Security.AccessControl.RegistryRights]'ChangePermissions, ReadPermissions')
-$acl = $key.GetAccessControl()
-$sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
-$rule = [System.Security.AccessControl.RegistryAccessRule]::new($sid, [System.Security.AccessControl.RegistryRights]'SetValue, CreateSubKey, Delete', [System.Security.AccessControl.AccessControlType]::Deny)
-if ($env:KEITORA_T51_UNLOCK) { $acl.RemoveAccessRuleSpecific($rule) } else { $acl.AddAccessRule($rule) }
-$key.SetAccessControl($acl)
-$key.Close()
-";
-
-/// Runs [`ACL_SCRIPT`] on the `HKEY_CURRENT_USER` subkey `subkey`.
-fn change_acl(subkey: &str, lock: bool) -> Output {
-    let powershell = PathBuf::from(std::env::var_os("SystemRoot").expect("SystemRoot is set"))
-        .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
-    let mut command = Command::new(powershell);
-    command
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-Command",
-            ACL_SCRIPT,
-        ])
-        // PowerShell 7's module path, inherited from a `pwsh` that runs the
-        // tests, breaks Windows PowerShell.
-        .env_remove("PSModulePath")
-        .env("KEITORA_T51_KEY", subkey);
-    if lock {
-        command.env_remove("KEITORA_T51_UNLOCK");
-    } else {
-        command.env("KEITORA_T51_UNLOCK", "1");
-    }
-    command.output().expect("runs Windows PowerShell")
-}
-
-/// One test's own registry root, `HKEY_CURRENT_USER\Software\Keitora-test-
-/// t5-1-<process id>-<test>`, deleted when dropped.
-#[derive(Debug)]
-struct TestRoot {
-    /// The root, as a subkey of `HKEY_CURRENT_USER`.
-    subkey: String,
-    /// The keys under it made unwritable, unlocked when dropped.
-    locked: RefCell<Vec<String>>,
-}
-
-impl Drop for TestRoot {
-    fn drop(&mut self) {
-        for key in self.locked.take() {
-            let _ = change_acl(&format!(r"{}\{key}", self.subkey), false);
-        }
-        self.delete();
-    }
-}
-
-impl TestRoot {
-    fn new(test: &str) -> Self {
-        let root = Self {
-            subkey: format!(r"Software\Keitora-test-t5-1-{}-{test}", std::process::id()),
-            locked: RefCell::new(Vec::new()),
-        };
-        root.delete();
-        root
-    }
-
-    fn delete(&self) {
-        let _ = reg(&[
-            "delete",
-            &format!(r"HKEY_CURRENT_USER\{}", self.subkey),
-            "/f",
-        ]);
-    }
-
-    /// The full path of `key`, under the root.
-    fn path(&self, key: &str) -> String {
-        format!(r"HKEY_CURRENT_USER\{}\{key}", self.subkey)
-    }
-
-    fn policy_root(&self) -> PolicyRoot {
-        PolicyRoot::current_user(&self.subkey).expect("a test root is a valid subkey")
-    }
-
-    /// The service's policies on this root, as a new run of it would have.
-    fn policies(&self) -> BrowserPolicies {
-        BrowserPolicies::new(self.policy_root())
-    }
-
-    fn get(&self, key: &str, name: &str) -> Option<Reg> {
-        values_at(&self.path(key))
-            .into_iter()
-            .find(|(found, _)| found.eq_ignore_ascii_case(name))
-            .map(|(_, value)| value)
-    }
-
-    fn values(&self, key: &str) -> Vec<(String, Reg)> {
-        values_at(&self.path(key))
-    }
-
-    fn exists(&self, key: &str) -> bool {
-        reg(&["query", &self.path(key)]).status.success()
-    }
-
-    fn set(&self, key: &str, name: &str, kind: &str, data: &str) {
-        let output = reg(&[
-            "add",
-            &self.path(key),
-            "/v",
-            name,
-            "/t",
-            kind,
-            "/d",
-            data,
-            "/f",
-        ]);
-        assert!(
-            output.status.success(),
-            "test setup: couldn't set {key}\\{name}: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
-
-    fn set_dword(&self, key: &str, name: &str, value: u32) {
-        self.set(key, name, "REG_DWORD", &value.to_string());
-    }
-
-    fn set_sz(&self, key: &str, name: &str, value: &str) {
-        self.set(key, name, "REG_SZ", value);
-    }
-
-    /// Makes `key` (created if needed) unwritable for the current user, and
-    /// so for the console service and the tests' own process.
-    fn lock(&self, key: &str) {
-        let output = change_acl(&format!(r"{}\{key}", self.subkey), true);
-        assert!(
-            output.status.success(),
-            "test setup: couldn't lock {key}: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        self.locked.borrow_mut().push(key.to_owned());
-        assert!(
-            !reg(&[
-                "add",
-                &self.path(key),
-                "/v",
-                "Probe",
-                "/t",
-                "REG_DWORD",
-                "/d",
-                "1",
-                "/f"
-            ])
-            .status
-            .success(),
-            "test setup: {key} is still writable"
-        );
-    }
-
-    fn unlock(&self, key: &str) {
-        let output = change_acl(&format!(r"{}\{key}", self.subkey), false);
-        assert!(
-            output.status.success(),
-            "test setup: couldn't unlock {key}: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        self.locked.borrow_mut().retain(|locked| locked != key);
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Expected states
-// ---------------------------------------------------------------------------
-
-/// A session value and what it should read: `None` for absent.
-type Expected = (&'static str, &'static str, Option<Reg>);
-
-/// Every session value as `base` gives it, but those `overrides` names.
-fn every_value(
-    base: impl Fn(u32) -> Option<Reg>,
-    overrides: &[(&'static str, &'static str, Option<Reg>)],
-) -> Vec<Expected> {
-    SESSION_VALUES
-        .iter()
-        .map(|&(key, name, target)| {
-            overrides
-                .iter()
-                .find(|(over_key, over_name, _)| *over_key == key && *over_name == name)
-                .cloned()
-                .unwrap_or((key, name, base(target)))
-        })
-        .collect()
-}
-
-/// Every session value set to its target, but `overrides`.
-fn applied(overrides: &[(&'static str, &'static str, Option<Reg>)]) -> Vec<Expected> {
-    every_value(|target| Some(Reg::Dword(target)), overrides)
-}
-
-/// Every session value absent, but `overrides`.
-fn absent(overrides: &[(&'static str, &'static str, Option<Reg>)]) -> Vec<Expected> {
-    every_value(|_| None, overrides)
-}
-
-/// What differs from `expected`, one line each.
-fn mismatches(root: &TestRoot, expected: &[Expected]) -> Vec<String> {
-    expected
-        .iter()
-        .filter_map(|(key, name, want)| {
-            let got = root.get(key, name);
-            (got != *want).then(|| format!(r"{key}\{name} reads {got:?}, not {want:?}"))
-        })
-        .collect()
-}
-
-/// Fails the test unless the values read `expected` now.
-fn assert_values(root: &TestRoot, expected: &[Expected], what: &str) {
-    let wrong = mismatches(root, expected);
-    assert!(wrong.is_empty(), "{what}:\n{}", wrong.join("\n"));
-}
-
-/// Waits at most `limit` for the values to read `expected`.
-fn wait_for_values(root: &TestRoot, expected: &[Expected], limit: Duration, what: &str) {
-    let start = Instant::now();
-    loop {
-        let wrong = mismatches(root, expected);
-        if wrong.is_empty() {
-            return;
-        }
-        assert!(
-            start.elapsed() < limit,
-            "{what}, {limit:?} later:\n{}",
-            wrong.join("\n")
-        );
-        thread::sleep(Duration::from_millis(100));
-    }
-}
-
-/// Fails the test unless the values read `expected` all along `window`.
-fn assert_values_for(root: &TestRoot, expected: &[Expected], window: Duration, what: &str) {
-    let start = Instant::now();
-    while start.elapsed() < window {
-        assert_values(root, expected, what);
-        thread::sleep(Duration::from_millis(100));
-    }
-    assert_values(root, expected, what);
-}
-
-fn dword(value: u32) -> Option<Reg> {
-    Some(Reg::Dword(value))
-}
-
-fn sz(value: &str) -> Option<Reg> {
-    Some(Reg::Sz(value.to_owned()))
-}
+/// This file's task, for the names of its registry roots.
+const TASK: &str = "t5-1";
 
 // ---------------------------------------------------------------------------
 // C1-C3: applying and restoring
@@ -588,7 +219,7 @@ fn sz(value: &str) -> Option<Reg> {
 
 #[test]
 fn applying_sets_every_session_value_of_chrome_edge_and_brave() {
-    let root = TestRoot::new("apply_sets");
+    let root = TestRoot::new(TASK, "apply_sets");
     root.set_sz(CHROME, "HomepageLocation", "https://example.com/");
     root.set_dword(EDGE, "SyncDisabled", 1);
 
@@ -620,7 +251,7 @@ fn applying_sets_every_session_value_of_chrome_edge_and_brave() {
 
 #[test]
 fn restoring_deletes_the_values_that_were_absent_and_leaves_other_policies() {
-    let root = TestRoot::new("restore_deletes");
+    let root = TestRoot::new(TASK, "restore_deletes");
     root.set_sz(BRAVE, "HomepageLocation", "https://example.com/");
     let policies = root.policies();
     policies.apply().expect("applies");
@@ -641,7 +272,7 @@ fn restoring_deletes_the_values_that_were_absent_and_leaves_other_policies() {
 
 #[test]
 fn values_that_do_not_meet_the_target_are_overwritten_then_restored() {
-    let root = TestRoot::new("not_meeting");
+    let root = TestRoot::new(TASK, "not_meeting");
     let originals: [(&'static str, &'static str, u32); 9] = [
         // Forced incognito, and incognito allowed.
         (CHROME, "IncognitoModeAvailability", 2),
@@ -680,7 +311,7 @@ fn values_that_do_not_meet_the_target_are_overwritten_then_restored() {
 
 #[test]
 fn values_that_already_meet_the_target_are_left_and_stay_after_restoring() {
-    let root = TestRoot::new("meeting");
+    let root = TestRoot::new(TASK, "meeting");
     let originals: [(&'static str, &'static str, u32); 8] = [
         (CHROME, "IncognitoModeAvailability", 1),
         (EDGE, "InPrivateModeAvailability", 1),
@@ -721,7 +352,7 @@ fn values_that_already_meet_the_target_are_left_and_stay_after_restoring() {
 
 #[test]
 fn a_value_of_another_type_is_restored_with_its_type_and_data() {
-    let root = TestRoot::new("other_type");
+    let root = TestRoot::new(TASK, "other_type");
     root.set_sz(CHROME, "IncognitoModeAvailability", "2");
     let policies = root.policies();
 
@@ -743,7 +374,7 @@ fn a_value_of_another_type_is_restored_with_its_type_and_data() {
 #[test]
 fn restoring_with_nothing_recorded_changes_nothing() {
     // A root where nothing exists at all.
-    let empty = TestRoot::new("nothing_at_all");
+    let empty = TestRoot::new(TASK, "nothing_at_all");
     empty
         .policies()
         .restore()
@@ -751,7 +382,7 @@ fn restoring_with_nothing_recorded_changes_nothing() {
     assert_values(&empty, &absent(&[]), "nothing was created");
 
     // Policies an administrator set, which the service never changed.
-    let root = TestRoot::new("nothing_recorded");
+    let root = TestRoot::new(TASK, "nothing_recorded");
     let admin: [(&'static str, &'static str, u32); 3] = [
         (CHROME, "IncognitoModeAvailability", 2),
         (EDGE, "DeveloperToolsAvailability", 1),
@@ -781,7 +412,7 @@ fn restoring_with_nothing_recorded_changes_nothing() {
 
 #[test]
 fn leftovers_of_a_run_that_did_not_clean_up_are_restored_by_the_next_one() {
-    let root = TestRoot::new("leftovers");
+    let root = TestRoot::new(TASK, "leftovers");
     root.set_dword(CHROME, "IncognitoModeAvailability", 2);
     root.set_dword(EDGE, "DeveloperToolsAvailability", 1);
     let crashed = root.policies();
@@ -813,7 +444,7 @@ fn leftovers_of_a_run_that_did_not_clean_up_are_restored_by_the_next_one() {
 
 #[test]
 fn applying_again_after_a_crash_keeps_the_first_originals() {
-    let root = TestRoot::new("apply_again");
+    let root = TestRoot::new(TASK, "apply_again");
     root.set_dword(CHROME, "IncognitoModeAvailability", 2);
     root.set_dword(EDGE, "InPrivateModeAvailability", 0);
     let first = root.policies();
@@ -843,13 +474,6 @@ fn applying_again_after_a_crash_keeps_the_first_originals() {
 // C5: the force-install list
 // ---------------------------------------------------------------------------
 
-fn both_ids() -> ExtensionIds {
-    ExtensionIds {
-        chrome_web_store: Some(CWS_ID),
-        edge_add_ons: Some(EDGE_ID),
-    }
-}
-
 #[test]
 fn the_forcelist_gets_one_entry_per_browser_with_its_store_s_update_url() {
     assert_eq!(
@@ -860,7 +484,7 @@ fn the_forcelist_gets_one_entry_per_browser_with_its_store_s_update_url() {
         EDGE_UPDATE_URL,
         "https://edge.microsoft.com/extensionwebstorebase/v1/crx"
     );
-    let root = TestRoot::new("forcelist");
+    let root = TestRoot::new(TASK, "forcelist");
 
     root.policies()
         .ensure_forcelist(&both_ids())
@@ -891,7 +515,7 @@ fn the_forcelist_gets_one_entry_per_browser_with_its_store_s_update_url() {
 
 #[test]
 fn the_forcelist_entry_takes_the_first_free_name_and_keeps_other_entries() {
-    let root = TestRoot::new("forcelist_free_name");
+    let root = TestRoot::new(TASK, "forcelist_free_name");
     let other = "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk;https://example.com/update";
     let another = "llllllllllllllllllllllllllllllll";
     root.set_sz(&forcelist(CHROME), "1", other);
@@ -934,7 +558,7 @@ fn the_forcelist_entry_takes_the_first_free_name_and_keeps_other_entries() {
 
 #[test]
 fn the_forcelist_never_gets_a_duplicate() {
-    let root = TestRoot::new("forcelist_no_duplicate");
+    let root = TestRoot::new(TASK, "forcelist_no_duplicate");
     // Already there under another name, as an administrator might have it.
     root.set_sz(&forcelist(EDGE), "5", &edge_entry());
 
@@ -973,7 +597,7 @@ fn no_ids_write_no_forcelist_and_the_release_ids_are_absent() {
         "the release ids exist only from T-6.3"
     );
     assert_eq!(ExtensionIds::default(), RELEASE_EXTENSION_IDS);
-    let root = TestRoot::new("forcelist_none");
+    let root = TestRoot::new(TASK, "forcelist_none");
 
     root.policies()
         .ensure_forcelist(&RELEASE_EXTENSION_IDS)
@@ -1007,7 +631,7 @@ fn no_ids_write_no_forcelist_and_the_release_ids_are_absent() {
 
 #[test]
 fn the_forcelist_is_kept_when_the_session_values_are_restored() {
-    let root = TestRoot::new("forcelist_kept");
+    let root = TestRoot::new(TASK, "forcelist_kept");
     let policies = root.policies();
     policies.ensure_forcelist(&both_ids()).expect("writes it");
     policies.apply().expect("a session starts");
@@ -1030,7 +654,7 @@ fn the_forcelist_is_kept_when_the_session_values_are_restored() {
 
 #[test]
 fn an_invalid_extension_id_is_refused() {
-    let root = TestRoot::new("forcelist_invalid");
+    let root = TestRoot::new(TASK, "forcelist_invalid");
     for id in [
         "",
         "abc",
@@ -1101,7 +725,7 @@ fn the_console_root_is_keitora_dev_unless_a_valid_development_root_replaces_it()
 
 #[test]
 fn a_key_that_cannot_be_written_fails_applying_but_the_other_browsers_are_set() {
-    let root = TestRoot::new("apply_fails");
+    let root = TestRoot::new(TASK, "apply_fails");
     root.lock(CHROME);
     let policies = root.policies();
 
@@ -1127,7 +751,7 @@ fn a_key_that_cannot_be_written_fails_applying_but_the_other_browsers_are_set() 
 
 #[test]
 fn a_failed_restore_stays_recorded_and_a_later_restore_finishes_it() {
-    let root = TestRoot::new("restore_fails");
+    let root = TestRoot::new(TASK, "restore_fails");
     root.set_dword(EDGE, "InPrivateModeAvailability", 0);
     let policies = root.policies();
     policies.apply().expect("applies");
@@ -1180,9 +804,10 @@ mod e2e {
         one_at_a_time,
     };
     use super::{
-        BRAVE, CHROME, EDGE, FORCELIST, Reg, SESSION_VALUES, TestRoot, absent, applied,
-        assert_values, assert_values_for, dword, forcelist, sz, values_at, wait_for_values,
+        BRAVE, CHROME, EDGE, Reg, SESSION_VALUES, TASK, TestRoot, absent, applied, assert_values,
+        dword, forcelist, sz,
     };
+    use crate::registry::{assert_values_for, local_machine_policies, wait_for_values};
 
     /// The name of this suite's folder under Cargo's temporary folder.
     const SUITE: &str = "acceptance_t5_1";
@@ -1217,19 +842,6 @@ mod e2e {
         );
     }
 
-    /// Every value of `HKEY_LOCAL_MACHINE`'s policy keys of the three
-    /// browsers and their force-install lists, read only.
-    fn local_machine_policies() -> Vec<(String, Vec<(String, Reg)>)> {
-        [CHROME, EDGE, BRAVE]
-            .into_iter()
-            .flat_map(|key| [key.to_owned(), format!(r"{key}\{FORCELIST}")])
-            .map(|key| {
-                let values = values_at(&format!(r"HKEY_LOCAL_MACHINE\{key}"));
-                (key, values)
-            })
-            .collect()
-    }
-
     /// What the service logged, in its log files and its standard error.
     fn logged(sandbox: &Sandbox, stderr: String) -> String {
         let mut logged = stderr;
@@ -1245,7 +857,7 @@ mod e2e {
     #[test]
     fn a_website_session_sets_the_policies_and_stopping_it_restores_them() {
         let _turn = one_at_a_time();
-        let root = TestRoot::new("e2e_website_session");
+        let root = TestRoot::new(TASK, "e2e_website_session");
         root.set_sz(CHROME, "HomepageLocation", "https://example.com/");
         root.set_dword(CHROME, "IncognitoModeAvailability", 2);
         root.set_dword(EDGE, "DeveloperToolsAvailability", 2);
@@ -1308,7 +920,7 @@ mod e2e {
     #[test]
     fn a_session_that_blocks_only_apps_sets_no_policy() {
         let _turn = one_at_a_time();
-        let root = TestRoot::new("e2e_apps_only");
+        let root = TestRoot::new(TASK, "e2e_apps_only");
         let sandbox = Sandbox::new(SUITE, "apps_only");
         block_on(async {
             let _service = policy_service(&sandbox, &root).await;
@@ -1334,7 +946,7 @@ mod e2e {
     #[test]
     fn the_policies_follow_the_running_session_s_blocklist() {
         let _turn = one_at_a_time();
-        let root = TestRoot::new("e2e_blocklist_edits");
+        let root = TestRoot::new(TASK, "e2e_blocklist_edits");
         root.set_dword(BRAVE, "TorDisabled", 0);
         let original = [(BRAVE, "TorDisabled", dword(0))];
         let sandbox = Sandbox::new(SUITE, "blocklist_edits");
@@ -1392,7 +1004,7 @@ mod e2e {
     #[test]
     fn leftovers_of_a_killed_service_are_restored_at_its_next_start() {
         let _turn = one_at_a_time();
-        let root = TestRoot::new("e2e_killed");
+        let root = TestRoot::new(TASK, "e2e_killed");
         root.set_dword(CHROME, "IncognitoModeAvailability", 2);
         let original = [(CHROME, "IncognitoModeAvailability", dword(2))];
         let first = Sandbox::new(SUITE, "killed_first_run");
@@ -1422,7 +1034,7 @@ mod e2e {
     #[test]
     fn a_restored_website_session_keeps_the_policies_until_it_stops() {
         let _turn = one_at_a_time();
-        let root = TestRoot::new("e2e_restored_session");
+        let root = TestRoot::new(TASK, "e2e_restored_session");
         root.set_dword(BRAVE, "TorDisabled", 0);
         root.set_dword(EDGE, "InPrivateModeAvailability", 0);
         let originals = [
@@ -1467,7 +1079,7 @@ mod e2e {
     #[test]
     fn a_policy_that_cannot_be_written_never_refuses_or_stops_a_strict_session() {
         let _turn = one_at_a_time();
-        let root = TestRoot::new("e2e_write_fails");
+        let root = TestRoot::new(TASK, "e2e_write_fails");
         root.lock(CHROME);
         let sandbox = Sandbox::new(SUITE, "write_fails");
         let stderr = block_on(async {
@@ -1516,7 +1128,7 @@ mod e2e {
     #[test]
     fn a_policy_that_cannot_be_restored_is_restored_at_the_next_start() {
         let _turn = one_at_a_time();
-        let root = TestRoot::new("e2e_restore_fails");
+        let root = TestRoot::new(TASK, "e2e_restore_fails");
         root.set_dword(EDGE, "InPrivateModeAvailability", 0);
         let sandbox = Sandbox::new(SUITE, "restore_fails");
         block_on(async {

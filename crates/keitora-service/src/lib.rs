@@ -6,7 +6,8 @@
 //! (`docs/architecture.md`).
 //!
 //! The `keitora-service` binary is a thin entry point: it parses its command
-//! line with [`cli`] and runs one of two modes, which share [`runtime`]:
+//! line with [`cli`] and runs one of two modes, which share [`runtime`],
+//! or one of the two short tasks of the installer ([`setup`]):
 //!
 //! - [`service`]: started by the Service Control Manager (SCM), as installed;
 //! - [`console`]: in the foreground of a terminal, for development builds only.
@@ -48,6 +49,7 @@ pub mod policies;
 pub mod recovery;
 pub mod runtime;
 pub mod service;
+pub mod setup;
 pub mod store;
 
 /// The executable's name, which starts every message it prints on stderr.

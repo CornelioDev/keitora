@@ -18,3 +18,14 @@
 # so release builds run cargo from here, with neither. A service built
 # without the flag refuses to open its store (`StoreError::SqliteWithWal`).
 LIBSQLITE3_FLAGS = { value = "-DSQLITE_OMIT_WAL", force = true }
+
+[target.x86_64-pc-windows-msvc]
+# Links the C runtime into every program. Otherwise they import
+# VCRUNTIME140.dll, which Windows doesn't ship: without the Visual C++
+# redistributable the service wouldn't start, and Windows would look for the
+# DLL in the folders of the system PATH before `main` can restrict the search
+# (#300, ADR-0035). `libsqlite3-sys` compiles its C code to match.
+#
+# A `RUSTFLAGS` in the environment replaces this instead of adding to it, so
+# `just msi` refuses to run with one.
+rustflags = ["-C", "target-feature=+crt-static"]

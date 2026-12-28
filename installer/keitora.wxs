@@ -1,0 +1,187 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: MIT OR Apache-2.0 -->
+<!--
+  Keitora's MSI: the desktop app, the Windows service and the native messaging
+  host, installed for every user (ADR-0035). `just msi` builds it with
+  scripts/build-msi.mjs, which sets:
+
+    Version    the workspace's version, without a pre-release suffix
+    Root       the repository's folder
+    Programs   the folder of the release programs
+    Manifests  the folder of the native messaging manifests, with their ids
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <!-- Never change UpgradeCode: it is how a version finds the earlier one. -->
+  <Package
+    Name="Keitora"
+    Manufacturer="The Keitora Contributors"
+    Version="$(Version)"
+    UpgradeCode="54D51877-5F8B-451F-9FC5-D8E29B531D11"
+    Language="1033"
+    Codepage="1252"
+    Scope="perMachine"
+  >
+    <SummaryInformation Description="Keitora, a Pomodoro timer with strict app and website blocking" />
+    <MediaTemplate EmbedCab="yes" />
+
+    <!--
+      The earlier version is removed first, inside this installation's
+      transaction, so that a failure brings it back. A pre-release has the same
+      three numbers as the next one and as the release, so an equal version is
+      replaced too.
+    -->
+    <MajorUpgrade
+      Schedule="afterInstallInitialize"
+      AllowSameVersionUpgrades="yes"
+      DowngradeErrorMessage="!(loc.NewerVersionInstalled)"
+    />
+
+    <!--
+      The version of the WebView2 Runtime that Microsoft documents to look for:
+      installed for the computer (always in the 32-bit view) or for the user.
+    -->
+    <Property Id="WEBVIEW2MACHINE" Secure="yes">
+      <RegistrySearch
+        Id="WebView2Machine"
+        Root="HKLM"
+        Key="SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+        Name="pv"
+        Type="raw"
+        Bitness="always32"
+      />
+    </Property>
+    <Property Id="WEBVIEW2USER" Secure="yes">
+      <RegistrySearch
+        Id="WebView2User"
+        Root="HKCU"
+        Key="Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+        Name="pv"
+        Type="raw"
+      />
+    </Property>
+    <Launch
+      Condition="Installed OR (WEBVIEW2MACHINE AND WEBVIEW2MACHINE &lt;&gt; &quot;0.0.0.0&quot;) OR (WEBVIEW2USER AND WEBVIEW2USER &lt;&gt; &quot;0.0.0.0&quot;)"
+      Message="!(loc.WebView2Missing)"
+    />
+
+    <Icon Id="keitora.ico" SourceFile="$(Root)\apps\desktop\src-tauri\icons\icon.ico" />
+    <Property Id="ARPPRODUCTICON" Value="keitora.ico" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/CornelioDev/keitora" />
+    <!-- There is nothing to choose, so Settings doesn't offer "Modify". -->
+    <Property Id="ARPNOMODIFY" Value="1" />
+
+    <Feature Id="Keitora" Title="Keitora" AllowAbsent="no">
+      <ComponentGroupRef Id="Files" />
+    </Feature>
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="Keitora" />
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder" />
+
+    <ComponentGroup Id="Files" Directory="INSTALLFOLDER">
+      <Component Id="DesktopApp">
+        <File Id="DesktopExe" Source="$(Programs)\keitora-desktop.exe" KeyPath="yes" />
+        <Shortcut
+          Id="StartMenuShortcut"
+          Name="Keitora"
+          Directory="ProgramMenuFolder"
+          Target="[#DesktopExe]"
+          WorkingDirectory="INSTALLFOLDER"
+        >
+          <!-- `identifier` in tauri.conf.json: Windows shows the app's toasts under it. -->
+          <ShortcutProperty Key="System.AppUserModel.ID" Value="io.github.corneliodev.keitora" />
+        </Shortcut>
+      </Component>
+
+      <!--
+        Automatic, not delayed, so that it starts as early as possible at boot.
+        The service itself sets its restarts after a failure, at every start
+        (keitora_service::recovery): Windows Installer's own table for that,
+        MsiServiceConfigFailureActions, isn't reliable (ADR-0035).
+      -->
+      <Component Id="Service">
+        <File Id="ServiceExe" Source="$(Programs)\keitora-service.exe" KeyPath="yes" />
+        <ServiceInstall
+          Id="InstallService"
+          Name="Keitora"
+          DisplayName="Keitora"
+          Description="Runs Keitora's focus sessions and blocks the apps and websites they cover."
+          Type="ownProcess"
+          Start="auto"
+          ErrorControl="normal"
+          Vital="yes"
+        />
+        <ServiceControl Id="ControlService" Name="Keitora" Start="install" Stop="both" Remove="uninstall" Wait="yes" />
+      </Component>
+
+      <Component Id="NativeMessagingHost">
+        <File Id="NmhExe" Source="$(Programs)\keitora-nmh.exe" KeyPath="yes" />
+      </Component>
+
+      <!--
+        Under HKEY_LOCAL_MACHINE, because during website sessions the service
+        forbids the hosts a user registers (T-5.1). Brave reads Chrome's key.
+      -->
+      <Component Id="ChromeManifest">
+        <File Id="ChromeJson" Source="$(Manifests)\chrome.json" KeyPath="yes" />
+        <RegistryValue
+          Root="HKLM"
+          Key="SOFTWARE\Google\Chrome\NativeMessagingHosts\io.github.corneliodev.keitora"
+          Type="string"
+          Value="[#ChromeJson]"
+        />
+      </Component>
+      <Component Id="EdgeManifest">
+        <File Id="EdgeJson" Source="$(Manifests)\edge.json" KeyPath="yes" />
+        <RegistryValue
+          Root="HKLM"
+          Key="SOFTWARE\Microsoft\Edge\NativeMessagingHosts\io.github.corneliodev.keitora"
+          Type="string"
+          Value="[#EdgeJson]"
+        />
+      </Component>
+
+      <Component Id="LicenseMit">
+        <File Id="LicenseMitTxt" Name="LICENSE-MIT.txt" Source="$(Root)\LICENSE-MIT" KeyPath="yes" />
+      </Component>
+      <Component Id="LicenseApache">
+        <File Id="LicenseApacheTxt" Name="LICENSE-APACHE.txt" Source="$(Root)\LICENSE-APACHE" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <!--
+      Both run the installed service program as SYSTEM (keitora_service::setup).
+      Nothing else runs code: no DLL, no script and no WiX extension.
+    -->
+    <CustomAction
+      Id="PrepareInstall"
+      FileRef="ServiceExe"
+      ExeCommand="--prepare-install"
+      Execute="deferred"
+      Impersonate="no"
+      Return="check"
+    />
+    <CustomAction
+      Id="CleanUninstall"
+      FileRef="ServiceExe"
+      ExeCommand="--clean-uninstall"
+      Execute="deferred"
+      Impersonate="no"
+      Return="ignore"
+    />
+    <InstallExecuteSequence>
+      <!--
+        A new installation or an upgrade, but not a repair, so a repair runs no
+        program of ours as SYSTEM; the service checks its folder at every start.
+      -->
+      <Custom Action="PrepareInstall" After="InstallFiles" Condition="NOT Installed" />
+      <!-- The user uninstalls Keitora; a newer version replacing this one doesn't count. -->
+      <Custom
+        Action="CleanUninstall"
+        After="StopServices"
+        Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE"
+      />
+    </InstallExecuteSequence>
+  </Package>
+</Wix>

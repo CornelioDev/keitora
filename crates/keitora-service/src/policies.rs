@@ -38,7 +38,10 @@
 //! browser's `ExtensionInstallForcelist`, for good: Chrome and Brave install
 //! it from the Chrome Web Store, Edge from Edge Add-ons. The ids are
 //! compiled in ([`RELEASE_EXTENSION_IDS`]); until the extension is published
-//! (T-6.3) there are none, and nothing is written.
+//! (T-6.3) there are none, and nothing is written. Each entry it adds is
+//! recorded under `<root>\`[`ADDED_ENTRIES_KEY`], so that uninstalling removes
+//! those and leaves an identical one that an administrator had already added
+//! ([`BrowserPolicies::remove_added_entries`]).
 //!
 //! # Where
 //!
@@ -63,7 +66,7 @@
 use std::fmt;
 use std::io;
 
-use keitora_sys::registry::{Access, Hive, Key, REG_BINARY, REG_DWORD, REG_SZ, Value};
+use keitora_sys::registry::{Access, Hive, Key, REG_BINARY, REG_DWORD, REG_SZ, Value, delete_tree};
 
 use crate::error_chain;
 
@@ -79,6 +82,15 @@ pub const CONSOLE_POLICY_ROOT: &str = r"Software\Keitora-dev";
 /// The key, under the root, where the service records the earlier state of
 /// each session value it changed, until it puts it back.
 pub const RECORD_KEY: &str = r"SOFTWARE\Keitora\BrowserPolicies";
+
+/// The key, under the root, where the service records each force-install entry
+/// it added: a value named `<browser>\<the entry's name>`, such as
+/// `Google\Chrome\1`, with the entry's text.
+pub const ADDED_ENTRIES_KEY: &str = r"SOFTWARE\Keitora\ForceInstallEntries";
+
+/// The key, under the root, that holds everything Keitora keeps in the
+/// registry.
+const KEITORA_KEY: &str = r"SOFTWARE\Keitora";
 
 /// The update URL of the Chrome Web Store, for Chrome's and Brave's
 /// force-install list.
@@ -212,6 +224,18 @@ impl PolicyRoot {
             source,
         })
     }
+
+    /// Deletes `key`, a path under the root, with all it holds, if it exists.
+    fn delete_tree(&self, key: &str) -> Result<(), PolicyError> {
+        let (hive, path) = self.locate(key);
+        delete_tree(hive, &path)
+            .map(|_existed| ())
+            .map_err(|source| PolicyError::Registry {
+                action: "delete",
+                key: key.to_owned(),
+                source,
+            })
+    }
 }
 
 impl fmt::Display for PolicyRoot {
@@ -264,7 +288,7 @@ fn describe_all(errors: &[PolicyError]) -> String {
 }
 
 /// `Ok` with no failures, the one failure, or [`PolicyError::Several`].
-fn collect(mut failures: Vec<PolicyError>) -> Result<(), PolicyError> {
+pub(crate) fn collect(mut failures: Vec<PolicyError>) -> Result<(), PolicyError> {
     match failures.pop() {
         None => Ok(()),
         Some(only) if failures.is_empty() => Err(only),
@@ -409,6 +433,11 @@ const SESSION_VALUES: [SessionValue; 14] = [
 
 /// The force-install list's subkey of a browser's policy key.
 const FORCELIST: &str = "ExtensionInstallForcelist";
+
+/// The force-install list of `browser`, a key of [`BROWSERS`], under the root.
+fn forcelist_key(browser: &str) -> String {
+    format!(r"{POLICIES}\{browser}\{FORCELIST}")
+}
 
 /// `value`'s number if it is a `REG_DWORD` of four bytes.
 fn dword_of(value: &Value) -> Option<u32> {
@@ -735,8 +764,10 @@ impl BrowserPolicies {
     /// store `ids` has an id for: one `REG_SZ` `<id>;<update URL>` under
     /// `<browser key>\ExtensionInstallForcelist`, named by the first free
     /// number from 1, unless that exact entry is there under any name. Other
-    /// entries are left as they are. The list is kept for good: no session
-    /// changes it.
+    /// entries are left as they are. The list is kept until Keitora is
+    /// uninstalled: no session changes it. An entry that can't be recorded as
+    /// the service's own under [`ADDED_ENTRIES_KEY`] isn't added, since
+    /// uninstalling wouldn't remove it; the next start tries again.
     ///
     /// # Errors
     ///
@@ -757,16 +788,17 @@ impl BrowserPolicies {
                 failures.push(PolicyError::InvalidExtensionId);
                 continue;
             }
-            let key = format!(r"{POLICIES}\{browser}\{FORCELIST}");
-            if let Err(error) = self.add_entry(&key, &format!("{id};{url}")) {
+            if let Err(error) = self.add_entry(browser, &format!("{id};{url}")) {
                 failures.push(error);
             }
         }
         collect(failures)
     }
 
-    /// Adds `entry` to the force-install list `key`, unless it is there.
-    fn add_entry(&self, key: &str, entry: &str) -> Result<(), PolicyError> {
+    /// Adds `entry` to `browser`'s force-install list, unless it is there, and
+    /// records it as added.
+    fn add_entry(&self, browser: &str, entry: &str) -> Result<(), PolicyError> {
+        let key = &forcelist_key(browser);
         let list = self.root.create(key)?;
         let failed = |action, source| PolicyError::Registry {
             action,
@@ -785,8 +817,98 @@ impl BrowserPolicies {
             }
             names.push(name);
         }
-        list.set(&first_free_name(&names), &string_value(entry))
-            .map_err(|source| failed("write", source))
+        let name = first_free_name(&names);
+        // Recorded first: should the service stop between the two, uninstalling
+        // finds nothing to remove under that name.
+        let record_name = format!(r"{browser}\{name}");
+        let added = self.root.create(ADDED_ENTRIES_KEY)?;
+        added
+            .set(&record_name, &string_value(entry))
+            .map_err(|source| PolicyError::Registry {
+                action: "write",
+                key: format!(r"{ADDED_ENTRIES_KEY}\{record_name}"),
+                source,
+            })?;
+        list.set(&name, &string_value(entry)).map_err(|source| {
+            // Nothing was added; a record left behind would only match an
+            // identical entry.
+            let _ = added.delete_value(&record_name);
+            failed("write", source)
+        })
+    }
+
+    /// Removes every force-install entry that the service recorded as added
+    /// and that still reads as it wrote it, and forgets each record it dealt
+    /// with. With nothing recorded, it changes nothing.
+    #[must_use]
+    pub fn remove_added_entries(&self) -> Outcome {
+        let added = match self.root.open(ADDED_ENTRIES_KEY, Access::ReadWrite) {
+            Ok(Some(added)) => added,
+            Ok(None) => return tally(std::iter::empty()),
+            Err(error) => return tally(std::iter::once(Err(error))),
+        };
+        let names = match added.value_names() {
+            Ok(names) => names,
+            Err(source) => {
+                return tally(std::iter::once(Err(PolicyError::Registry {
+                    action: "list",
+                    key: ADDED_ENTRIES_KEY.to_owned(),
+                    source,
+                })));
+            }
+        };
+        tally(
+            names
+                .iter()
+                .map(|name| self.remove_added_entry(&added, &name.to_string_lossy())),
+        )
+    }
+
+    /// Removes the entry that the record `record_name` of `added` names, if it
+    /// still reads as recorded, then the record. Returns whether it removed
+    /// the entry.
+    fn remove_added_entry(&self, added: &Key, record_name: &str) -> Result<bool, PolicyError> {
+        let failed = |action, key: &str, name: &str, source| PolicyError::Registry {
+            action,
+            key: format!(r"{key}\{name}"),
+            source,
+        };
+        let damaged = || PolicyError::DamagedRecord(record_name.to_owned());
+        let (browser, name) = record_name
+            .rsplit_once('\\')
+            .filter(|(browser, _)| BROWSERS.iter().any(|(known, _)| known == browser))
+            .ok_or_else(damaged)?;
+        let recorded = added
+            .query(record_name)
+            .map_err(|source| failed("read", ADDED_ENTRIES_KEY, record_name, source))?;
+        let entry = recorded.as_ref().and_then(text_of).ok_or_else(damaged)?;
+        let key = forcelist_key(browser);
+        let mut removed = false;
+        if let Some(list) = self.root.open(&key, Access::ReadWrite)? {
+            let current = list
+                .query(name)
+                .map_err(|source| failed("read", &key, name, source))?;
+            if current.as_ref().and_then(text_of) == Some(entry) {
+                removed = list
+                    .delete_value(name)
+                    .map_err(|source| failed("delete", &key, name, source))?;
+            }
+        }
+        added
+            .delete_value(record_name)
+            .map_err(|source| failed("delete", ADDED_ENTRIES_KEY, record_name, source))?;
+        Ok(removed)
+    }
+
+    /// Deletes everything Keitora keeps in the registry under the root, its
+    /// records included: only for uninstalling, once nothing recorded is left
+    /// to put back ([`crate::setup`]).
+    ///
+    /// # Errors
+    ///
+    /// If the key couldn't be deleted.
+    pub fn forget_everything(&self) -> Result<(), PolicyError> {
+        self.root.delete_tree(KEITORA_KEY)
     }
 }
 

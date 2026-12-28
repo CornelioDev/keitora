@@ -206,6 +206,71 @@ jobs:
       - name: Run the end-to-end tests
         run: just e2e
 
+  # The MSI, built and then installed and uninstalled for real on this runner, which is
+  # thrown away afterwards (CONTRIBUTING.md, "Building the MSI"). The extension's ids are
+  # made up, and different so that a swap is noticed: this MSI is only for the test, and
+  # nothing uploads it. The tests need an elevated process, which runner jobs have, and
+  # `\\.\pipe\keitora` free.
+  installer:
+    name: Installer
+    runs-on: windows-latest
+    # A build with no cache compiles Tauri in release mode, and then the tests.
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      KEITORA_CHROME_EXTENSION_ID: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      KEITORA_EDGE_EXTENSION_ID: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the Rust toolchain
+        run: rustup toolchain install
+
+      # Some windows-latest images have no unzip in Git Bash, and install-action
+      # needs it for the zip archive of just ("unzip: command not found"). On
+      # those, a stand-in that uses Windows' tar.exe goes on the PATH first
+      # (.github/unzip/unzip).
+      - name: Provide unzip for install-action
+        shell: bash
+        run: |
+          if ! type -P unzip >/dev/null; then
+            cygpath -w "${GITHUB_WORKSPACE}/.github/unzip" >> "${GITHUB_PATH}"
+          fi
+
+      - name: Install just
+        uses: taiki-e/install-action@b4a0145386adfac90a0e85917a881f5755a52721 # v2.90.15
+        with:
+          tool: just@1.59.0
+          fallback: none
+
+      - name: Install Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          package-manager-cache: false
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: apps/desktop/package.json
+
+      # WiX runs on the .NET SDK that the runner's image has; its own version is pinned in
+      # installer/.config/dotnet-tools.json.
+      - name: Build the MSI
+        run: just msi
+
+      # The recipe deletes earlier MSIs first, so there is exactly one.
+      - name: Test the MSI, installing and uninstalling it
+        env:
+          KEITORA_TEST_MSI_INSTALL: "1"
+        run: |
+          $env:KEITORA_TEST_MSI = (Get-Item target\msi\keitora-*-x64.msi).FullName
+          cargo test --locked -p keitora-service --test acceptance_t6_1_msi -- --test-threads=1 --nocapture
+
   # Its own job, and not part of `just check`: a new advisory can fail it with no
   # change in the repository, and the result depends on the npm registry. It only
   # audits: the npm license check (`just npm-licenses`) is off as a gate during the

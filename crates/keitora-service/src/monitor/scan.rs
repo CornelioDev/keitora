@@ -33,8 +33,8 @@ use crate::pipe::ClientIdentity;
 
 /// The file names of Keitora's executables, next to the service's own:
 /// the service, the native messaging host, and the desktop app under its
-/// crate's name and under its product name (which Tauri's bundler gives it,
-/// T-6.1).
+/// crate's name, as the MSI installs it, and under its product name (which
+/// Tauri's bundler would give it).
 pub(super) const KEITORA_EXE_NAMES: [&str; 4] = [
     "keitora-service.exe",
     "keitora-nmh.exe",

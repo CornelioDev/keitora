@@ -3,8 +3,8 @@
 //! Drives and files: what kind of drive a root is, the long, normalized
 //! name of a local file, directories listed and read without following
 //! reparse points, a file or directory held open as itself with its
-//! attributes and link count, and a directory created with a security
-//! descriptor.
+//! attributes and link count, a directory created with a security
+//! descriptor, and a file or directory renamed without replacing another.
 
 use std::ffi::{OsStr, OsString, c_void};
 use std::fs::{File, OpenOptions};
@@ -31,7 +31,7 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_FULL_DIR_INFO, FILE_LIST_DIRECTORY, FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES,
     FILE_READ_DATA, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FileFullDirectoryInfo,
     GetDriveTypeW, GetFileInformationByHandle, GetFileInformationByHandleEx,
-    GetFinalPathNameByHandleW, READ_CONTROL, SYNCHRONIZE, VOLUME_NAME_DOS, WRITE_DAC,
+    GetFinalPathNameByHandleW, MoveFileExW, READ_CONTROL, SYNCHRONIZE, VOLUME_NAME_DOS, WRITE_DAC,
 };
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 
@@ -635,6 +635,29 @@ pub fn create_directory(path: &Path, descriptor: &SecurityDescriptor) -> io::Res
     Ok(())
 }
 
+/// Renames the file or directory `from` to `to`, on the same volume, from
+/// `MoveFileExW` with no flags: unlike `std::fs::rename`, it never replaces
+/// what is already at `to`, not even an empty directory. A reparse point,
+/// such as a junction, is renamed itself, never what it leads to.
+///
+/// # Errors
+///
+/// [`io::ErrorKind::InvalidInput`] if a path has a NUL; otherwise the Win32
+/// error, such as `ERROR_ALREADY_EXISTS`, `ERROR_ACCESS_DENIED`, or
+/// `ERROR_SHARING_VIOLATION` if someone has it open without sharing deleting.
+pub fn rename_without_replacing(from: &Path, to: &Path) -> io::Result<()> {
+    let nul = || io::Error::new(io::ErrorKind::InvalidInput, "a path can't contain NUL");
+    let from = to_wide(from.as_os_str()).ok_or_else(nul)?;
+    let to = to_wide(to.as_os_str()).ok_or_else(nul)?;
+    // SAFETY: both are NUL-terminated UTF-16 paths that live past the call,
+    // which only reads them.
+    let renamed = unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) };
+    if renamed == FALSE {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 /// The Win32 error of the NT status `status`, from `RtlNtStatusToDosError`.
 fn status_error(status: NTSTATUS) -> io::Error {
     // SAFETY: a pure translation of a status code; it reads no memory of
@@ -979,6 +1002,32 @@ mod tests {
             "the junction itself, not its target: {itself:?}"
         );
         assert_eq!(missing.expect_err("missing").raw_os_error(), Some(2));
+    }
+
+    #[test]
+    fn a_rename_never_replaces_what_is_there_and_moves_a_junction_itself() {
+        let dir = scratch("rename");
+        let from = dir.join("from");
+        let target = dir.join("target");
+        std::fs::create_dir(&target).expect("creates");
+        junction(&from, &target);
+        let taken = dir.join("taken");
+        std::fs::create_dir(&taken).expect("creates");
+        // An empty directory, which `std::fs::rename` could replace.
+        assert!(rename_without_replacing(&from, &taken).is_err());
+        assert!(std::fs::symlink_metadata(&from).is_ok(), "still there");
+
+        let to = dir.join("to");
+        rename_without_replacing(&from, &to).expect("renames");
+        assert!(std::fs::symlink_metadata(&from).is_err(), "gone");
+        let moved = std::fs::symlink_metadata(&to).expect("renamed");
+        assert!(moved.file_type().is_symlink(), "the junction itself");
+        assert!(target.is_dir(), "its target is left alone");
+
+        let error = rename_without_replacing(Path::new("a\0b"), &to).expect_err("a NUL");
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        std::fs::remove_dir(&to).expect("removes the junction");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -32,7 +32,7 @@ keitora/
 │   └── keitora-nmh/       # Native messaging host: browser extension ⇄ service bridge.
 ├── apps/desktop/          # Tauri 2 app. `src/` = Vue 3 frontend, `src-tauri/` = Rust IPC client.
 ├── extension/             # Manifest V3 extension for Chrome and Edge (TypeScript).
-├── installer/             # WiX v4 MSI sources.
+├── installer/             # WiX v6 MSI sources (`just msi`, ADR-0035).
 ├── fuzz/                  # cargo-fuzz targets: a workspace of its own, on a pinned nightly (ADR-0034).
 ├── docs/                  # Architecture, roadmap, ADRs, threat model, UI stack.
 └── .github/               # CI workflows, issue and PR templates.
@@ -83,7 +83,7 @@ The workspace lints that keep panics out of the service also apply to test code,
 
 ## Commands
 
-`just check` runs the checks below, in order, stopping at the first failure, and is the main gate used by agents and CI. CI runs more than it does ([CONTRIBUTING.md](CONTRIBUTING.md#what-ci-runs)): `just coverage`, the npm advisory check, the acceptance test check and CodeQL. It runs `pnpm install --frozen-lockfile` in each frontend package first, so it also works on a fresh clone whose path is short enough ([CONTRIBUTING.md](CONTRIBUTING.md#development-setup) gives the limit), and it runs the `cargo` checks with `--locked`.
+`just check` runs the checks below, in order, stopping at the first failure, and is the main gate used by agents and CI. CI runs more than it does ([CONTRIBUTING.md](CONTRIBUTING.md#what-ci-runs)): `just coverage`, the npm advisory check, the acceptance test check, the MSI's build and tests, and CodeQL. It runs `pnpm install --frozen-lockfile` in each frontend package first, so it also works on a fresh clone whose path is short enough ([CONTRIBUTING.md](CONTRIBUTING.md#development-setup) gives the limit), and it runs the `cargo` checks with `--locked`.
 
 ```bash
 # Rust
@@ -102,7 +102,7 @@ pnpm tauri dev
 pnpm lint && pnpm typecheck && pnpm test && pnpm build
 
 # Tests of the Node.js scripts
-node --test scripts/check-acceptance-tests.spec.mjs scripts/check-npm-audit.spec.mjs scripts/check-npm-licenses.spec.mjs scripts/check-unit-test-layout.spec.mjs scripts/clippy-config.spec.mjs scripts/run-on-staged.spec.mjs
+node --test scripts/check-acceptance-tests.spec.mjs scripts/check-npm-audit.spec.mjs scripts/check-npm-licenses.spec.mjs scripts/check-unit-test-layout.spec.mjs scripts/build-msi.spec.mjs scripts/clippy-config.spec.mjs scripts/run-on-staged.spec.mjs
 
 # Run the service without installing it (development); its files go to %LOCALAPPDATA%\Keitora-dev
 cargo run -p keitora-service -- --console
@@ -111,6 +111,8 @@ cargo run -p keitora-service -- --console
 `just fuzz <target> [seconds]` is not part of `just check` either: it runs one fuzz target of `fuzz/` (60 seconds by default), and needs the nightly of `fuzz/rust-toolchain.toml` and `cargo-fuzz`, and on Windows the AddressSanitizer runtime of Visual Studio on `PATH` ([CONTRIBUTING.md](CONTRIBUTING.md#fuzzing)). CI fuzzes in `.github/workflows/fuzz.yml`, which is not a required check.
 
 `just e2e` is not part of `just check` either: it builds the app and the service, needs [`tauri-driver`](CONTRIBUTING.md#development-setup), downloads msedgedriver, and needs `\\.\pipe\keitora` free and no Keitora app running: it runs the desktop app's end-to-end tests (`apps/desktop/tests/acceptance-e2e/`) with WebdriverIO against a real `keitora-service --console` ([CONTRIBUTING.md](CONTRIBUTING.md#end-to-end-tests-of-the-desktop-app)).
+
+`just msi` is not part of `just check` either: it builds `target/msi/keitora-<version>-x64.msi` from release programs, and needs the .NET SDK and the extension's ids in `KEITORA_CHROME_EXTENSION_ID` and `KEITORA_EDGE_EXTENSION_ID` (32 letters from `a` to `p`; made-up ones do for a test). CI also installs and uninstalls it; never do that on a computer you want to keep ([CONTRIBUTING.md](CONTRIBUTING.md#building-the-msi)).
 
 `just coverage` is separate from `just check`, because it needs [`cargo-llvm-cov`](https://github.com/taiki-e/cargo-llvm-cov) (`cargo install cargo-llvm-cov --locked`). It fails if line coverage of `keitora-core` or `keitora-ipc`, each on its own, is below 90 %, and reports the desktop app's and the extension's coverage with no minimum (`pnpm test:coverage` in each package).
 

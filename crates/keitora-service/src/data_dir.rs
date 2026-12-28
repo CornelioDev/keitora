@@ -27,7 +27,8 @@
 //!   place; or a folder another account owns, which could change its DACL
 //!   back at any time. The service doesn't take over a folder a user owns
 //!   (#190), such as one a console run created: an administrator decides.
-//!   The service then logs to stderr only and runs without its engine.
+//!   The service then logs to stderr only and runs without its engine. The
+//!   installer moves such a folder aside first ([`crate::setup`], T-6.1).
 //!
 //! The files the folder hands down pass the store's file check
 //! ([`crate::store::check_security`], #177): no account but `SYSTEM` and
@@ -133,6 +134,21 @@ pub enum DataDirRefused {
         #[source]
         source: io::Error,
     },
+}
+
+impl DataDirRefused {
+    /// What the installer must move out of the way before the service accepts
+    /// its data folder ([`crate::setup`]): the data folder, or only its
+    /// `logs` folder. `None` if something failed instead, such as opening a
+    /// folder that shuts everyone out: Windows wouldn't rename that either.
+    pub(crate) fn untrusted_path(&self) -> Option<&Path> {
+        match self {
+            Self::ReparsePoint { path } | Self::NotADirectory { path } | Self::Owner { path } => {
+                Some(path)
+            }
+            Self::Io { .. } => None,
+        }
+    }
 }
 
 /// Why a default data folder can't be found. Each variant holds the name of
@@ -270,7 +286,7 @@ pub fn secure_data_dir(data_dir: &Path) -> Result<(), DataDirRefused> {
 /// # Errors
 ///
 /// What `CreateDirectoryW` returned, such as `ERROR_ALREADY_EXISTS`.
-fn create_secured(path: &Path) -> io::Result<()> {
+pub(crate) fn create_secured(path: &Path) -> io::Result<()> {
     create_directory(path, &SecurityDescriptor::from_sddl(DATA_DIR_DACL)?)
 }
 

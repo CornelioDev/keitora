@@ -181,353 +181,35 @@
 #[expect(dead_code, reason = "this file uses part of the harness")]
 mod harness;
 
-use std::fmt::Write as _;
+#[path = "acceptance_t5_3/folders.rs"]
+mod folders;
+
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
-use keitora_core::model::{AppIdentifiers, Blocklist, Target};
 use keitora_service::data_dir::{DATA_DIR_DACL, DataDirRefused, logs_dir, secure_data_dir};
 use keitora_service::store::{DB_FILE_NAME, Distrust, Store, StoreFiles, check_security};
 use keitora_service::{error_chain, logging};
-use keitora_sys::security::{
-    FileSecurity, SecurityDescriptor, Token, current_process_sid, file_security,
+use keitora_sys::security::{FileSecurity, SecurityDescriptor};
+
+use folders::{
+    ACCESS_ALLOWED, ADMINISTRATORS, FULL_CONTROL, INHERITED, SYSTEM, Scratch, USERS, WORK, aces_at,
+    assert_admin_only, assert_data_folder_dacl, elevated_or_skip, grant_users, is_elevated,
+    junction, own_sid, security, set_owner_to_this_user, store_work_list, work_list,
 };
 
 /// This file's name, for its folders.
 const SUITE: &str = "acceptance_t5_3";
 
-/// `SYSTEM`.
-const SYSTEM: &str = "S-1-5-18";
-/// `BUILTIN\Administrators`.
-const ADMINISTRATORS: &str = "S-1-5-32-544";
-/// `BUILTIN\Users`.
-const USERS: &str = "S-1-5-32-545";
 /// A user who isn't this one.
 const ANOTHER_USER: &str = "S-1-5-21-1-2-3-1001";
 
-/// `FILE_ALL_ACCESS`, what `FA` means.
-const FULL_CONTROL: u32 = 0x001F_01FF;
-/// `GENERIC_ALL`, what `GA` means before it is mapped.
-const GENERIC_ALL: u32 = 0x1000_0000;
 /// `FILE_WRITE_DATA`.
 const WRITE_DATA: u32 = 0x0000_0002;
-
-/// `ACCESS_ALLOWED_ACE_TYPE`.
-const ACCESS_ALLOWED: u8 = 0x00;
-/// `OBJECT_INHERIT_ACE`: files inherit it.
-const OBJECT_INHERIT: u8 = 0x01;
-/// `CONTAINER_INHERIT_ACE`: subfolders inherit it.
-const CONTAINER_INHERIT: u8 = 0x02;
-/// `INHERIT_ONLY_ACE`: it doesn't apply to the object itself.
-const INHERIT_ONLY: u8 = 0x08;
-/// `INHERITED_ACE`: it came from the parent.
-const INHERITED: u8 = 0x10;
-
-/// The id of the blocklist the tests store.
-const WORK: &str = "work";
-
-// ---------------------------------------------------------------------------
-// Folders, elevation and tools
-// ---------------------------------------------------------------------------
-
-/// One test's folder, under Cargo's temporary folder for integration
-/// tests, deleted when dropped: an elevated test leaves folders only
-/// Administrators may delete.
-struct Scratch {
-    root: PathBuf,
-}
-
-impl Scratch {
-    fn new(test: &str) -> Self {
-        let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
-            .join(SUITE)
-            .join(format!("{test}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(&root)
-            .unwrap_or_else(|error| panic!("creates {}: {error}", root.display()));
-        Self { root }
-    }
-
-    /// `name` inside it, not created.
-    fn path(&self, name: &str) -> PathBuf {
-        self.root.join(name)
-    }
-
-    /// The folder `name` inside it, created.
-    fn folder(&self, name: &str) -> PathBuf {
-        let path = self.path(name);
-        fs::create_dir_all(&path)
-            .unwrap_or_else(|error| panic!("creates {}: {error}", path.display()));
-        path
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.root);
-    }
-}
-
-/// Whether what this process creates is owned by Administrators (or
-/// `SYSTEM`), as from an elevated prompt.
-fn is_elevated() -> bool {
-    let owner = Token::of_current_process()
-        .and_then(|token| token.default_owner_sid())
-        .expect("reads this process's default owner");
-    owner == ADMINISTRATORS || owner == SYSTEM
-}
-
-/// [`is_elevated`]; if not, prints that `test` is skipped, or fails it
-/// when the `CI` variable is set, as CI runs these tests elevated.
-fn elevated_or_skip(test: &str) -> bool {
-    if is_elevated() {
-        return true;
-    }
-    assert!(
-        std::env::var_os("CI").is_none(),
-        "{test} needs an elevated process (files owned by Administrators); CI must run these \
-         tests elevated"
-    );
-    eprintln!(
-        "skipped {test}: it needs an elevated prompt, whose files Administrators own (CI runs it \
-         elevated)"
-    );
-    false
-}
-
-/// A program of `System32`.
-fn system_tool(name: &str) -> PathBuf {
-    Path::new(&std::env::var_os("SystemRoot").expect("SystemRoot is set"))
-        .join("System32")
-        .join(name)
-}
-
-/// Runs `icacls <path> <args>`, failing the test if it fails.
-fn icacls(path: &Path, args: &[&str]) {
-    let output = Command::new(system_tool("icacls.exe"))
-        .arg(path)
-        .args(args)
-        .output()
-        .expect("runs icacls");
-    assert!(
-        output.status.success(),
-        "test setup: icacls {} {args:?} failed: {}",
-        path.display(),
-        String::from_utf8_lossy(&output.stdout)
-    );
-}
-
-/// Gives Users `rights` (in `icacls` syntax) on `path`.
-fn grant_users(path: &Path, rights: &str) {
-    icacls(path, &["/grant", &format!("*{USERS}:{rights}")]);
-}
-
-/// This process's user's SID.
-fn own_sid() -> String {
-    current_process_sid().expect("reads this process's SID")
-}
-
-/// Makes this process's user the owner of `path`, as a standard user who
-/// created it would be. An elevated process may name its own user.
-fn set_owner_to_this_user(path: &Path) {
-    icacls(path, &["/setowner", &format!("*{}", own_sid())]);
-}
-
-/// Creates the junction `link` to the folder `target`; a junction needs no
-/// privilege, so any standard user can make one.
-fn junction(link: &Path, target: &Path) {
-    let made = Command::new(system_tool("cmd.exe"))
-        .arg("/C")
-        .arg("mklink")
-        .arg("/J")
-        .arg(link)
-        .arg(target)
-        .env_remove("PSModulePath")
-        .output()
-        .expect("runs cmd");
-    assert!(made.status.success(), "test setup: mklink /J: {made:?}");
-}
 
 /// The rollback journal's file name.
 fn journal_name() -> String {
     format!("{DB_FILE_NAME}-journal")
-}
-
-/// A blocklist of one app no one runs.
-fn work_list() -> Blocklist {
-    let exe = "zq-t5-3-never-run.exe";
-    Blocklist {
-        id: WORK.to_owned(),
-        name: "Work".to_owned(),
-        color: "#336699".to_owned(),
-        targets: vec![Target::App {
-            name: exe.to_owned(),
-            ids: AppIdentifiers {
-                windows_exe: Some(exe.to_owned()),
-                ..AppIdentifiers::default()
-            },
-        }],
-        exceptions: Vec::new(),
-        block_during_breaks: false,
-    }
-}
-
-/// Creates the store in `data`, holding [`work_list`].
-fn store_work_list(data: &Path) {
-    let mut store = Store::open(data).expect("test setup: the store opens");
-    store
-        .put_blocklist(&work_list())
-        .expect("test setup: stores a blocklist");
-}
-
-// ---------------------------------------------------------------------------
-// Reading DACLs
-// ---------------------------------------------------------------------------
-
-/// One ACE of a DACL, decoded.
-#[derive(Debug)]
-struct Ace {
-    kind: u8,
-    flags: u8,
-    mask: u32,
-    sid: String,
-}
-
-/// The owner and DACL of `path`, read by path.
-fn security(path: &Path) -> FileSecurity {
-    file_security(path)
-        .unwrap_or_else(|error| panic!("reads the security of {}: {error}", path.display()))
-}
-
-/// The ACEs of the ACL `dacl`. Only basic ACEs (a mask, then a SID) are
-/// expected; any other type shows up in `kind`.
-fn aces_of(dacl: &[u8]) -> Vec<Ace> {
-    let count = u16::from_le_bytes(
-        dacl.get(4..6)
-            .expect("an ACL header")
-            .try_into()
-            .expect("two bytes"),
-    );
-    let mut rest = dacl.get(8..).expect("an ACL header");
-    let mut found = Vec::new();
-    for _ in 0..count {
-        let size = usize::from(u16::from_le_bytes(
-            rest.get(2..4)
-                .expect("an ACE header")
-                .try_into()
-                .expect("two bytes"),
-        ));
-        let (ace, after) = rest.split_at_checked(size).expect("a whole ACE");
-        found.push(Ace {
-            kind: ace[0],
-            flags: ace[1],
-            mask: u32::from_le_bytes(
-                ace.get(4..8)
-                    .expect("an access mask")
-                    .try_into()
-                    .expect("four bytes"),
-            ),
-            sid: sid_text(ace.get(8..).expect("a SID")),
-        });
-        rest = after;
-    }
-    found
-}
-
-/// The binary SID that starts `bytes`, in text form.
-fn sid_text(bytes: &[u8]) -> String {
-    let count = usize::from(bytes[1]);
-    let mut authority: u64 = 0;
-    for &byte in bytes.get(2..8).expect("an identifier authority") {
-        authority = authority.checked_shl(8).expect("48 bits") | u64::from(byte);
-    }
-    let mut text = format!("S-1-{authority}");
-    for part in bytes
-        .get(8..)
-        .expect("sub-authorities")
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .take(count)
-    {
-        let value = u32::from_le_bytes(*part);
-        let _ = write!(text, "-{value}");
-    }
-    text
-}
-
-/// The ACEs of `path`'s DACL; it must have one, not a null DACL.
-fn aces_at(path: &Path, what: &str) -> Vec<Ace> {
-    let found = security(path);
-    aces_of(
-        found
-            .dacl
-            .as_deref()
-            .unwrap_or_else(|| panic!("{what} has a DACL, not a null one")),
-    )
-}
-
-/// Whether `mask` is full control.
-fn is_full(mask: u32) -> bool {
-    mask == FULL_CONTROL || mask == GENERIC_ALL
-}
-
-/// Fails the test unless `path` is owned by `SYSTEM` or Administrators,
-/// its DACL names no other account at all (no Users, Authenticated Users,
-/// Everyone or user), and `SYSTEM` has full control of it.
-fn assert_admin_only(path: &Path, what: &str) {
-    let owner = security(path).owner;
-    assert!(
-        owner == SYSTEM || owner == ADMINISTRATORS,
-        "{what} is owned by SYSTEM or Administrators, not {owner}"
-    );
-    let aces = aces_at(path, what);
-    for ace in &aces {
-        assert!(
-            ace.sid == SYSTEM || ace.sid == ADMINISTRATORS,
-            "{what} gives {} no access: only SYSTEM and Administrators are named: {aces:?}",
-            ace.sid
-        );
-    }
-    assert!(
-        aces.iter().any(|ace| ace.kind == ACCESS_ALLOWED
-            && ace.sid == SYSTEM
-            && ace.flags & INHERIT_ONLY == 0
-            && is_full(ace.mask)),
-        "SYSTEM has full control of {what}: {aces:?}"
-    );
-}
-
-/// Fails the test unless `path` has the data folder's DACL: owned by
-/// `SYSTEM` or Administrators, protected (nothing inherited from its
-/// parent), and full control for `SYSTEM` and Administrators only, on the
-/// folder itself and inherited by its files and subfolders.
-fn assert_data_folder_dacl(path: &Path, what: &str) {
-    assert_admin_only(path, what);
-    let aces = aces_at(path, what);
-    assert!(
-        aces.iter().all(|ace| ace.flags & INHERITED == 0),
-        "{what}'s DACL is protected: it inherits nothing from its parent: {aces:?}"
-    );
-    assert!(
-        aces.iter().all(|ace| ace.kind == ACCESS_ALLOWED),
-        "{what}'s DACL only allows: {aces:?}"
-    );
-    for sid in [SYSTEM, ADMINISTRATORS] {
-        assert!(
-            aces.iter()
-                .any(|ace| ace.sid == sid && ace.flags & INHERIT_ONLY == 0 && is_full(ace.mask)),
-            "{sid} has full control of {what}: {aces:?}"
-        );
-        assert!(
-            aces.iter().any(|ace| ace.sid == sid
-                && ace.flags & OBJECT_INHERIT != 0
-                && ace.flags & CONTAINER_INHERIT != 0
-                && is_full(ace.mask)),
-            "{sid}'s full control of {what} is inherited by its files and subfolders: {aces:?}"
-        );
-    }
 }
 
 /// The verdict on the store files in `dir`, held as the service holds them.
@@ -745,7 +427,7 @@ fn a_missing_data_folder_is_created_with_the_protected_dacl_and_its_files_have_n
     ) {
         return;
     }
-    let scratch = Scratch::new("created");
+    let scratch = Scratch::new(SUITE, "created");
     let data = scratch.folder("ProgramData").join("Keitora");
 
     secure_data_dir(&data).expect("secures a missing data folder by creating it");
@@ -793,7 +475,7 @@ fn an_existing_admin_owned_data_folder_is_reset_and_its_files_lose_access_for_us
     ) {
         return;
     }
-    let scratch = Scratch::new("reset");
+    let scratch = Scratch::new(SUITE, "reset");
     let data = scratch.folder("Keitora");
     // What C:\ProgramData hands down to a folder created in it.
     grant_users(&data, "(OI)(CI)(RX)");
@@ -850,7 +532,7 @@ fn an_existing_admin_owned_data_folder_is_reset_and_its_files_lose_access_for_us
 
 #[test]
 fn a_data_folder_owned_by_another_account_is_refused_and_left_unchanged() {
-    let scratch = Scratch::new("foreign-owner");
+    let scratch = Scratch::new(SUITE, "foreign-owner");
     let data = scratch.folder("Keitora");
     let planted = data.join(DB_FILE_NAME);
     fs::write(&planted, b"planted").expect("test setup: plants a file");
@@ -887,7 +569,7 @@ fn a_data_folder_owned_by_another_account_is_refused_and_left_unchanged() {
 
 #[test]
 fn a_data_folder_that_is_a_junction_is_refused_and_its_target_left_unchanged() {
-    let scratch = Scratch::new("junction");
+    let scratch = Scratch::new(SUITE, "junction");
     let target = scratch.folder("target");
     let data = scratch.path("Keitora");
     junction(&data, &target);
@@ -914,7 +596,7 @@ fn a_data_folder_that_is_a_junction_is_refused_and_its_target_left_unchanged() {
 
 #[test]
 fn a_file_in_place_of_the_data_folder_is_refused() {
-    let scratch = Scratch::new("file");
+    let scratch = Scratch::new(SUITE, "file");
     let data = scratch.path("Keitora");
     fs::write(&data, b"not a folder").expect("test setup: plants a file");
 
@@ -937,7 +619,7 @@ fn a_logs_folder_that_is_a_junction_is_refused_and_nothing_is_changed() {
     if !elevated_or_skip("a_logs_folder_that_is_a_junction_is_refused_and_nothing_is_changed") {
         return;
     }
-    let scratch = Scratch::new("logs-junction");
+    let scratch = Scratch::new(SUITE, "logs-junction");
     let data = scratch.folder("Keitora");
     // Something a reset would remove, to see that nothing is reset.
     grant_users(&data, "(OI)(CI)(RX)");
@@ -976,7 +658,7 @@ fn store_files_are_trusted_only_as_admin_owned_regular_files_with_one_link() {
     {
         return;
     }
-    let scratch = Scratch::new("store-files");
+    let scratch = Scratch::new(SUITE, "store-files");
 
     let dir = secured(&scratch, "empty");
     assert_eq!(
@@ -1079,7 +761,7 @@ fn store_files_are_trusted_only_as_admin_owned_regular_files_with_one_link() {
 
 #[test]
 fn held_store_files_and_their_folder_cant_be_deleted_or_renamed_but_the_store_opens() {
-    let scratch = Scratch::new("held");
+    let scratch = Scratch::new(SUITE, "held");
 
     let empty = scratch.folder("empty");
     let files = StoreFiles::hold(&empty).expect("holds an empty data folder");
@@ -1153,8 +835,9 @@ mod e2e {
 
     use super::{
         INHERITED, SUITE, Scratch, WORK, aces_at, elevated_or_skip, grant_users, is_elevated,
-        journal_name, own_sid, security, store_work_list, system_tool,
+        journal_name, own_sid, security, store_work_list,
     };
+    use crate::folders::system_tool;
     use crate::harness::{self, Client, ConsoleService, Sandbox, WAIT};
 
     /// The key, under `HKEY_CURRENT_USER`, the in-process runtime gets as
@@ -1441,7 +1124,7 @@ mod e2e {
     fn service_mode_refuses_a_planted_hot_journal_without_playing_it_back_and_keeps_serving_errors()
     {
         let _one = harness::one_at_a_time();
-        let scratch = Scratch::new("planted-journal");
+        let scratch = Scratch::new(SUITE, "planted-journal");
         let data = scratch.folder("Keitora");
         let elevated = is_elevated();
         if elevated {
@@ -1523,7 +1206,7 @@ mod e2e {
             return;
         }
         let _one = harness::one_at_a_time();
-        let scratch = Scratch::new("restore-starter");
+        let scratch = Scratch::new(SUITE, "restore-starter");
         let data = scratch.folder("Keitora");
         secure_data_dir(&data).expect("secures the data folder");
         store_a_strict_session(&data);
@@ -1563,7 +1246,7 @@ mod e2e {
             return;
         }
         let _one = harness::one_at_a_time();
-        let scratch = Scratch::new("own-hot-journal");
+        let scratch = Scratch::new(SUITE, "own-hot-journal");
         let data = scratch.folder("Keitora");
         secure_data_dir(&data).expect("secures the data folder");
         store_work_list(&data);

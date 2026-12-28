@@ -79,7 +79,7 @@ extension:
 
 # Test the scripts in scripts/ that run on Node.js
 test-scripts:
-    node --test scripts/check-acceptance-tests.spec.mjs scripts/check-npm-audit.spec.mjs scripts/check-npm-licenses.spec.mjs scripts/check-unit-test-layout.spec.mjs scripts/clippy-config.spec.mjs scripts/run-on-staged.spec.mjs
+    node --test scripts/check-acceptance-tests.spec.mjs scripts/check-npm-audit.spec.mjs scripts/check-npm-licenses.spec.mjs scripts/check-unit-test-layout.spec.mjs scripts/build-msi.spec.mjs scripts/clippy-config.spec.mjs scripts/run-on-staged.spec.mjs
 
 # Not part of `check`: a new advisory can fail it with no change in the repository,
 # and CI runs it as a job of its own. Licenses aren't part of it: see `npm-licenses`.
@@ -129,6 +129,20 @@ check-acceptance-tests $ACCEPTANCE_BASE:
 e2e:
     pnpm --dir apps/desktop install --frozen-lockfile
     pnpm --dir apps/desktop test:e2e
+
+# Not part of `check`, which stays the fast gate: this needs the .NET SDK, which gets
+# WiX from nuget.org, and the extension's id in each store, in
+# KEITORA_CHROME_EXTENSION_ID and KEITORA_EDGE_EXTENSION_ID, which it checks before
+# building anything (CONTRIBUTING.md, "Building the MSI"). CI builds the MSI and installs
+# it in a job of its own. `tauri build` embeds the frontend in the app.
+
+# Build target/msi/keitora-<version>-x64.msi from release programs
+msi:
+    node scripts/build-msi.mjs --check
+    pnpm --dir apps/desktop install --frozen-lockfile
+    pnpm --dir apps/desktop tauri build --no-bundle -- --locked
+    cargo build --locked --release -p keitora-service -p keitora-nmh
+    node scripts/build-msi.mjs
 
 # Not part of `check`, which stays the fast gate: this needs extra tools
 # (cargo-llvm-cov, llvm-tools), compiles the crates a second time and slows the
