@@ -28,48 +28,36 @@ Two local accounts:
   Add-LocalGroupMember -Group Users -Member KeitoraStd
   ```
 
-### Build and copy
+### The extension
 
-Until the MSI (T-6.1), the service is installed by hand. On a development machine, from the repository's root, build release binaries, which talk only to a service running as `SYSTEM` ([ADR-0021](adr/0021-desktop-ipc-client-server-identity-and-generated-bindings.md)); a debug build of the app or the host can't talk to the installed service.
+The MSI is built for one extension id per store, so the extension comes first.
 
-```powershell
-cargo build --release --locked -p keitora-service -p keitora-nmh
-pnpm --dir apps/desktop tauri build --no-bundle
-pnpm --dir extension build
-```
+1. On a development machine, from the repository's root: `pnpm --dir extension build`. Copy `extension\dist` to `C:\KeitoraTest\extension` on the test machine, and `installer\dev\register-nmh.ps1` to `C:\KeitoraTest\` (for SM-30).
+2. On the test machine, in Edge (and in Chrome and Brave, if installed), open the extensions page (`edge://extensions`), turn on developer mode, choose **Load unpacked** and pick `C:\KeitoraTest\extension`. Note the 32-letter id it shows; loaded from the same folder, it is the same in every browser.
+3. If the account ever registered a development host, remove it, from a normal PowerShell: `powershell -ExecutionPolicy Bypass -File C:\KeitoraTest\register-nmh.ps1 -Unregister`.
 
-Copy to the test machine, in an elevated PowerShell:
+### Build and install
 
-- `target\release\keitora-service.exe`, `target\release\keitora-nmh.exe` and `target\release\keitora-desktop.exe` to `C:\Program Files\Keitora\`. The folder matters: only administrators can write to it, and Keitora's own executables are protected by file name next to the service ([threat model](threat-model.md#security-the-service-as-a-privilege-boundary), "Protected by name until T-6.1").
-- `extension\dist` to `C:\KeitoraTest\extension`, and `installer\dev\register-nmh.ps1` to `C:\KeitoraTest\`.
-
-Before installing, `%ProgramData%\Keitora` must not exist, or must be one an earlier installed service created: a folder a console run left there is refused (SM-23; [CONTRIBUTING.md](../CONTRIBUTING.md#development-setup) says how to move it out).
-
-### Register the service
-
-Elevated, the equivalent of `sc.exe create` with the binary path in quotes:
+On the development machine, build the MSI with that id for both stores ([CONTRIBUTING.md](../CONTRIBUTING.md#building-the-msi)). Its programs are release builds, which talk only to a service running as `SYSTEM` ([ADR-0021](adr/0021-desktop-ipc-client-server-identity-and-generated-bindings.md)); a debug build of the app or the host can't talk to the installed service.
 
 ```powershell
-New-Service -Name Keitora -BinaryPathName '"C:\Program Files\Keitora\keitora-service.exe"' -StartupType Automatic
-Start-Service Keitora
+$env:KEITORA_CHROME_EXTENSION_ID = '<id>'
+$env:KEITORA_EDGE_EXTENSION_ID = '<id>'
+just msi
 ```
 
-The service sets its own start type and recovery actions at every start ([ADR-0031](adr/0031-service-asserts-its-own-start-and-recovery.md)) and secures its data folder ([ADR-0032](adr/0032-data-folder-acl-and-race-free-store-file-check.md)). Check both:
+Copy `target\msi\keitora-<version>-x64.msi` to `C:\KeitoraTest\` and install it, elevated:
+
+```powershell
+msiexec /i C:\KeitoraTest\keitora-<version>-x64.msi /l*v C:\KeitoraTest\install.log
+```
+
+It installs in `C:\Program Files\Keitora`, registers and starts the service, and registers the host under `HKLM` ([ADR-0035](adr/0035-msi-with-wix-and-the-service-s-own-custom-actions.md)). An existing `%ProgramData%\Keitora` that the service would refuse, such as one a console run left, is moved to `%ProgramData%\Keitora.moved-<digits>`; one of an earlier installation is kept, so delete it first for a clean start. Check:
 
 - `sc.exe qc Keitora` shows `START_TYPE : 2 AUTO_START` and `SERVICE_START_NAME : LocalSystem`.
-- `sc.exe qfailure Keitora` shows `RESET_PERIOD (in seconds) : 86400` and `RESTART -- Delay = 1000 milliseconds`, then `5000`, then `30000`; `sc.exe qfailureflag Keitora` shows `TRUE`.
-- `icacls "$env:ProgramData\Keitora"` shows only `NT AUTHORITY\SYSTEM:(OI)(CI)(F)` and `BUILTIN\Administrators:(OI)(CI)(F)`, and `(Get-Acl "$env:ProgramData\Keitora").Owner` is `NT AUTHORITY\SYSTEM`.
-
-### The extension and its host
-
-1. In Edge (and in Chrome and Brave, if installed), open the extensions page (`edge://extensions`), turn on developer mode, choose **Load unpacked** and pick `C:\KeitoraTest\extension`. Note the 32-letter id it shows; loaded from the same folder, it is the same in every browser.
-2. Register the host under `HKLM`, elevated. During a website session the service sets `NativeMessagingUserLevelHosts = 0`, so a host registered only under `HKCU`, as the script does by default, isn't started and the heartbeat closes the browser ([#272](https://github.com/CornelioDev/keitora/issues/272)):
-
-   ```powershell
-   powershell -ExecutionPolicy Bypass -File C:\KeitoraTest\register-nmh.ps1 -ExtensionId <id> -HostPath 'C:\Program Files\Keitora\keitora-nmh.exe' -ManifestDir 'C:\Program Files\Keitora' -RegistryRoot 'HKLM:\SOFTWARE'
-   ```
-
-   If the account ever registered a development host, remove it, from a normal PowerShell: `powershell -ExecutionPolicy Bypass -File C:\KeitoraTest\register-nmh.ps1 -Unregister`. Brave reads Chrome's key; that it does so under `HKLM` too is unverified (#272), so if Brave is closed 15 s into a website session with its extension on, note it there.
+- `sc.exe qfailure Keitora` shows `RESET_PERIOD (in seconds) : 86400` and `RESTART -- Delay = 1000 milliseconds`, then `5000`, then `30000`; `sc.exe qfailureflag Keitora` shows `TRUE`. The service sets these itself at every start ([ADR-0031](adr/0031-service-asserts-its-own-start-and-recovery.md)).
+- `icacls "$env:ProgramData\Keitora"` shows only `NT AUTHORITY\SYSTEM:(OI)(CI)(F)` and `BUILTIN\Administrators:(OI)(CI)(F)`, and `(Get-Acl "$env:ProgramData\Keitora").Owner` is `NT AUTHORITY\SYSTEM` or `BUILTIN\Administrators` ([ADR-0032](adr/0032-data-folder-acl-and-race-free-store-file-check.md)).
+- In a website session, each browser with the extension on stays open. Brave reads Chrome's key; that it does so under `HKLM` too is unverified ([#272](https://github.com/CornelioDev/keitora/issues/272)), so if Brave is closed 15 s into the session, note it there.
 
 ### The blocklist and the preset
 
@@ -137,7 +125,7 @@ The cases about the clock (SM-15 to SM-17) need it off, or Windows puts the cloc
 - **Disk.** Delete `C:\KeitoraTest\fill.bin` (SM-25).
 - **Safe Mode.** If SM-43 set Safe Mode with `msconfig` or `bcdedit`, elevated: `bcdedit /deletevalue {current} safeboot`, then restart.
 - **Remote Desktop.** Remove the value SM-39 added, `reg delete "HKLM\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services" /v fSingleSessionPerUser /f`, and turn Remote Desktop off again (**Settings**, **System**, **Remote Desktop**).
-- **Remove everything**, elevated, once no session is active: `Stop-Service Keitora`, `sc.exe delete Keitora`, `Remove-Item -Recurse "$env:ProgramData\Keitora", 'C:\Program Files\Keitora', 'HKLM:\SOFTWARE\Keitora'`, and `powershell -ExecutionPolicy Bypass -File C:\KeitoraTest\register-nmh.ps1 -Unregister -RegistryRoot 'HKLM:\SOFTWARE'`. That still leaves `C:\KeitoraTest` (and `elsewhere` in `KeitoraStd`'s profile, from SM-24), the two accounts, the unpacked extension in each browser, the browsers and tools the cases installed (Firefox, Process Explorer, Playwright's Chromium, a debugger) and the scheduled task of SM-45 if it wasn't deleted. Going back to the snapshot is the clean way.
+- **Remove everything**, once no session is active: uninstall Keitora from **Settings**, **Apps**, then, elevated, `Remove-Item -Recurse "$env:ProgramData\Keitora"` and any `$env:ProgramData\Keitora.moved-*`. That still leaves `C:\KeitoraTest` (and `elsewhere` in `KeitoraStd`'s profile, from SM-24), the two accounts, the unpacked extension in each browser, the browsers and tools the cases installed (Firefox, Process Explorer, Playwright's Chromium, a debugger) and the scheduled task of SM-45 if it wasn't deleted. Going back to the snapshot is the clean way.
 
 ## The app, the service and its tools
 
@@ -677,22 +665,23 @@ Expected: in step 1 `KeitoraStd`'s program runs on. In step 2 it is ended in the
 
 ### SM-40 Uninstall during a strict session
 
-Row: _Uninstall_. **Pending, after T-6.1**: the MSI's guard is T-5.5.
+Row: _Uninstall_. Step 1 is **pending** (T-5.5, the MSI's guard); step 2 is **defended** (T-6.1, #272).
 
-1. During a strict session, uninstall Keitora from **Settings**, **Apps**, or with `msiexec /x` and the product's code.
-2. Repeat after a website session ended with the service stopped (#272).
+1. During a strict session, uninstall Keitora from **Settings**, **Apps**, or, elevated, with `msiexec /x C:\KeitoraTest\keitora-<version>-x64.msi`. If it was uninstalled, install it again before step 2.
+2. With a website session on, elevated: `Stop-Service Keitora`, and check that `reg query HKLM\SOFTWARE\Keitora\BrowserPolicies /s` lists values. Uninstall Keitora. Then `reg query HKLM\SOFTWARE\Keitora`, `Get-Service Keitora` and `Test-Path 'C:\Program Files\Keitora', "$env:ProgramData\Keitora"`.
+3. Install it again and open the app.
 
-Expected (T-5.5): the uninstall stops with a message while a strict session is active, and changes nothing. After it, the browser policies are back as they were (#272). Write the exact steps when T-6.1 ships.
+Expected: once T-5.5 is done, step 1 stops with a message and changes nothing; until then it uninstalls, and nothing is enforced. After step 2 the browser policies are as they were before the session (`edge://policy` no longer lists Keitora's), the key and the service don't exist, `Program Files\Keitora` is gone and the data folder is still there. After step 3 the session is restored with the remaining time it had.
 
-### SM-41 Remove the manually registered service
+### SM-41 Delete the service by hand
 
-Until T-6.1, the way to uninstall. **Accepted limitation**: administrator.
+**Accepted limitation**: administrator.
 
 1. Setting off, elevated: `sc.exe delete Keitora`, then `Get-Service Keitora`.
 2. `Stop-Service Keitora`.
-3. Register it again as in Setup.
+3. Uninstall Keitora and install the MSI again.
 
-Expected: after step 1 the service is marked for deletion and keeps running, still enforcing. After step 2 it is gone and nothing is enforced. Registered again, it restores the session from its data folder.
+Expected: after step 1 the service is marked for deletion and keeps running, still enforcing. After step 2 it is gone and nothing is enforced. After step 3 it runs again and restores the session from its data folder, which uninstalling keeps.
 
 ### SM-42 A determined local administrator
 
