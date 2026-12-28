@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: MIT OR Apache-2.0 -->
+<!--
+  The MSI's own messages. There is one MSI for every language, so each says it
+  in English and in Spanish, in at most 255 characters. Windows Installer's
+  other texts are in the language of the package, English.
+-->
+<WixLocalization Culture="en-US" Language="1033" Codepage="1252" xmlns="http://wixtoolset.org/schemas/v4/wxl">
+  <String
+    Id="NewerVersionInstalled"
+    Value="A newer version of Keitora is installed. To go back to this one, uninstall that one first; your data is kept.&#xA;&#xA;Ya hay una versión más reciente de Keitora. Para volver a esta, desinstala antes la otra; tus datos se conservan."
+  />
+  <String
+    Id="WebView2Missing"
+    Value="Keitora needs the Microsoft Edge WebView2 Runtime. Install it from go.microsoft.com/fwlink/p/?LinkId=2124703 and try again.&#xA;&#xA;Keitora necesita Microsoft Edge WebView2 Runtime. Instálalo desde ese enlace y vuelve a intentarlo."
+  />
+</WixLocalization>
