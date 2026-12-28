@@ -90,6 +90,19 @@ pub fn print_error(message: &str) {
     let _ = writeln!(io::stderr().lock(), "{PROGRAM_NAME}: {message}");
 }
 
+/// Writes `message` as an error to Windows' log `Application`, with the source
+/// [`service::SERVICE_NAME`], for what an administrator must know when nothing
+/// else shows it. A failure is only printed on stderr: it never changes what
+/// the caller does.
+pub(crate) fn report_event(message: &str) {
+    if let Err(error) = keitora_sys::event_log::report_error(service::SERVICE_NAME, message) {
+        print_error(&format!(
+            "couldn't write to the event log: {}",
+            error_chain(&error)
+        ));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

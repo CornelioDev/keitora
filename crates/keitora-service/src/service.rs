@@ -11,8 +11,9 @@
 //!    ([`crate::data_dir::secure_data_dir`], T-5.3), before it writes
 //!    anything there, then sets up logging in its `logs` folder
 //!    ([`crate::logging`]). If the folder is refused, or can't be secured,
-//!    it logs why on stderr only, never in that folder, and runs without its
-//!    engine: every request is answered with an error;
+//!    it logs why on stderr, which a service doesn't show, and in Windows'
+//!    event log (#285), never in that folder, and runs without its engine:
+//!    every request is answered with an error;
 //! 2. refuses to run if restricting the DLL search order to `System32`
 //!    failed at the start of `main`: it logs why and reports itself stopped
 //!    with an error, because a process running as `SYSTEM` must not load
@@ -40,6 +41,7 @@ use std::panic::catch_unwind;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::thread;
 use std::time::Duration;
 
 use windows_service::service::{
@@ -57,7 +59,7 @@ use crate::policies::PolicyRoot;
 use crate::runtime::{self, StopReason};
 use crate::stop_gate::StopGate;
 use crate::uninstall_guard::UninstallGuard;
-use crate::{error_chain, logging, recovery, safe_boot};
+use crate::{error_chain, logging, recovery, report_event, safe_boot};
 
 /// The service's name in the SCM, which the installer registers it under.
 pub const SERVICE_NAME: &str = "Keitora";
@@ -123,7 +125,18 @@ fn service_main(_arguments: Vec<OsString>) {
     // Held until this function returns, which writes the last records.
     let _logs = match &data_dir {
         Ok(data_dir) => logging::init(&logs_dir(data_dir)),
-        Err(error) => logging::init_without_files(error.as_ref()),
+        Err(error) => {
+            let text = format!(
+                "Keitora's service runs, but it blocks nothing: {}",
+                error_chain(error.as_ref())
+            );
+            // On a thread of its own, so that an event log that doesn't answer
+            // can't keep the service from starting.
+            let _ = thread::Builder::new()
+                .name("event-log".to_owned())
+                .spawn(move || report_event(&text));
+            logging::init_without_files(error.as_ref())
+        }
     };
     tracing::info!(
         "Keitora service {} starting as a Windows service",

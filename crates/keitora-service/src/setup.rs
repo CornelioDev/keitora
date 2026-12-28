@@ -4,7 +4,8 @@
 //!
 //! - `keitora-service --prepare-install`, before the service first starts:
 //!   [`prepare_data_dir`] makes sure it finds a data folder it trusts. If it
-//!   fails, the installation is rolled back;
+//!   fails, it writes why to Windows' event log (#309), and the installation is
+//!   rolled back;
 //! - `keitora-service --check-uninstall`, right before the MSI stops a service
 //!   that is already installed: it fails if a strict session is active, which
 //!   may have started since the MSI first looked ([`crate::uninstall_guard`],
@@ -42,7 +43,7 @@ use crate::data_dir::{
 use crate::policies::{BrowserPolicies, PolicyError, PolicyRoot, collect};
 use crate::store::{HoldError, StoreFiles};
 use crate::uninstall_guard::UninstallGuard;
-use crate::{error_chain, logging, print_error};
+use crate::{error_chain, logging, print_error, report_event};
 
 /// How many times [`prepare_data_dir`] looks at the folder again after moving
 /// something aside or losing a race to create it. One or two are enough unless
@@ -216,14 +217,11 @@ pub fn clean_browser_policies(root: &PolicyRoot) -> Result<(), PolicyError> {
 /// run, as the service does.
 pub fn run_prepare_install(dll_search_restricted: io::Result<()>) -> ExitCode {
     if let Err(error) = dll_search_restricted {
-        return refuse_to_run(&error);
+        return fail_installation(&unrestricted_dll_search(&error));
     }
     let data_dir = match default_data_dir() {
         Ok(data_dir) => data_dir,
-        Err(error) => {
-            print_error(&error_chain(&error));
-            return ExitCode::FAILURE;
-        }
+        Err(error) => return fail_installation(&error_chain(&error)),
     };
     match prepare_data_dir(&data_dir) {
         Ok(prepared) => {
@@ -239,14 +237,22 @@ pub fn run_prepare_install(dll_search_restricted: io::Result<()>) -> ExitCode {
             }
             ExitCode::SUCCESS
         }
-        Err(error) => {
-            print_error(&format!(
-                "couldn't prepare the data folder: {}",
-                error_chain(&error)
-            ));
-            ExitCode::FAILURE
-        }
+        Err(error) => fail_installation(&format!(
+            "couldn't prepare the data folder: {}. Close the programs that may be using {folder}, \
+             or restart Windows, and install Keitora again. If it still fails, an administrator \
+             should move {folder} away first",
+            error_chain(&error),
+            folder = data_dir.display()
+        )),
     }
+}
+
+/// Says why `--prepare-install` fails, and fails. Windows Installer only tells
+/// the user that a program failed, so the reason also goes to the event log.
+fn fail_installation(reason: &str) -> ExitCode {
+    print_error(reason);
+    report_event(&format!("Keitora wasn't installed: {reason}"));
+    ExitCode::FAILURE
 }
 
 /// `--check-uninstall`: succeeds only if the machine's uninstall guard is
@@ -322,11 +328,16 @@ fn log_folder() -> io::Result<PathBuf> {
 /// process running as `SYSTEM` must not load DLLs from folders a user could
 /// write to.
 fn refuse_to_run(error: &io::Error) -> ExitCode {
-    print_error(&format!(
+    print_error(&unrestricted_dll_search(error));
+    ExitCode::FAILURE
+}
+
+/// What [`refuse_to_run`] says.
+fn unrestricted_dll_search(error: &io::Error) -> String {
+    format!(
         "couldn't restrict where DLLs are loaded from, so it won't run: {}",
         error_chain(error)
-    ));
-    ExitCode::FAILURE
+    )
 }
 
 #[cfg(test)]
@@ -401,18 +412,6 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_parent_is_an_error_and_isnt_created() {
-        let sandbox = Sandbox::new("no-parent");
-        let data = sandbox.0.join("missing").join("Keitora");
-        let error = prepare_data_dir(&data).expect_err("no parent");
-        assert!(
-            error_chain(&error).contains(&data.display().to_string()),
-            "{error}"
-        );
-        assert!(!sandbox.0.join("missing").exists());
-    }
-
-    #[test]
     fn nothing_is_cleaned_while_a_strict_session_is_active() {
         let subkey = format!(r"Software\Keitora-test\t6-10-guard-{}", std::process::id());
         let root = PolicyRoot::current_user(&subkey).expect("no empty part");
@@ -435,6 +434,18 @@ mod tests {
         assert_eq!(changed, 0, "and so do the policies");
         assert_eq!(cleaned, Ok(()));
         assert_ne!(restored, 0, "without the guard they are taken back");
+    }
+
+    #[test]
+    fn a_missing_parent_is_an_error_and_isnt_created() {
+        let sandbox = Sandbox::new("no-parent");
+        let data = sandbox.0.join("missing").join("Keitora");
+        let error = prepare_data_dir(&data).expect_err("no parent");
+        assert!(
+            error_chain(&error).contains(&data.display().to_string()),
+            "{error}"
+        );
+        assert!(!sandbox.0.join("missing").exists());
     }
 
     #[test]

@@ -29,6 +29,7 @@
 )]
 
 pub mod console;
+pub mod event_log;
 pub mod file_system;
 pub mod globalization;
 pub mod group_policy;

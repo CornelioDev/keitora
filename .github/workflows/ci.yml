@@ -288,6 +288,15 @@ jobs:
           $env:KEITORA_TEST_MSI = (Get-Item target\msi\keitora-*-x64.msi).FullName
           cargo test --locked -p keitora-service --test acceptance_t6_9_msi -- --test-threads=1 --nocapture
 
+      # After the steps above, as it needs a computer without Keitora too. It plants data
+      # folders and reads the event log.
+      - name: Test the MSI with a bad data folder, and what the event log says
+        env:
+          KEITORA_TEST_MSI_INSTALL: "1"
+        run: |
+          $env:KEITORA_TEST_MSI = (Get-Item target\msi\keitora-*-x64.msi).FullName
+          cargo test --locked -p keitora-service --test acceptance_t6_10_msi -- --test-threads=1 --nocapture
+
   # Its own job, and not part of `just check`: a new advisory can fail it with no
   # change in the repository, and the result depends on the npm registry. It only
   # audits: the npm license check (`just npm-licenses`) is off as a gate during the
