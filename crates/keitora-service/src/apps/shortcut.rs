@@ -29,8 +29,12 @@
 //!    up to the terminal block, which is required: a shortcut cut short is
 //!    malformed.
 //!
-//! Anything that doesn't fit is malformed, and the shortcut gives nothing.
+//! Anything that doesn't fit is malformed, and the shortcut gives nothing. So
+//! does a target longer than [`MAX_APP_ID_LEN`] bytes, which no blocklist can
+//! hold: each of its two parts is measured before it is decoded, so a small
+//! file can't grow into a much longer text (#179).
 
+use keitora_core::model::MAX_APP_ID_LEN;
 use keitora_sys::globalization::decode_ansi;
 
 /// The size of the header, which its first field must state.
@@ -86,7 +90,8 @@ const MIN_EXTRA_BLOCK_LEN: u32 = 8;
 /// The path is the `LinkInfo`'s `LocalBasePath` followed by its
 /// `CommonPathSuffix`, in their Unicode form when the `LinkInfo` has one,
 /// otherwise in the system's ANSI code page. A shortcut to a network path
-/// only, or one whose `LinkInfo` is to be ignored, records no local path.
+/// only, or one whose `LinkInfo` is to be ignored, records no local path. One
+/// longer than [`MAX_APP_ID_LEN`] bytes is `None` too.
 ///
 /// It never panics, and its work grows linearly with the size of `bytes`.
 #[must_use]
@@ -167,7 +172,7 @@ pub(super) fn parse_link(bytes: &[u8]) -> Option<Link> {
 }
 
 /// The local path a `LinkInfo` structure, `info` (its whole length), holds;
-/// `None` if it holds none or is malformed.
+/// `None` if it holds none, is malformed or the path is too long.
 fn local_path(info: &[u8]) -> Option<String> {
     let len = u32::try_from(info.len()).ok()?;
     let header_len = u32_at(info, 4)?;
@@ -212,23 +217,29 @@ fn local_path(info: &[u8]) -> Option<String> {
     } else {
         utf16_nul_terminated(info, offset(0x20)?)?
     };
-    let path = base + &suffix;
-    (!path.is_empty()).then_some(path)
+    // Decoded, each part may be up to three times as long as it was.
+    let len = base.len().checked_add(suffix.len())?;
+    (1..=MAX_APP_ID_LEN).contains(&len).then(|| base + &suffix)
 }
 
-/// The bytes of `bytes` from `at` up to its first NUL; `None` without one.
+/// The bytes of `bytes` from `at` up to its first NUL; `None` without one
+/// after [`MAX_APP_ID_LEN`] bytes, as text takes no fewer in UTF-8.
 fn nul_terminated(bytes: &[u8], at: usize) -> Option<&[u8]> {
     let text = bytes.get(at..)?;
-    let end = text.iter().position(|&byte| byte == 0)?;
+    let end = text
+        .iter()
+        .take(MAX_APP_ID_LEN.saturating_add(1))
+        .position(|&byte| byte == 0)?;
     text.get(..end)
 }
 
 /// The UTF-16LE text of `bytes` from `at` up to its first NUL unit; `None`
-/// without one, or if it isn't valid UTF-16.
+/// without one after [`MAX_APP_ID_LEN`] units, as each takes at least a byte
+/// in UTF-8, or if it isn't valid UTF-16.
 fn utf16_nul_terminated(bytes: &[u8], at: usize) -> Option<String> {
     let mut units = Vec::new();
     let (pairs, _) = bytes.get(at..)?.as_chunks::<2>();
-    for &pair in pairs {
+    for &pair in pairs.iter().take(MAX_APP_ID_LEN.saturating_add(1)) {
         let unit = u16::from_le_bytes(pair);
         if unit == 0 {
             return String::from_utf16(&units).ok();
