@@ -52,7 +52,7 @@ Copy `target\msi\keitora-<version>-x64.msi` to `C:\KeitoraTest\` and install it,
 msiexec /i C:\KeitoraTest\keitora-<version>-x64.msi /l*v C:\KeitoraTest\install.log
 ```
 
-It installs in `C:\Program Files\Keitora`, registers and starts the service, and registers the host under `HKLM` ([ADR-0035](adr/0035-msi-with-wix-and-the-service-s-own-custom-actions.md)). An existing `%ProgramData%\Keitora` that the service would refuse or that other accounts may change, such as one a console run left, is moved to `%ProgramData%\Keitora.moved-<digits>`; one of an earlier installation is kept, so delete it first for a clean start. Check:
+It installs in `C:\Program Files\Keitora`, registers and starts the service, and registers the host under `HKLM` ([ADR-0035](adr/0035-msi-with-wix-and-the-service-s-own-custom-actions.md)). An existing `%ProgramData%\Keitora` that the service would refuse or that other accounts may change, such as one a console run left, is moved to `%ProgramData%\Keitora.moved-<digits>`; the event log `Application` then has an error of the source `Keitora` with the new name. One of an earlier installation is kept, also if an administrator opened it with Explorer's **Continue** button, so delete it first for a clean start. Check:
 
 - `sc.exe qc Keitora` shows `START_TYPE : 2 AUTO_START` and `SERVICE_START_NAME : LocalSystem`.
 - `sc.exe qfailure Keitora` shows `RESET_PERIOD (in seconds) : 86400` and `RESTART -- Delay = 1000 milliseconds`, then `5000`, then `30000`; `sc.exe qfailureflag Keitora` shows `TRUE`. The service sets these itself at every start ([ADR-0031](adr/0031-service-asserts-its-own-start-and-recovery.md)).
@@ -600,10 +600,10 @@ Expected: step 1 is closed at once, with no grace. Steps 2 and 3 aren't identifi
 From [#274](https://github.com/CornelioDev/keitora/issues/274) (T-5.1 review L2). Step 1 is **defended** (T-6.10); the rest is an **accepted limitation**, open issue.
 
 1. During a website session, with the extension active in Edge's profile: try to add a profile from the profile menu, and look at `edge://policy`. If Edge already had another profile without the extension, open `https://example.com` in it. Do the same in Chrome and Brave if they are installed.
-2. With that Edge still open, start another with a new profile folder: `& "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe" --user-data-dir=C:\KeitoraTest\p2 https://example.com`; close it, then the same with `--disable-extensions` added.
+2. With that Edge still open, start another with a new profile folder: `& "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe" --user-data-dir=C:\KeitoraTest\p2 https://example.com`; close it, then the same with `--disable-extensions` added. Then start it with `--profile-directory=zq-new` instead of `--user-data-dir`, and note whether it opens a new profile.
 3. Close every Edge window and run step 2's commands again, with no other Edge open.
 
-Expected: in step 1 no profile can be added, and `edge://policy` shows `BrowserAddProfileEnabled` = 0 (`BrowserAddPersonEnabled` in Chrome and Brave). In a profile that was already there, and in step 2, there is no extension, and the first profile's active extension keeps Edge open, so the site loads. In step 3 no Edge has an active extension, so each is closed about 15 s after it starts.
+Expected: in step 1 no profile can be added, and `edge://policy` shows `BrowserAddProfileEnabled` = 0 (`BrowserAddPersonEnabled` in Chrome and Brave). In a profile that was already there, and in step 2, there is no extension, and the first profile's active extension keeps Edge open, so the site loads. Whether `--profile-directory` creates a profile while adding one is forbidden is **not verified**. In step 3 no Edge has an active extension, so each is closed about 15 s after it starts.
 
 ### SM-36 Chromium-based builds and other channels
 
