@@ -16,9 +16,9 @@ The first version runs on Windows 10 and 11. It's built in seven stages, in this
 | ✅ | **Desktop app** | The timer, your blocklists, settings and history, a tray icon and notifications, in English and Spanish. |
 | ✅ | **Website blocking** | An extension for Chrome, Edge and Brave that shows a block page instead of distracting sites; other browsers are closed during a session that blocks sites. |
 | ✅ | **Strict mode, hardened** | A strict session that holds up against closing the app, ending it from Task Manager or changing the clock, and a checklist of ways around it that we test by hand. |
-| 🚧 | **Installer and first release** | A signed installer that refuses to uninstall during a strict session, the extension in the Chrome and Edge stores, and a user guide. |
+| 🚧 | **Installer and first release** | An installer that refuses to uninstall during a strict session, and a user guide. A signed installer and the extension in the Chrome and Edge stores come after the first beta. |
 
-The first releases will be betas. A stable release only comes after an independent, human security review.
+The first releases will be betas. The first one won't be signed, so Windows will warn about an unknown publisher, and you'll load the extension by hand. A stable release only comes after an independent, human security review.
 
 ## After version 1
 
