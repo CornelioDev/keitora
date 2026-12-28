@@ -10,6 +10,12 @@
 //! keitora-service --clean-uninstall             run by the MSI when Keitora is uninstalled
 //! ```
 
+// Release builds use the Windows GUI subsystem, so Windows never gives them a
+// console. The MSI runs this program as `SYSTEM`, and a console window of a
+// `SYSTEM` process on the user's desktop is a way to run programs as `SYSTEM`
+// (ADR-0035). Debug builds keep the console, for `--console`. Messages still
+// reach a redirected stderr; `just msi` checks the subsystem of what it packages.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #![forbid(unsafe_code)]
 
 use std::process::ExitCode;

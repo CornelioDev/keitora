@@ -12,14 +12,15 @@
 //!
 //! The user's data stays where it is on uninstall. Windows Installer keeps
 //! nothing of what these modes print, so they also write to the service's log
-//! files, once there is a data folder that can be trusted with them.
+//! files, once there is a data folder that can be trusted with them. They have
+//! no console to show it in either: release builds use the GUI subsystem, so
+//! that no window of a `SYSTEM` process opens on the user's desktop.
 
 use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use keitora_sys::console::leave_console;
 use keitora_sys::file_system::rename_without_replacing;
 use keitora_sys::group_policy::refresh_machine_policy;
 
@@ -84,6 +85,9 @@ pub enum PrepareError {
 /// [`PrepareError`] if something can't be renamed, created or secured, as when
 /// a program holds the folder open or its DACL shuts everyone out. What was
 /// there is then left as it was, for an administrator to deal with.
+///
+/// It can also wait without a limit: a program that holds an opportunistic
+/// lock on what it opens can keep it waiting (#286).
 pub fn prepare_data_dir(data_dir: &Path) -> Result<Prepared, PrepareError> {
     let mut moved: Option<PathBuf> = None;
     for _ in 0..ATTEMPTS {
@@ -212,10 +216,6 @@ pub fn run_clean_uninstall(dll_search_restricted: io::Result<()>) -> ExitCode {
     if let Err(error) = dll_search_restricted {
         return refuse_to_run(&error);
     }
-    // Refreshing Group Policy can take seconds, and Windows Installer may show
-    // the console of a program that runs as `SYSTEM` on the user's desktop.
-    // An error means there is none.
-    let _ = leave_console();
     let _logs = match log_folder() {
         Ok(logs) => logging::init(&logs),
         Err(error) => logging::init_without_files(&error),

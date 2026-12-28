@@ -9,7 +9,12 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
-import { environmentProblems, fillManifest, msiVersion } from "./build-msi.mjs";
+import {
+  environmentProblems,
+  fillManifest,
+  msiVersion,
+  requireGuiSubsystem,
+} from "./build-msi.mjs";
 
 const ID = "abcdefghijklmnopabcdefghijklmnop";
 const VALID = { KEITORA_CHROME_EXTENSION_ID: ID, KEITORA_EDGE_EXTENSION_ID: ID };
@@ -44,6 +49,19 @@ test("the MSI's version drops a pre-release suffix", () => {
   for (const version of ["", "1.2", "1.2.3.4", "256.0.0", "0.256.0", "0.0.65536", "v1.2.3"]) {
     assert.throws(() => msiVersion(version), undefined, version);
   }
+});
+
+test("only a program with the GUI subsystem is packaged as the service", () => {
+  const program = (subsystem, signature = "PE\0\0") => {
+    const exe = Buffer.alloc(0x200);
+    exe.writeUInt32LE(0x80, 0x3c);
+    exe.write(signature, 0x80, "latin1");
+    exe.writeUInt16LE(subsystem, 0x80 + 24 + 68);
+    return exe;
+  };
+  requireGuiSubsystem(program(2));
+  assert.throws(() => requireGuiSubsystem(program(3)), /not 3/);
+  assert.throws(() => requireGuiSubsystem(program(2, "MZ")), /isn't a PE file/);
 });
 
 test("the templates of installer/nmh hold the id once, and filling them leaves JSON", () => {

@@ -90,6 +90,23 @@ export function fillManifest(template, id) {
   return parts.join(id);
 }
 
+/**
+ * Throws unless the program `exe`, the bytes of a PE file, has the GUI subsystem (2). The MSI
+ * runs the service program as SYSTEM, which must never open a console window on the user's
+ * desktop (ADR-0035).
+ */
+export function requireGuiSubsystem(exe) {
+  const header = exe.readUInt32LE(0x3c);
+  if (exe.toString("latin1", header, header + 4) !== "PE\0\0") {
+    throw new Error("The service program isn't a PE file.");
+  }
+  // The signature and the file header take 24 bytes; Subsystem is at 68 in the optional header.
+  const subsystem = exe.readUInt16LE(header + 24 + 68);
+  if (subsystem !== 2) {
+    throw new Error(`The service program must have the GUI subsystem (2), not ${subsystem}.`);
+  }
+}
+
 /** Runs a program with its output shown, or returned with `capture`; throws if it fails. */
 function run(program, args, { cwd = REPOSITORY_ROOT, capture = false } = {}) {
   const result = spawnSync(program, args, {
@@ -116,11 +133,13 @@ function build() {
     }),
   );
   const { version } = metadata.packages.find(({ name }) => name === "keitora-service");
+  const programs = join(metadata.target_directory, "release");
 
   const output = join(REPOSITORY_ROOT, "target", "msi");
   const work = join(output, "build");
   // Nothing from an earlier build can end up in this one, nor pass for it if it fails.
   rmSync(output, { recursive: true, force: true });
+  requireGuiSubsystem(readFileSync(join(programs, "keitora-service.exe")));
   mkdirSync(work, { recursive: true });
   for (const { file, variable } of MANIFESTS) {
     const template = readFileSync(join(INSTALLER, "nmh", file), "utf8");
@@ -134,7 +153,7 @@ function build() {
   const variables = {
     Version: msiVersion(version),
     Root: REPOSITORY_ROOT.replace(/\\$/, ""),
-    Programs: join(metadata.target_directory, "release"),
+    Programs: programs,
     Manifests: work,
   };
   run(
