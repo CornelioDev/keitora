@@ -5,13 +5,16 @@
 //! ```text
 //! keitora-service                               service mode (started by the SCM)
 //! keitora-service --console [--data-dir <DIR>]  console mode (development builds only)
+//! keitora-service --prepare-install             run by the MSI before the service starts
+//! keitora-service --clean-uninstall             run by the MSI when Keitora is uninstalled
 //! ```
 //!
 //! Anything else is rejected before anything is written to disk. Console
 //! mode exists only in builds with debug assertions (the `dev` and `test`
 //! profiles): a release build rejects `--console` like any unknown argument,
 //! so the installed service can't be started in a mode meant for development
-//! (F0 security review, L9).
+//! (F0 security review, L9). The installer's two modes ([`crate::setup`]) exist
+//! in every build, and take no other argument.
 
 use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
@@ -20,6 +23,10 @@ use std::path::PathBuf;
 const CONSOLE: &str = "--console";
 /// The option that moves the data folder; it takes a value.
 const DATA_DIR: &str = "--data-dir";
+/// The option that prepares the data folder for the service.
+const PREPARE_INSTALL: &str = "--prepare-install";
+/// The option that takes back what the service changed in the registry.
+const CLEAN_UNINSTALL: &str = "--clean-uninstall";
 
 /// Whether this build has console mode: only builds with debug assertions.
 pub const CONSOLE_MODE_AVAILABLE: bool = cfg!(debug_assertions);
@@ -35,6 +42,12 @@ pub enum Mode {
         /// `%LOCALAPPDATA%\Keitora-dev`.
         data_dir: Option<PathBuf>,
     },
+    /// `--prepare-install`: prepare the data folder and exit
+    /// ([`crate::setup::run_prepare_install`]).
+    PrepareInstall,
+    /// `--clean-uninstall`: clean the browser policies and exit
+    /// ([`crate::setup::run_clean_uninstall`]).
+    CleanUninstall,
 }
 
 /// Why a command line was rejected.
@@ -54,6 +67,9 @@ pub enum CliError {
     /// `%ProgramData%\Keitora`.
     #[error("`{DATA_DIR}` can only be used together with `{CONSOLE}`")]
     DataDirWithoutConsole,
+    /// One of the installer's options together with any other argument.
+    #[error("`{0}` takes no other argument")]
+    NotAlone(&'static str),
 }
 
 /// How to use the binary, for the message that follows a [`CliError`].
@@ -61,7 +77,11 @@ pub enum CliError {
 pub fn usage(console_mode_available: bool) -> String {
     let mut usage = String::from(
         "usage:\n  keitora-service                               \
-         run as a Windows service (started by the Service Control Manager)",
+         run as a Windows service (started by the Service Control Manager)\n  \
+         keitora-service --prepare-install             \
+         prepare the data folder (run by the installer)\n  \
+         keitora-service --clean-uninstall             \
+         restore the browser policies (run by the uninstaller)",
     );
     if console_mode_available {
         usage.push_str(
@@ -81,12 +101,26 @@ pub fn usage(console_mode_available: bool) -> String {
 /// # Errors
 ///
 /// Returns a [`CliError`] for an unknown option, a positional argument,
-/// `--data-dir` without `--console`, `--data-dir` without a value, and an
-/// option given twice.
+/// `--data-dir` without `--console`, `--data-dir` without a value, an
+/// option given twice, and one of the installer's options with any other
+/// argument.
 pub fn parse<I>(args: I, console_mode_available: bool) -> Result<Mode, CliError>
 where
     I: IntoIterator<Item = OsString>,
 {
+    let args: Vec<OsString> = args.into_iter().collect();
+    for (option, mode) in [
+        (PREPARE_INSTALL, Mode::PrepareInstall),
+        (CLEAN_UNINSTALL, Mode::CleanUninstall),
+    ] {
+        if args.iter().any(|arg| arg == OsStr::new(option)) {
+            return if args.len() == 1 {
+                Ok(mode)
+            } else {
+                Err(CliError::NotAlone(option))
+            };
+        }
+    }
     let mut console = false;
     let mut data_dir: Option<PathBuf> = None;
     let mut args = args.into_iter();
@@ -209,6 +243,18 @@ mod tests {
         assert_eq!(
             parse_strs(&["--data-dir", "x", "--console"], false),
             Err(CliError::Unknown("--data-dir".into()))
+        );
+    }
+
+    #[test]
+    fn the_installer_s_options_stand_alone() {
+        assert_eq!(
+            parse_strs(&["--console", "--prepare-install"], true),
+            Err(CliError::NotAlone("--prepare-install"))
+        );
+        assert_eq!(
+            parse_strs(&["--clean-uninstall", "extra"], false),
+            Err(CliError::NotAlone("--clean-uninstall"))
         );
     }
 

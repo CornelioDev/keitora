@@ -8,8 +8,8 @@
 //! whatever installed the service, and whatever an administrator changed
 //! since, the next start puts back:
 //!
-//! - start type Automatic, not delayed, so that the service runs before
-//!   any user can sign in;
+//! - start type Automatic, not delayed, so that the service starts as
+//!   early as possible at boot;
 //! - a restart 1 s after the first failure, 5 s after the second and 30 s
 //!   after every later one, the count reset after a day without failures,
 //!   with no reboot message and no command;

@@ -6,6 +6,8 @@
 //! ```text
 //! keitora-service                               service mode (started by the SCM)
 //! keitora-service --console [--data-dir <DIR>]  console mode (development builds only)
+//! keitora-service --prepare-install             run by the MSI before the service starts
+//! keitora-service --clean-uninstall             run by the MSI when Keitora is uninstalled
 //! ```
 
 #![forbid(unsafe_code)]
@@ -13,7 +15,7 @@
 use std::process::ExitCode;
 
 use keitora_service::cli::{self, CONSOLE_MODE_AVAILABLE, Mode};
-use keitora_service::{console, error_chain, print_error, service};
+use keitora_service::{console, error_chain, print_error, service, setup};
 
 /// The exit code of a rejected command line.
 const USAGE_ERROR: u8 = 2;
@@ -22,8 +24,8 @@ fn main() -> ExitCode {
     // First of all, before anything can load a DLL by name: the process runs
     // as SYSTEM, so DLLs come from System32 only, never from the folder of
     // the executable, the working folder or PATH (F0 security review, L10).
-    // If it failed, both modes refuse to run, once they can say why: console
-    // mode at once, on stderr; service mode once the SCM has connected and
+    // If it failed, every mode refuses to run, once they can say why: console
+    // mode and the installer's at once, on stderr; service mode once the SCM has connected and
     // logging is set up.
     let dll_search_restricted = keitora_sys::library_loader::restrict_dll_search_to_system32();
 
@@ -37,6 +39,8 @@ fn main() -> ExitCode {
 
     match mode {
         Mode::Console { data_dir } => console::run(data_dir, dll_search_restricted),
+        Mode::PrepareInstall => setup::run_prepare_install(dll_search_restricted),
+        Mode::CleanUninstall => setup::run_clean_uninstall(dll_search_restricted),
         Mode::Service => match service::run(dll_search_restricted) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
