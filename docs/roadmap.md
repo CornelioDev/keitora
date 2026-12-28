@@ -178,6 +178,8 @@ MVP phases: **F0 → F6**. Later: **F7 → F9**.
   - Install the service as Automatic, not delayed-start, so that it opens the store as early as possible at boot, before a user can hold a lock on it (T-2.7 security review, M2; [threat model](threat-model.md)).
 - [x] **T-5.5** Uninstall guard: the MSI queries the service and aborts while a strict session is active.
   - Depends on: T-6.1. Moved from F5 at its close, because it needs the MSI (2026-12-24).
+- [~] **T-6.9** Service fixes before the first beta: register the service for Safe Mode (#297), refuse a stop request during a strict session (#298), close Resource Monitor with the system tools setting (#299), cap shortcut targets (#179), bound the log files (#191).
+  - Depends on: T-6.1, T-5.5. Added 2026-12-28 and run before T-6.2, which waits for SignPath (#256).
 - [ ] **T-6.2** Code signing for binaries and MSI (e.g. SignPath Foundation's free program for open-source projects).
 - [ ] **T-6.3** Publish the extension to the Chrome Web Store and Edge Add-ons (required for `ExtensionInstallForcelist`).
 - [ ] **T-6.4** UI updates with `tauri-plugin-updater`; the service updates through the MSI.
