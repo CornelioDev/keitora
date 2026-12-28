@@ -12,6 +12,9 @@
 //! - `keitora-service --clean-uninstall`, once the service has stopped and
 //!   before its files go: [`clean_browser_policies`] leaves no browser policy
 //!   behind. If it fails, the uninstallation goes on. An upgrade never runs it.
+//!   The MSI also runs it when it rolls back a new installation that had got as
+//!   far as starting the service (#309). It does nothing while a strict session
+//!   is active, whose service refuses to stop.
 //!
 //! The MSI runs the last two from a copy of the program inside itself, which
 //! Windows Installer puts in its own folder, so that a missing installed one
@@ -276,8 +279,8 @@ fn check_uninstall(root: &PolicyRoot) -> Result<(), String> {
     }
 }
 
-/// `--clean-uninstall`: [`clean_browser_policies`] on the machine's policies.
-/// `dll_search_restricted` is as in [`run_prepare_install`].
+/// `--clean-uninstall`: [`clean_browser_policies`] on the machine's policies,
+/// unless a strict session is active. `dll_search_restricted` is as in [`run_prepare_install`].
 pub fn run_clean_uninstall(dll_search_restricted: io::Result<()>) -> ExitCode {
     if let Err(error) = dll_search_restricted {
         return refuse_to_run(&error);
@@ -286,19 +289,24 @@ pub fn run_clean_uninstall(dll_search_restricted: io::Result<()>) -> ExitCode {
         Ok(logs) => logging::init(&logs),
         Err(error) => logging::init_without_files(&error),
     };
-    match clean_browser_policies(&PolicyRoot::local_machine()) {
+    match clean_unless_strict(&PolicyRoot::local_machine()) {
         Ok(()) => {
             tracing::info!("uninstaller: the browser policies are as they were before Keitora");
             ExitCode::SUCCESS
         }
-        Err(error) => {
-            tracing::error!(
-                "uninstaller: couldn't clean every browser policy: {}",
-                error_chain(&error)
-            );
+        Err(reason) => {
+            tracing::error!("uninstaller: couldn't clean every browser policy: {reason}");
             ExitCode::FAILURE
         }
     }
+}
+
+/// [`clean_browser_policies`], unless the uninstall guard under `root` says that
+/// a strict session is active (#316). Its service refuses to stop, so it still
+/// needs the policies and the guard, and takes them back itself at the end.
+fn clean_unless_strict(root: &PolicyRoot) -> Result<(), String> {
+    check_uninstall(root)?;
+    clean_browser_policies(root).map_err(|error| error_chain(&error))
 }
 
 /// The service's `logs` folder, if its data folder exists and can be trusted.
@@ -325,6 +333,8 @@ fn refuse_to_run(error: &io::Error) -> ExitCode {
 mod tests {
     use std::fs;
     use std::process::Command;
+
+    use keitora_sys::registry::{Hive, delete_tree};
 
     use super::*;
 
@@ -400,6 +410,31 @@ mod tests {
             "{error}"
         );
         assert!(!sandbox.0.join("missing").exists());
+    }
+
+    #[test]
+    fn nothing_is_cleaned_while_a_strict_session_is_active() {
+        let subkey = format!(r"Software\Keitora-test\t6-10-guard-{}", std::process::id());
+        let root = PolicyRoot::current_user(&subkey).expect("no empty part");
+        let policies = BrowserPolicies::new(root.clone());
+        let guard = UninstallGuard::new(root.clone());
+        policies.apply().expect("sets the policies");
+        guard.publish(true).expect("sets the guard");
+
+        let refused = clean_unless_strict(&root);
+        let kept = guard.is_published().expect("reads the guard");
+        // Nothing left to set means that they are all still there.
+        let changed = policies.apply_counted().changed;
+        guard.publish(false).expect("removes the guard");
+        let cleaned = clean_unless_strict(&root);
+        let restored = policies.apply_counted().changed;
+        let _ = delete_tree(Hive::CurrentUser, &subkey);
+
+        assert_eq!(refused, Err("a strict session is active".to_owned()));
+        assert!(kept, "the guard stays");
+        assert_eq!(changed, 0, "and so do the policies");
+        assert_eq!(cleaned, Ok(()));
+        assert_ne!(restored, 0, "without the guard they are taken back");
     }
 
     #[test]
