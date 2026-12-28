@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The folder where the service keeps its files: `%ProgramData%\Keitora` in
-//! service mode; in console mode, the one given with `--data-dir`, or else
+//! The folder where the service keeps its files: `Keitora` in Windows'
+//! ProgramData folder (`%ProgramData%\Keitora`) in service mode; in console mode, the one given with `--data-dir`, or else
 //! `%LOCALAPPDATA%\Keitora-dev`.
 //!
 //! # Who may use the data folder (T-5.3, ADR-0032)
@@ -27,8 +27,9 @@
 //!   place; or a folder another account owns, which could change its DACL
 //!   back at any time. The service doesn't take over a folder a user owns
 //!   (#190), such as one a console run created: an administrator decides.
-//!   The service then logs to stderr only and runs without its engine. The
-//!   installer moves such a folder aside first ([`crate::setup`], T-6.1).
+//!   The service then says why in Windows' event log (#285), logs to stderr
+//!   only and runs without its engine. The installer moves such a folder aside
+//!   first ([`crate::setup`], T-6.1).
 //!
 //! The files the folder hands down pass the store's file check
 //! ([`crate::store::check_security`], #177): no account but `SYSTEM` and
@@ -47,12 +48,10 @@ use std::os::windows::io::AsHandle as _;
 use std::path::{Path, PathBuf};
 
 use keitora_sys::file_system::{ItselfAccess, create_directory, file_information, open_itself};
+use keitora_sys::known_folder::program_data;
 use keitora_sys::security::{SecurityDescriptor, handle_file_security, set_dacl};
 
 use crate::store::is_admin_account;
-
-/// The environment variable that names `%ProgramData%`.
-const PROGRAM_DATA: &str = "ProgramData";
 
 /// The name of the service's folder inside `%ProgramData%`.
 const FOLDER_NAME: &str = "Keitora";
@@ -151,31 +150,32 @@ impl DataDirRefused {
     }
 }
 
-/// Why a default data folder can't be found. Each variant holds the name of
-/// the environment variable it was read from.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+/// Why a default data folder can't be found.
+#[derive(Debug, thiserror::Error)]
 pub enum DataDirError {
-    /// The environment variable isn't set.
+    /// Windows didn't say where its ProgramData folder is.
+    #[error("couldn't find Windows' ProgramData folder")]
+    ProgramData(#[source] io::Error),
+    /// The environment variable of this name isn't set.
     #[error("the {0} environment variable isn't set")]
     NotSet(&'static str),
-    /// The environment variable isn't an absolute path, so the folder would
+    /// The environment variable of this name isn't an absolute path, so the folder would
     /// depend on the working directory.
     #[error("the {0} environment variable isn't an absolute path")]
     NotAbsolute(&'static str),
 }
 
-/// `%ProgramData%\Keitora`, the service's data folder, read from the
-/// `ProgramData` environment variable.
-///
-/// A service's environment comes from the system's, which only an
-/// administrator can change.
+/// `%ProgramData%\Keitora`, the service's data folder. Windows says where
+/// ProgramData is ([`program_data`]), not the environment variable: the MSI's
+/// custom actions also ask, and a user may have a say in their environment
+/// (#310).
 ///
 /// # Errors
 ///
-/// Returns a [`DataDirError`] if the variable isn't set or isn't an absolute
-/// path.
+/// [`DataDirError::ProgramData`] if Windows doesn't say.
 pub fn default_data_dir() -> Result<PathBuf, DataDirError> {
-    folder_in(PROGRAM_DATA, std::env::var_os(PROGRAM_DATA), FOLDER_NAME)
+    let parent = program_data().map_err(DataDirError::ProgramData)?;
+    Ok(parent.join(FOLDER_NAME))
 }
 
 /// `%LOCALAPPDATA%\Keitora-dev`, console mode's data folder when no
@@ -191,25 +191,17 @@ pub fn default_data_dir() -> Result<PathBuf, DataDirError> {
 /// Returns a [`DataDirError`] if the variable isn't set or isn't an absolute
 /// path. There is no fallback to another folder.
 pub fn console_data_dir() -> Result<PathBuf, DataDirError> {
-    folder_in(
-        LOCAL_APP_DATA,
-        std::env::var_os(LOCAL_APP_DATA),
-        CONSOLE_FOLDER_NAME,
-    )
+    console_folder_in(std::env::var_os(LOCAL_APP_DATA))
 }
 
-/// `<value>\<folder>`, given the `value` of the environment variable named
-/// `variable`, which must be an absolute path.
-fn folder_in(
-    variable: &'static str,
-    value: Option<OsString>,
-    folder: &str,
-) -> Result<PathBuf, DataDirError> {
-    let parent = PathBuf::from(value.ok_or(DataDirError::NotSet(variable))?);
+/// Console mode's folder, given the `value` of `LOCALAPPDATA`, which must be
+/// an absolute path.
+fn console_folder_in(value: Option<OsString>) -> Result<PathBuf, DataDirError> {
+    let parent = PathBuf::from(value.ok_or(DataDirError::NotSet(LOCAL_APP_DATA))?);
     if !parent.is_absolute() {
-        return Err(DataDirError::NotAbsolute(variable));
+        return Err(DataDirError::NotAbsolute(LOCAL_APP_DATA));
     }
-    Ok(parent.join(folder))
+    Ok(parent.join(CONSOLE_FOLDER_NAME))
 }
 
 /// The folder of log files inside `data_dir`: `<data_dir>\logs`.
@@ -401,44 +393,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_data_folder_is_keitora_inside_program_data() {
-        assert_eq!(
-            folder_in(PROGRAM_DATA, Some(r"C:\ProgramData".into()), FOLDER_NAME),
-            Ok(PathBuf::from(r"C:\ProgramData\Keitora"))
-        );
-    }
-
-    #[test]
     fn the_console_folder_is_keitora_dev_inside_local_app_data() {
         assert_eq!(
-            folder_in(
-                LOCAL_APP_DATA,
-                Some(r"C:\Users\someone\AppData\Local".into()),
-                CONSOLE_FOLDER_NAME
-            ),
-            Ok(PathBuf::from(r"C:\Users\someone\AppData\Local\Keitora-dev"))
+            console_folder_in(Some(r"C:\Users\someone\AppData\Local".into())).expect("absolute"),
+            PathBuf::from(r"C:\Users\someone\AppData\Local\Keitora-dev")
         );
     }
 
     #[test]
     fn a_missing_or_relative_variable_is_an_error_naming_it() {
-        for variable in [PROGRAM_DATA, LOCAL_APP_DATA] {
-            assert_eq!(
-                folder_in(variable, None, FOLDER_NAME),
-                Err(DataDirError::NotSet(variable))
-            );
-            for relative in ["", "ProgramData", r"\ProgramData", r"C:ProgramData"] {
-                assert_eq!(
-                    folder_in(variable, Some(relative.into()), FOLDER_NAME),
-                    Err(DataDirError::NotAbsolute(variable)),
-                    "{relative:?}"
-                );
-            }
-        }
         assert_eq!(
-            DataDirError::NotSet(LOCAL_APP_DATA).to_string(),
+            console_folder_in(None).expect_err("not set").to_string(),
             "the LOCALAPPDATA environment variable isn't set"
         );
+        for relative in ["", "AppData", r"\AppData", r"C:AppData"] {
+            assert_eq!(
+                console_folder_in(Some(relative.into()))
+                    .expect_err("relative")
+                    .to_string(),
+                "the LOCALAPPDATA environment variable isn't an absolute path",
+                "{relative:?}"
+            );
+        }
     }
 
     #[test]
