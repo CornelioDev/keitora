@@ -40,7 +40,7 @@ An installer also runs as `SYSTEM`, so whatever it runs is attack surface.
 ## Consequences
 
 - **Known limitation:** a standard user can still plant `C:\ProgramData\Keitora` with a DACL that denies everyone, or hold it open without sharing deletion. Neither can be renamed, so the installation fails and rolls back, leaving the folder for an administrator to remove. With an opportunistic lock on what they planted, they can also make the installation hang rather than fail, for as long as they hold it ([#286](https://github.com/CornelioDev/keitora/issues/286)).
-- **Known limitation:** a folder is trusted by its owner. If a user can rename an existing folder owned by `SYSTEM` or Administrators to `C:\ProgramData\Keitora`, `--prepare-install` keeps it with what it holds, and the installation can still end with a service that runs without its engine and enforces nothing. This is tracked as an issue.
+- **Known limitation:** a folder is trusted by its owner. If a user can rename an existing folder owned by `SYSTEM` or Administrators to `C:\ProgramData\Keitora`, `--prepare-install` keeps it with what it holds, and the installation can still end with a service that runs without its engine and enforces nothing. This is tracked in #308.
 - Uninstalling doesn't look at the session yet. T-5.5 adds the guard, which must run before `RemoveExistingProducts` and `StopServices`.
 - CI's `Installer` job installs and uninstalls the MSI for real. A real upgrade from one version to another is only checked in the MSI's tables, and stays for T-6.6.
 - The static C runtime gets its security fixes from the Visual Studio that builds a release, not from Windows Update.
