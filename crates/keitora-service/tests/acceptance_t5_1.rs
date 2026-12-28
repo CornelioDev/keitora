@@ -5,9 +5,9 @@
 //!
 //! While what the active session blocks includes a website, the service
 //! sets policies that close the ways around the extension (incognito,
-//! InPrivate, Brave's private and Tor windows, guest windows, developer
-//! tools, user-level native messaging hosts, Edge's reload in IE mode;
-//! #238, #266, #269), and puts back what it changed when that stops. It
+//! InPrivate, Brave's private and Tor windows, guest windows, new profiles,
+//! developer tools, user-level native messaging hosts, Edge's reload in IE mode;
+//! #238, #266, #269, #274), and puts back what it changed when that stops. It
 //! keeps the extension on the force-install list of each browser for good.
 //!
 //! # What these tests expect
@@ -62,16 +62,19 @@
 //! |---|---|---|---|
 //! | `Google\Chrome` | `IncognitoModeAvailability` | 1 | |
 //! | | `BrowserGuestModeEnabled` | 0 | |
+//! | | `BrowserAddPersonEnabled` | 0 | |
 //! | | `NativeMessagingUserLevelHosts` | 0 | |
 //! | | `DeveloperToolsAvailability` | 0 | 2 |
 //! | `Microsoft\Edge` | `InPrivateModeAvailability` | 1 | |
 //! | | `BrowserGuestModeEnabled` | 0 | |
+//! | | `BrowserAddProfileEnabled` | 0 | |
 //! | | `NativeMessagingUserLevelHosts` | 0 | |
 //! | | `DeveloperToolsAvailability` | 0 | 2 |
 //! | | `InternetExplorerIntegrationReloadInIEModeAllowed` | 0 | |
 //! | `BraveSoftware\Brave` | `IncognitoModeAvailability` | 1 | |
 //! | | `TorDisabled` | 1 | |
 //! | | `BrowserGuestModeEnabled` | 0 | |
+//! | | `BrowserAddPersonEnabled` | 0 | |
 //! | | `NativeMessagingUserLevelHosts` | 0 | |
 //! | | `DeveloperToolsAvailability` | 0 | 2 |
 //!
@@ -273,7 +276,7 @@ fn restoring_deletes_the_values_that_were_absent_and_leaves_other_policies() {
 #[test]
 fn values_that_do_not_meet_the_target_are_overwritten_then_restored() {
     let root = TestRoot::new(TASK, "not_meeting");
-    let originals: [(&'static str, &'static str, u32); 9] = [
+    let originals: [(&'static str, &'static str, u32); 11] = [
         // Forced incognito, and incognito allowed.
         (CHROME, "IncognitoModeAvailability", 2),
         (BRAVE, "IncognitoModeAvailability", 0),
@@ -284,6 +287,8 @@ fn values_that_do_not_meet_the_target_are_overwritten_then_restored() {
         (BRAVE, "DeveloperToolsAvailability", 1),
         (EDGE, "InternetExplorerIntegrationReloadInIEModeAllowed", 1),
         (BRAVE, "TorDisabled", 0),
+        (CHROME, "BrowserAddPersonEnabled", 1),
+        (EDGE, "BrowserAddProfileEnabled", 1),
     ];
     for (key, name, value) in originals {
         root.set_dword(key, name, value);

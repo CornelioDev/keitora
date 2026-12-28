@@ -161,7 +161,8 @@ fn the_installer_s_modes_take_no_other_argument() {
 #[test]
 fn the_binary_rejects_a_combined_mode_and_touches_nothing() {
     let scratch = Scratch::new(SUITE, "binary-rejects");
-    // Were it not rejected, it would prepare this folder, not the real one.
+    // Since T-6.10 the variable no longer moves the real folder (#310): what
+    // keeps this from preparing it is the rejection, which comes first.
     let program_data = scratch.folder("ProgramData");
 
     let output = Command::new(env!("CARGO_BIN_EXE_keitora-service"))
@@ -402,6 +403,17 @@ fn a_trusted_folder_is_kept_with_its_data() {
     }
     let scratch = Scratch::new(SUITE, "kept");
     let data = scratch.folder("Keitora");
+    // Nothing from the folders above, which may let others write: such a folder
+    // is moved aside since T-6.10 (#308).
+    folders::icacls(
+        &data,
+        &[
+            "/inheritance:r",
+            "/grant",
+            &format!("*{}:(OI)(CI)(F)", folders::SYSTEM),
+            &format!("*{}:(OI)(CI)(F)", folders::ADMINISTRATORS),
+        ],
+    );
     grant_users(&data, "(OI)(CI)(RX)");
     store_work_list(&data);
 

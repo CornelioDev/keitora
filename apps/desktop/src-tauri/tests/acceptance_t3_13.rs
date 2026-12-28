@@ -35,9 +35,11 @@
 //! - **LL-4** `set_launch_at_login` refuses an `enabled` that is missing,
 //!   null or not a boolean, and then never reaches the backend.
 //!   - `set_launch_at_login_refuses_a_missing_or_mistyped_enabled`
-//! - **LL-5** The app `run()` builds ([`configure`]) has
-//!   `tauri-plugin-autostart`, its real backend.
-//!   - `configure_registers_the_autostart_plugin`
+//! - **LL-5** The app `run()` builds ([`configure`]) has the real backend.
+//!   T-6.10 no longer asks for `tauri-plugin-autostart`, which writes for
+//!   every user when elevated (#225); what the backend does is tested in
+//!   `acceptance_t6_10.rs`.
+//!   - `configure_has_a_real_launch_at_login_backend`
 //! - **LL-6** A launch at login passes [`LAUNCH_AT_LOGIN_ARG`],
 //!   `--autostart`, and [`launched_at_login`] tells it from a normal launch
 //!   (exact argument, anywhere after the program), so the app starts hidden
@@ -63,7 +65,7 @@
 //!
 //! ```text
 //! /// Where Windows keeps whether it starts the app at login. The app's
-//! /// real one is tauri-plugin-autostart; tests give a fake.
+//! /// real one is its value under HKCU's Run; tests give a fake.
 //! pub trait LaunchAtLogin: Send + Sync + 'static {
 //!     fn is_enabled(&self)
 //!         -> Result<bool, Box<dyn std::error::Error + Send + Sync>>;
@@ -73,7 +75,7 @@
 //!
 //! /// What `configure` does, with `launch_at_login` behind the commands
 //! /// `get_launch_at_login` and `set_launch_at_login`. `configure` is this
-//! /// with tauri-plugin-autostart, which it registers, as the backend.
+//! /// with the real backend.
 //! pub fn configure_with<R: tauri::Runtime>(builder: tauri::Builder<R>,
 //!     config: ClientConfig, launch_at_login: impl LaunchAtLogin)
 //!     -> tauri::Builder<R>;
@@ -127,7 +129,7 @@
 //!
 //! Not covered here, left to the orchestrator's check of the real app and to
 //! review: that `run()` adds [`single_instance`] before `configure`'s
-//! plugins and passes `--autostart` to tauri-plugin-autostart; that a launch
+//! plugins; that a launch
 //! at login starts with the window hidden and a normal launch shows it; that
 //! a second launch shows the running app's window and leaves one tray icon;
 //! that the switch really adds and removes the `HKCU\…\Run` entry.
@@ -139,7 +141,6 @@
 mod mock_app;
 
 use std::error::Error;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use keitora_desktop_lib::{
@@ -150,7 +151,6 @@ use mock_app::{MockApp, unused_pipe_name};
 use serde_json::{Value, json};
 use tauri::Manager as _;
 use tauri::test::{mock_builder, mock_context, noop_assets};
-use tauri_plugin_autostart::ManagerExt as _;
 
 /// The error the commands reject with when the backend fails.
 const FAILED: &str = "launch_at_login_failed";
@@ -327,15 +327,13 @@ fn set_launch_at_login_refuses_a_missing_or_mistyped_enabled() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn configure_registers_the_autostart_plugin() {
-    let app = MockApp::without_service("autostart-plugin");
-    // Only looks the plugin's state up: nothing reads or writes the registry.
-    let registered = catch_unwind(AssertUnwindSafe(|| {
-        let _ = app.handle().autolaunch();
-    }));
+fn configure_has_a_real_launch_at_login_backend() {
+    let app = MockApp::without_service("real-backend");
+    // Only reads this user's setting, whatever it is.
+    let answer = get(&app);
     assert!(
-        registered.is_ok(),
-        "the app built by `configure` has tauri-plugin-autostart"
+        matches!(answer, Ok(Value::Bool(_))),
+        "the app built by `configure` reads the setting from Windows: {answer:?}"
     );
 }
 

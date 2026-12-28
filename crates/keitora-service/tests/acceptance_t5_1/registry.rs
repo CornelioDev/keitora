@@ -33,19 +33,22 @@ pub(crate) const RECORD: &str = r"SOFTWARE\Keitora\BrowserPolicies";
 pub(crate) const FORCELIST: &str = "ExtensionInstallForcelist";
 
 /// Every session value: its key, its name, and what the service sets it to.
-pub(crate) const SESSION_VALUES: [(&str, &str, u32); 14] = [
+pub(crate) const SESSION_VALUES: [(&str, &str, u32); 17] = [
     (CHROME, "IncognitoModeAvailability", 1),
     (CHROME, "BrowserGuestModeEnabled", 0),
+    (CHROME, "BrowserAddPersonEnabled", 0),
     (CHROME, "NativeMessagingUserLevelHosts", 0),
     (CHROME, "DeveloperToolsAvailability", 0),
     (EDGE, "InPrivateModeAvailability", 1),
     (EDGE, "BrowserGuestModeEnabled", 0),
+    (EDGE, "BrowserAddProfileEnabled", 0),
     (EDGE, "NativeMessagingUserLevelHosts", 0),
     (EDGE, "DeveloperToolsAvailability", 0),
     (EDGE, "InternetExplorerIntegrationReloadInIEModeAllowed", 0),
     (BRAVE, "IncognitoModeAvailability", 1),
     (BRAVE, "TorDisabled", 1),
     (BRAVE, "BrowserGuestModeEnabled", 0),
+    (BRAVE, "BrowserAddPersonEnabled", 0),
     (BRAVE, "NativeMessagingUserLevelHosts", 0),
     (BRAVE, "DeveloperToolsAvailability", 0),
 ];
