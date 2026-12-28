@@ -149,6 +149,23 @@
           Vital="yes"
         />
         <ServiceControl Id="ControlService" Name="Keitora" Start="install" Stop="both" Remove="uninstall" Wait="yes" />
+        <!--
+          Windows starts the service in Safe Mode too, with and without
+          networking (ADR-0037). The service sets both again at every start
+          (keitora_service::safe_boot).
+        -->
+        <RegistryValue
+          Root="HKLM"
+          Key="SYSTEM\CurrentControlSet\Control\SafeBoot\Minimal\Keitora"
+          Type="string"
+          Value="Service"
+        />
+        <RegistryValue
+          Root="HKLM"
+          Key="SYSTEM\CurrentControlSet\Control\SafeBoot\Network\Keitora"
+          Type="string"
+          Value="Service"
+        />
       </Component>
 
       <Component Id="NativeMessagingHost">
@@ -187,9 +204,14 @@
     </ComponentGroup>
 
     <!--
-      Both run the installed service program as SYSTEM (keitora_service::setup).
+      All three run the service program as SYSTEM (keitora_service::setup).
       Nothing else runs code: no DLL, no script and no WiX extension.
+
+      Those that run when Keitora is already installed use a copy of it inside
+      the MSI: if the installed one is missing, as when an antivirus takes it
+      away, Keitora can still be repaired and uninstalled.
     -->
+    <Binary Id="ServiceProgram" SourceFile="$(Programs)\keitora-service.exe" />
     <CustomAction
       Id="PrepareInstall"
       FileRef="ServiceExe"
@@ -199,8 +221,16 @@
       Return="check"
     />
     <CustomAction
+      Id="CheckUninstall"
+      BinaryRef="ServiceProgram"
+      ExeCommand="--check-uninstall"
+      Execute="deferred"
+      Impersonate="no"
+      Return="check"
+    />
+    <CustomAction
       Id="CleanUninstall"
-      FileRef="ServiceExe"
+      BinaryRef="ServiceProgram"
       ExeCommand="--clean-uninstall"
       Execute="deferred"
       Impersonate="no"
@@ -208,10 +238,17 @@
     />
     <InstallExecuteSequence>
       <!--
-        A new installation or an upgrade, but not a repair, so a repair runs no
-        program of ours as SYSTEM; the service checks its folder at every start.
+        A new installation or an upgrade, but not a repair: the service checks
+        its folder at every start.
       -->
       <Custom Action="PrepareInstall" After="InstallFiles" Condition="NOT Installed" />
+      <!--
+        The uninstall guard again, right before the service stops: a strict
+        session may have started since the launch condition, as while a dialog
+        waited (ADR-0037). If it fails, everything is rolled back. In an upgrade
+        the old version's own removal runs it.
+      -->
+      <Custom Action="CheckUninstall" Before="StopServices" Condition="Installed" />
       <!-- The user uninstalls Keitora; a newer version replacing this one doesn't count. -->
       <Custom
         Action="CleanUninstall"
