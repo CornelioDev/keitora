@@ -191,7 +191,7 @@ MVP phases: **F0 → F6**. Later: **F7 → F9**.
   - The SVG sources are in `docs/assets/brand/`, with a simpler drawing for the smallest sizes, readable on light and dark taskbars.
   - Added 2026-12-29 and run before T-6.6, because it changes the MSI and the extension that T-6.6 tests.
 - [~] **T-6.13** Block page: go back to the site when nothing blocks it any more, and say what is true until then.
-  - When the session ends or is stopped, or a break that doesn't block starts, a block page open in a tab opens the site again by itself, by its scheme and host only (the page never knows the path). It does so only once the browser's blocking rules are gone, so that the site isn't blocked again.
+  - When the session ends or is stopped, or a break that doesn't block starts, a block page open in a tab goes back by itself to the exact page that was blocked, or to the home page of the site if the extension no longer remembers it. The address stays in the memory of the extension, never in the address of the block page, which any website could forge (exact page: decided by the maintainer on 2026-12-29). It does so only once the browser's blocking rules are gone, so that the site isn't blocked again.
   - It never goes back while the session still blocks (paused, strict, or a break with **Keep blocking during breaks**), nor when Keitora can't be reached or the state is unknown.
   - The page doesn't say that a site is blocked when it isn't: during a break it said that it still was, and with no session its heading did.
   - Also the extension's build copies only Keitora's own icon files (#337).
