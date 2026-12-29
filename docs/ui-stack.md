@@ -102,6 +102,8 @@ The desktop app, its tray, the MSI and the extension share one icon, with a draw
 
 `just icons` turns them into the files in `apps/desktop/src-tauri/icons/` and `extension/src/icons/`. Edit the drawings, never those files, and commit both.
 
+The window and the tray always use the 32 px image, because Tauri takes the first one of `icon.ico`: where Windows needs 16 px there, it shrinks that one instead of using the 16 px drawing.
+
 ## Window
 
 - Default 960 × 640, minimum 780 × 560.
