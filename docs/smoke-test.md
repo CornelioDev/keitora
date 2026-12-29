@@ -53,7 +53,7 @@ These steps are for VirtualBox 7.2, with a local administrator `KeitoraAdmin`, t
 
 A release's two files are `keitora-<version>-x64.msi` and `keitora-extension-<version>.zip`. Before the release is published, they are the artifact `release` of a run of the [`Release` workflow](https://github.com/CornelioDev/keitora/actions/workflows/release.yml).
 
-For the first beta, use [run 52560707714](https://github.com/CornelioDev/keitora/actions/runs/52560707714), whose files have the version `0.0.0`. The artifact is there until 2027-03-29, and downloading it needs a GitHub account. It is a dry run, so part of the guide's [Download and check](user-guide.md#download-and-check) can't be done with it:
+For the first beta, use the manual run that [#99](https://github.com/CornelioDev/keitora/issues/99) names. It must be later than the last change to the programs, the installer or the extension, such as the new icons ([#336](https://github.com/CornelioDev/keitora/issues/336)): results of older files don't count. Its files have the version `0.0.0`, its artifact is kept for 90 days, and downloading it needs a GitHub account. It is a dry run, so part of the guide's [Download and check](user-guide.md#download-and-check) can't be done with it:
 
 | The guide's step                                       | With a dry run                                                                    |
 | ------------------------------------------------------ | --------------------------------------------------------------------------------- |
@@ -151,7 +151,7 @@ Proves that a session blocks a site and an app. 20 min. Leaves the snapshot `ins
 
 1. Follow [Your first session](user-guide.md#your-first-session), with `youtube.com` as the site, any installed app you can open, and a focus of 5 minutes.
 2. During it, open the site in the three browsers, then the app. Wait a minute with the browsers open. Try **Pause**, **Resume** and **Stop**.
-3. Prepare the strict cases: follow [Accounts](strict-mode-tests.md#accounts) and [The blocklist and the preset](strict-mode-tests.md#the-blocklist-and-the-preset) of strict-mode-tests.md. If Windows isn't in English, use `-SID S-1-5-32-545` instead of `-Group Users`.
+3. Prepare the strict cases: follow [Accounts](strict-mode-tests.md#accounts) and [The blocklist and the preset](strict-mode-tests.md#the-blocklist-and-the-preset) of strict-mode-tests.md.
 4. Shut down and take the snapshot `installed`.
 
 Expected: each browser shows Keitora's page, which says that the site is blocked, and stays open. The app closes at once, and **Blocked attempts** counts it. **Stop** ends the session, and the site opens again.
@@ -515,7 +515,7 @@ Every `SM-xx` that no case above uses. About half a day. Its [table of sessions]
 Paste this in the issue, once per Windows version. The result is `pass`, `fail` or `skipped`, with what you saw when it isn't `pass`, and in the cases that ask you to write something down.
 
 ```markdown
-**Files:** run 52560707714 (0.0.0) · **Windows:** <winver> · **Smart App Control:** <on, off or evaluation>
+**Files:** run <number> (0.0.0) · **Windows:** <winver> · **Smart App Control:** <on, off or evaluation>
 **Browsers:** Edge <version>, Chrome <version>, Brave <version> · **Date:** <date> · **By:** <name>
 
 | Case                                         | Result | Notes |

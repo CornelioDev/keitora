@@ -25,7 +25,7 @@ Two local accounts:
 
   ```powershell
   New-LocalUser KeitoraStd -Password (Read-Host -AsSecureString 'Password')
-  Add-LocalGroupMember -Group Users -Member KeitoraStd
+  Add-LocalGroupMember -SID S-1-5-32-545 -Member KeitoraStd  # Users, in any language
   ```
 
 ### The files
