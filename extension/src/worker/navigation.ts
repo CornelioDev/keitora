@@ -28,6 +28,11 @@
 // new list restarts it, `null` stops it. It is a plain `setInterval`, with
 // no `alarms` permission, since the open native messaging port keeps the
 // worker alive while a session is followed.
+//
+// The guard also remembers the last address each tab was blocked on, so that
+// the block page can open it again once nothing blocks it (T-6.13). It keeps
+// them in memory only, forgets a tab's when its top frame goes to an address
+// that is not blocked, and drops those of closed tabs in each sweep.
 
 import type {
   NavigationDetails,
@@ -77,6 +82,8 @@ export class NavigationGuard {
   private generation = 0;
   /** Repeats the sweep while a list is enforced, `null` otherwise. */
   private timer: ReturnType<typeof setInterval> | null = null;
+  /** The last address blocked in each tab's top frame, by tab id. */
+  private readonly lastBlocked = new Map<number, string>();
 
   /**
    * Starts listening to `api.webNavigation`.
@@ -125,18 +132,31 @@ export class NavigationGuard {
     }
   }
 
-  private judge(details: NavigationDetails): void {
-    if (details.frameId === 0) {
-      this.sendAwayIfBlocked(details.tabId, details.url);
+  /**
+   * The last address blocked in the top frame of the tab `tabId`, whole but
+   * for its user info; `undefined` if none is known, or if the tab has since
+   * been where nothing blocks.
+   */
+  blockedAddress(tabId: number): string | undefined {
+    return this.lastBlocked.get(tabId);
+  }
+
+  private judge({ tabId, frameId, url }: NavigationDetails): void {
+    if (frameId === 0 && !this.sendAwayIfBlocked(tabId, url)) {
+      // Only web pages get here ({@link WEB_PAGES}), so not the block page.
+      this.lastBlocked.delete(tabId);
     }
   }
 
   /**
    * Sends every open tab the list of `generation` blocks to the block page,
-   * unless a newer list arrived meanwhile. Nothing it meets throws out of it;
-   * the next repeat tries again whatever failed.
+   * unless a newer list arrived meanwhile, and forgets the tabs that closed.
+   * Nothing it meets throws out of it; the next repeat tries again whatever
+   * failed.
    */
   private async sweep(generation: number): Promise<void> {
+    // Taken before the query: a tab opened after its answer is not closed.
+    const remembered = [...this.lastBlocked.keys()];
     let tabs: Tab[];
     try {
       tabs = await this.api.tabs.query({});
@@ -148,6 +168,12 @@ export class NavigationGuard {
     if (generation !== this.generation) {
       return;
     }
+    const open = new Set(tabs.map((tab) => tab.id));
+    for (const tabId of remembered) {
+      if (!open.has(tabId)) {
+        this.lastBlocked.delete(tabId);
+      }
+    }
     for (const tab of tabs) {
       // Without host access to its page, a tab's address is not given; the
       // block page's own tabs are not http(s), so the matcher passes them.
@@ -157,13 +183,20 @@ export class NavigationGuard {
     }
   }
 
-  /** Sends the tab `tabId` to the block page if the list blocks `url`. */
-  private sendAwayIfBlocked(tabId: number, url: string): void {
+  /**
+   * Sends the tab `tabId` to the block page if the list blocks `url`, and
+   * remembers the address; returns whether the list blocks it.
+   */
+  private sendAwayIfBlocked(tabId: number, url: string): boolean {
     if (this.matcher?.isBlocked(url) !== true) {
-      return;
+      return false;
     }
     // `isBlocked` only blocks an http(s) address, so this parses.
-    const address = blockPageAddress(this.blockPageUrl, new URL(url));
+    const blocked = new URL(url);
+    const address = blockPageAddress(this.blockPageUrl, blocked);
+    blocked.username = "";
+    blocked.password = "";
+    this.lastBlocked.set(tabId, blocked.href);
     try {
       this.api.tabs.update(tabId, { url: address }).catch((error: unknown) => {
         // The tab is gone, or the browser cannot edit it right now: the next
@@ -173,5 +206,6 @@ export class NavigationGuard {
     } catch (error) {
       console.warn("Keitora: a blocked tab could not be redirected", error);
     }
+    return true;
   }
 }

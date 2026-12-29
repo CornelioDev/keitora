@@ -18,6 +18,7 @@ import {
   parseReason,
   parseState,
   remainingAt,
+  returnAddress,
 } from "./block-state";
 
 const EXTENSION_ID = "keitoraunittestsxxxxxxxxxxxxxxxx";
@@ -328,6 +329,30 @@ describe("isUnblocked", () => {
     [null, false],
   ] as const)("of %s is %s", (reason, unblocked) => {
     expect(isUnblocked(reason)).toBe(unblocked);
+  });
+});
+
+describe("returnAddress", () => {
+  it.each(["https://a.example:8080/b?c=d#e", "http://a.example:8080/"])(
+    "takes %s, an address of the site",
+    (address) => {
+      expect(returnAddress(address, "a.example:8080")).toBe(address);
+    },
+  );
+
+  it.each<[string, unknown]>([
+    ["another host", "https://b.example:8080/"],
+    ["another port", "https://a.example/"],
+    ["user info", "https://me:pw@a.example:8080/"],
+    ["another scheme", "ftp://a.example:8080/"],
+    ["not an address", "a.example:8080"],
+    ["nothing", undefined],
+  ])("is null for %s", (_name, value) => {
+    expect(returnAddress(value, "a.example:8080")).toBeNull();
+  });
+
+  it("is null when the page's address names no site", () => {
+    expect(returnAddress("https://a.example/", null)).toBeNull();
   });
 });
 

@@ -139,7 +139,9 @@ class Enforcer {
     });
     this.isRegexSupported = regexChecker(api.declarativeNetRequest);
     this.navigation = new NavigationGuard(api, this.blockPageUrl);
-    this.page = new BlockPageChannel(api.runtime);
+    this.page = new BlockPageChannel(api.runtime, (tabId) =>
+      this.navigation.blockedAddress(tabId),
+    );
     this.permissions = api.permissions;
     this.connection = new HostConnection(api.runtime, {
       connected: () => {

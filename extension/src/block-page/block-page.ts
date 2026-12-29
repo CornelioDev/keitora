@@ -5,8 +5,9 @@
 // be lifted.
 //
 // When the service worker says that nothing blocks the site any more, the page
-// opens the site's home page in its place (T-6.13). Where it can't, in a frame
-// or with no site to open, it says so instead.
+// opens in its place the address that was blocked, or the site's home page if
+// the worker doesn't know that address (T-6.13). Where it can't, in a frame or
+// with no site to open, it says so instead.
 //
 // The page is an untrusted client (AGENTS.md): it only asks the service worker
 // for the session's state and follows it. It offers no way to skip, pause, stop
@@ -15,7 +16,8 @@
 //
 // The page cannot reach the service itself. The service worker, which T-4.2
 // implements, answers `{ type: "keitora:block-state", state }` to the request
-// below and pushes the same message whenever the state changes.
+// below and pushes the same message whenever the state changes. Only the
+// answer may carry `returnTo`, the address that was blocked in this tab.
 
 import {
   BLOCK_STATE,
@@ -32,10 +34,17 @@ import {
   parseReason,
   parseState,
   remainingAt,
+  returnAddress,
 } from "./block-state";
 
 /** How often the page redraws the clock while it is open. */
 const TICK_MS = 1000;
+
+/**
+ * How long after it opens the page still waits for its own answer, which may
+ * carry the exact address, before a push alone makes it leave.
+ */
+const ANSWER_WAIT_MS = 1000;
 
 /** The message that names each phase. */
 const PHASE_KEYS: Record<Phase, string> = {
@@ -122,13 +131,17 @@ class BlockPage {
   /** Why there is no state, when the worker said so. */
   private reason: NoStateReason | null = null;
   private answered = false;
+  /** The exact address to go back to, when the worker's answer gave it. */
+  private returnTo: string | null = null;
+  /** Whether that answer may still come, so that leaving waits for it. */
+  private waiting = true;
   /** Whether the page already opened the site, which it does only once. */
   private left = false;
 
   constructor(
     private readonly api: ChromeApi,
     private readonly host: string | null,
-    /** The address to open once nothing blocks the site, if there is one. */
+    /** The site's home page, if the page's address names a site. */
     private readonly site: string | null,
     private readonly language: string,
   ) {}
@@ -158,6 +171,9 @@ class BlockPage {
     // moment is better than saying there is no session while the answer is
     // still on its way.
     void this.ask();
+    window.setTimeout(() => {
+      this.stopWaiting();
+    }, ANSWER_WAIT_MS);
 
     window.setInterval(() => {
       this.render();
@@ -171,16 +187,26 @@ class BlockPage {
    */
   private async ask(): Promise<void> {
     const answer = await this.request();
-    // A state pushed while the answer was on its way is the newer one.
+    if (isStateMessage(answer)) {
+      this.returnTo = returnAddress(answer.returnTo, this.host);
+    }
+    // A state pushed while the answer was on its way is the newer one; the
+    // address to go back to is only in the answer.
     if (!this.answered) {
       this.take(answer);
     }
+    this.stopWaiting();
+  }
+
+  /** Leaves now, if only the wait for the answer kept the page here. */
+  private stopWaiting(): void {
+    this.waiting = false;
+    this.leaveIfUnblocked();
   }
 
   /**
    * Adopts what the service worker said, or anything else that came as its
-   * answer, which tells nothing. Only here can the page leave: never because
-   * its own countdown ends, which says nothing about the browser's rules.
+   * answer, which tells nothing.
    */
   private take(message: unknown): void {
     this.answered = true;
@@ -188,22 +214,25 @@ class BlockPage {
     this.state = valid ? parseState(message.state) : null;
     this.reason = valid ? parseReason(message) : null;
     this.render();
-    if (isUnblocked(this.reason)) {
-      this.openSite();
-    }
+    this.leaveIfUnblocked();
   }
 
   /**
-   * Opens the site in this tab, once. `replace` leaves no block page behind
+   * Opens the site in this tab, once, if the last message says that nothing
+   * blocks: never because the page's own countdown ended, which says nothing
+   * about the browser's rules. `replace` leaves no block page behind
    * for the back button. In a frame the page stays: the site around it, which
    * may be a hostile one, does not get to have it open others.
    */
-  private openSite(): void {
-    if (this.left || this.site === null || window.top !== window) {
+  private leaveIfUnblocked(): void {
+    if (!isUnblocked(this.reason) || this.waiting || this.left) {
+      return;
+    }
+    if (this.site === null || window.top !== window) {
       return;
     }
     this.left = true;
-    window.location.replace(this.site);
+    window.location.replace(this.returnTo ?? this.site);
   }
 
   /** The service worker's answer, or `null` when it does not come. */

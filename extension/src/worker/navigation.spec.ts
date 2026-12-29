@@ -106,6 +106,52 @@ describe("NavigationGuard", () => {
     expect(update).not.toHaveBeenCalled();
   });
 
+  it("remembers a tab's blocked address until it goes where nothing blocks", () => {
+    const { api, fire } = fakeApi(() => Promise.resolve());
+    const guard = guardOn(api);
+    const list = { sitePatterns: ["reddit.com"], exceptions: [] };
+    const visits = ["https://example.com/", "https://reddit.com/r/new"];
+
+    // Also while no list is enforced, when even reddit.com is not blocked.
+    for (const [visit, enforced] of [
+      [visits[0], list],
+      [visits[1], null],
+    ] as const) {
+      guard.enforce(list);
+      fire("https://u:p@reddit.com/r/x?y#z");
+      guard.enforce(enforced);
+      expect(guard.blockedAddress(7)).toBe("https://reddit.com/r/x?y#z");
+
+      fire(visit ?? "", 2);
+      expect(guard.blockedAddress(7)).toBe("https://reddit.com/r/x?y#z");
+      fire(visit ?? "");
+      expect(guard.blockedAddress(7)).toBeUndefined();
+    }
+  });
+
+  it("forgets the tabs that closed in the next sweep", async () => {
+    vi.useFakeTimers();
+    let tabs: Tab[] = [
+      { id: 1, url: "https://reddit.com/a" },
+      { id: 2, url: "https://reddit.com/b" },
+    ];
+    const { api } = fakeApi(
+      () => Promise.resolve(),
+      () => Promise.resolve(tabs),
+    );
+    const guard = guardOn(api);
+    guard.enforce({ sitePatterns: ["reddit.com"], exceptions: [] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(guard.blockedAddress(1)).toBe("https://reddit.com/a");
+
+    // Tab 1 closed; tab 2 is on the block page, whose address stays its own.
+    tabs = [{ id: 2, url: `${PAGE}?url=https://reddit.com` }];
+    await vi.advanceTimersByTimeAsync(SWEEP_INTERVAL_MS);
+
+    expect(guard.blockedAddress(1)).toBeUndefined();
+    expect(guard.blockedAddress(2)).toBe("https://reddit.com/b");
+  });
+
   it("survives a tab that cannot be updated", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     const list = { sitePatterns: ["reddit.com"], exceptions: [] };

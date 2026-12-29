@@ -15,6 +15,10 @@
 // publishes either only once the browser has no blocking rule left. Until
 // then the pages keep the last message, and a new page gets that one too.
 //
+// The answer, never a push, may also carry `returnTo`: the address that was
+// blocked in the tab that asks, for the page to open then. Only a tab's top
+// frame gets it, and only if the address is of the site its block page names.
+//
 // The worker answers only the extension's own pages, only that read, and
 // only with a state the page's own `parseState` accepts. Nothing a page sends
 // reaches the host.
@@ -23,7 +27,9 @@ import {
   BLOCK_STATE,
   type BlockState,
   type NoStateReason,
+  blockedHost,
   parseState,
+  returnAddress,
 } from "../block-page/block-state";
 
 import type { MessageSender, WorkerApi } from "./api";
@@ -37,6 +43,8 @@ export interface BlockStateMessage {
   state: BlockState | null;
   /** Why `state` is `null`, when the worker can tell; absent otherwise. */
   reason?: NoStateReason;
+  /** In an answer: the address to go back to, when the worker knows it. */
+  returnTo?: string;
 }
 
 /** The lock kind of a strict session (keitora-core's `UntilTimerEnds`). */
@@ -91,10 +99,21 @@ export class BlockPageChannel {
   /** Until the service answers, the worker has no state from it. */
   private reason: NoStateReason | null = "unreachable";
 
-  constructor(private readonly runtime: WorkerApi["runtime"]) {
+  /**
+   * Starts answering the pages of the extension.
+   *
+   * @param blockedAddress the last address blocked in a tab, by its id.
+   */
+  constructor(
+    private readonly runtime: WorkerApi["runtime"],
+    private readonly blockedAddress: (tabId: number) => string | undefined,
+  ) {
     runtime.onMessage.addListener((message, sender, sendResponse) => {
       if (isRead(message) && this.isOwnPage(sender)) {
-        sendResponse(this.message());
+        const returnTo = this.returnToFor(sender);
+        sendResponse(
+          returnTo === null ? this.message() : { ...this.message(), returnTo },
+        );
       }
       return undefined;
     });
@@ -119,6 +138,17 @@ export class BlockPageChannel {
     return this.reason === null
       ? { type: BLOCK_STATE, state: this.current }
       : { type: BLOCK_STATE, state: this.current, reason: this.reason };
+  }
+
+  /** The address one of the extension's own pages may go back to, if any. */
+  private returnToFor(sender: MessageSender): string | null {
+    const tabId = sender.tab?.id;
+    if (tabId === undefined || sender.frameId !== 0) {
+      return null;
+    }
+    // The address starts with the extension's own origin, so it parses.
+    const { search } = new URL(sender.url ?? this.runtime.getURL(""));
+    return returnAddress(this.blockedAddress(tabId), blockedHost(search));
   }
 
   /**

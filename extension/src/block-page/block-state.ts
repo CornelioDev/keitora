@@ -111,7 +111,7 @@ function isCount(value: unknown): value is number {
  */
 export function isStateMessage(
   message: unknown,
-): message is { state: unknown } {
+): message is { state: unknown; returnTo?: unknown } {
   return (
     isRecord(message) &&
     message.type === BLOCK_STATE &&
@@ -199,9 +199,11 @@ export function parseState(value: unknown): BlockState | null {
  */
 function blockedAddress(search: string): URL | null {
   const raw = new URLSearchParams(search).get("url");
-  if (raw === null) {
-    return null;
-  }
+  return raw === null ? null : siteAddress(raw);
+}
+
+/** Reads the address of a site, or `null` if it is not one. */
+function siteAddress(raw: string): URL | null {
   let address: URL;
   try {
     address = new URL(raw);
@@ -229,8 +231,29 @@ export function blockedHost(search: string): string | null {
 }
 
 /**
+ * The address to go back to, or `null` if `value` is not one: only an http(s)
+ * address of the blocked site itself, whose host (with any port) is `host`,
+ * and with no user info. Its scheme may differ. The worker checks what it
+ * gives with this, and the page checks it again.
+ *
+ * @param host what {@link blockedHost} says of the page's own address.
+ */
+export function returnAddress(
+  value: unknown,
+  host: string | null,
+): string | null {
+  const address = typeof value === "string" ? siteAddress(value) : null;
+  if (address === null || address.host !== host) {
+    return null;
+  }
+  return address.username === "" && address.password === ""
+    ? address.href
+    : null;
+}
+
+/**
  * The home page of the blocked site, which the page opens once nothing blocks
- * it, or `null` when {@link blockedHost} names none. Only the scheme and the
+ * it and it knows no {@link returnAddress}, or `null` when {@link blockedHost} names none. Only the scheme and the
  * host (with any port) are taken, so that a crafted address cannot choose the
  * path or the user info that the page opens.
  *

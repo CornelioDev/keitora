@@ -378,6 +378,51 @@ describe("a page that stays when nothing blocks", () => {
   });
 });
 
+describe("a push that says nothing blocks before the page's own answer", () => {
+  const EXACT = "https://news.example.org/a/b?c#d";
+  const IDLE = { type: BLOCK_STATE, state: null, reason: "idle" };
+  let answer: (message: unknown) => void;
+  let replace: ReturnType<typeof vi.fn>;
+
+  beforeEach(async () => {
+    chrome.answer = () =>
+      new Promise((resolve) => {
+        answer = resolve;
+      });
+    replace = vi.fn();
+    vi.stubGlobal("location", { search: BLOCKED, replace });
+    await loadPage(chrome);
+    chrome.deliver(IDLE, SERVICE_WORKER);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(replace).not.toHaveBeenCalled();
+  });
+
+  it("waits for the exact address", async () => {
+    answer({ type: BLOCK_STATE, state: strictState(), returnTo: EXACT });
+    await vi.advanceTimersByTimeAsync(5_000);
+
+    expect(replace.mock.calls).toEqual([[EXACT]]);
+  });
+
+  it("opens the home page when the answer takes too long", async () => {
+    await vi.advanceTimersByTimeAsync(500);
+    expect(replace.mock.calls).toEqual([["https://news.example.org/"]]);
+
+    answer({ ...IDLE, returnTo: EXACT });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(replace).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not leave if a session blocks again meanwhile", async () => {
+    chrome.deliver({ type: BLOCK_STATE, state: strictState() }, SERVICE_WORKER);
+    await vi.advanceTimersByTimeAsync(5_000);
+    answer({ ...IDLE, returnTo: EXACT });
+    await vi.advanceTimersByTimeAsync(5_000);
+
+    expect(replace).not.toHaveBeenCalled();
+  });
+});
+
 describe("the messages the page uses", () => {
   interface LocaleMessage {
     message: string;
