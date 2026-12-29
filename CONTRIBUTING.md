@@ -333,8 +333,10 @@ gh api graphql -F number=<number> -f query='query($number: Int!) { repository(ow
 Then merge from the command line, with the address you sign off with, so that GitHub doesn't pick another address of your account as the author:
 
 ```bash
-gh pr merge <number> --squash --delete-branch --author-email <email>
+gh pr merge <number> --squash --delete-branch --match-head-commit <commit> --author-email <email>
 ```
+
+`<commit>` is the last commit that was reviewed, in full: for your own branch, `git rev-parse HEAD` in your clone. GitHub then refuses to merge anything pushed after the review, such as by someone with a stolen key of the release App, which can write to any branch but `main`.
 
 If GitHub refuses because of the `main updates` ruleset, add `--admin`. It can't skip the required checks or anything else in the `main` ruleset, whose bypass list is empty.
 
