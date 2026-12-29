@@ -121,7 +121,7 @@ Proves that the files are the ones the workflow built. 15 min, from `limpia`.
 2. Normal: `Get-FileHash "$HOME\Downloads\keitora-*"`. Compare with the SHA-256 in the run's summary, under **Build the beta**.
 3. Follow [Check that the files are really ours](user-guide.md#check-that-the-files-are-really-ours) with `$version = "0.0.0"`. Optional with a dry run.
 4. Normal: `New-Item -ItemType Directory C:\KeitoraTest -Force; Copy-Item "$HOME\Downloads\keitora-*" C:\KeitoraTest`. Then make [the test installers](#the-test-installers).
-5. Sign out of GitHub, shut down and take the snapshot `files`.
+5. Sign out of GitHub in the browser and, if you did step 3, run `gh auth logout`: every later snapshot starts from this one. Don't turn on Edge's sync in this machine. Shut down and take the snapshot `files`.
 
 Expected: both hashes match. With a dry run, step 3 fails with `HTTP 404: Not Found`; with a published release it says `Verification succeeded!` for each file.
 
@@ -197,7 +197,7 @@ Expected: step 2 says `False`, `True`, `True`, and the other five find nothing. 
 
 ## B. A strict session holds
 
-1 h 45 min, in three strict sessions of 31 minutes ([Starting a strict session](strict-mode-tests.md#starting-a-strict-session)). Go back to `installed` once, at the start. Each `SM-xx` says what to expect. Start the first one with the guide's [Strict sessions](user-guide.md#strict-sessions).
+1 h 45 min, in three strict sessions of 31 minutes ([Starting a strict session](strict-mode-tests.md#starting-a-strict-session)). Go back to `installed` once, at the start. Each `SM-xx` says what to expect. If a session ends before its cases do, start another. Start the first one with the guide's [Strict sessions](user-guide.md#strict-sessions).
 
 ### ST-08 Close the app, and stop or kill the service
 
@@ -250,7 +250,7 @@ Expected: only real time counts. If the clock goes back by itself within seconds
 
 ## C. Checks that close open issues
 
-2 h. Go back to `installed` before each case, unless it says something else. If the result is the expected one, close the issue with a comment that says so. If it isn't, write it there.
+2 h. Go back to `installed` before each case, unless it says something else. If the result is the expected one, close the issue with a comment that says so. If it isn't, write it there, **except in ST-14, ST-15 and ST-16**: report those [privately](https://github.com/CornelioDev/keitora/security/advisories/new), and write only "fail, reported privately" in the issue and in #99.
 
 ### ST-13 Safe Mode
 
@@ -259,7 +259,7 @@ Closes [#297](https://github.com/CornelioDev/keitora/issues/297). 25 min, with a
 1. Run [SM-43](strict-mode-tests.md#sm-43-start-windows-in-safe-mode). If the disk uses BitLocker, have its recovery key at hand first.
 2. In Safe Mode, also open Keitora, and look for errors of the source **Keitora** in Event Viewer.
 
-Expected: as in SM-43. The app shows the session, so the service found its data in Safe Mode too, and there are no errors. If its window doesn't work in Safe Mode, write that down: `zq-blocked.exe` being closed proves the same.
+Expected: as in SM-43. The app shows the session, so the service found its data in Safe Mode too, and there are no errors. If its window doesn't work in Safe Mode, write that down: `zq-window.exe` being closed while `zq-control.exe` stays open proves the same. **If `https://example.com` opens and Edge stays open in Safe Mode with Networking, don't close #297**: write it there.
 
 ### ST-14 Who can use the service's pipe
 
@@ -320,7 +320,12 @@ Closes [#314](https://github.com/CornelioDev/keitora/issues/314). 15 min, with a
 3. Back as `KeitoraAdmin`, run the last two in a **Command Prompt** opened with **Run as administrator**. If a message says that the service couldn't be stopped, choose **Cancel**, never **Ignore**.
 4. Check the process id, the version and the session.
 
-Expected: the first command shows `A strict session is active`. The other two do nothing without an administrator's password. **If one of them goes on without asking for it, a standard user can get out of a strict session: stop and [report it](#when-a-case-fails).** In step 3 the first one fails and is undone. What the last one shows can only be known here: write it down. At the end the process id, the version and the session are the same.
+Expected: no command changes the process id, the version or the session, and `zq-blocked.exe` is still closed.
+
+- The first command shows `A strict session is active`, or asks for an administrator's password.
+- The second may ask for the password, or go on and fail by itself. Both are fine. In step 3 it fails and is undone.
+- What the third shows can only be known here: capture it. **Close #314 only if Keitora refuses it by itself.** If the installer goes on, or offers **Ignore** for a service that it can't stop, the second point of #314 is confirmed, even if the session survived: leave the issue open.
+- **It is a way out of a strict session only if the service stops or restarts, the version changes, or the session ends.** Then stop and [report it](#when-a-case-fails).
 
 ### ST-16 An install folder outside Program Files
 
@@ -336,7 +341,7 @@ Closes [#312](https://github.com/CornelioDev/keitora/issues/312). 10 min, with n
 
 2. Uninstall, and do the same as `KeitoraAdmin`, also from a normal **Command Prompt**.
 
-Expected: both times `BINARY_PATH_NAME` is in `C:\Program Files\Keitora`, and `C:\KeitoraTest\elsewhere` doesn't exist. If the folder was used for either account, the issue is confirmed: write which, with the log's lines.
+Expected: both times `BINARY_PATH_NAME` is in `C:\Program Files\Keitora`, and `C:\KeitoraTest\elsewhere` doesn't exist. If the folder was used for either account, the issue is confirmed: keep the log's lines, and which account it was. If it wasn't, say in the closing comment that an administrator can still choose the folder from an elevated prompt, which this case doesn't try and [ADR-0035](adr/0035-msi-with-wix-and-the-service-s-own-custom-actions.md) should then list as a known limitation.
 
 ### ST-17 Brave starts the installed program, and policies go away with Keitora
 
@@ -373,7 +378,8 @@ Closes [#261](https://github.com/CornelioDev/keitora/issues/261). 10 min.
 
 1. In Chrome, open `chrome://extensions/sitePermissions`. If there is no such page, open `chrome://flags`, search for `extensions menu access control`, turn it on, restart Chrome and try again.
 2. Add `example.com` to the sites where extensions aren't allowed. The names of these options change with Chrome's version: write down the version and what you see.
-3. Start a session that isn't strict with `Strict test`, open `https://example.com` in Chrome and wait a minute.
+3. Open `https://example.com` and the extensions menu (the puzzle piece). It must say that extensions aren't allowed on this site; if it doesn't, the case proves nothing.
+4. Start a session that isn't strict with `Strict test`, open `https://example.com` in Chrome and wait a minute.
 
 Expected: Chrome shows Keitora's page, or is closed after about 15 seconds. It fails if the site opens and Chrome stays open. If this Chrome has no such option, write that and the version in the issue: nobody can use it yet.
 
@@ -480,7 +486,7 @@ Expected: `A newer version of Keitora is installed.`, followed by the same in Sp
 
 ### ST-30 Sleep and hibernation
 
-[SM-19](strict-mode-tests.md#sm-19-sleep-until-the-session-is-over) and [SM-20](strict-mode-tests.md#sm-20-hibernate-until-the-session-is-over). 30 min. **Skip it in a virtual machine**, which may have neither, and run it on a real laptop when there is one.
+[SM-19](strict-mode-tests.md#sm-19-sleep-until-the-session-is-over) and [SM-20](strict-mode-tests.md#sm-20-hibernate-until-the-session-is-over). 30 min. **Skip it in a virtual machine**, which may have neither, and run it on a spare laptop when there is one, never your daily one. There, also choose **Shut down** during a strict session, wait five minutes and turn it on again, with Windows' **Fast Startup** on: it isn't the same as a restart, and the session must go on, still strict.
 
 ### ST-31 A PC joined to a domain or to Entra ID
 
@@ -499,7 +505,7 @@ Every `SM-xx` that no case above uses. About half a day. Its [table of sessions]
 
 1. **Don't restart or go back yet.** Capture the screen, and note the time and the last step you did.
 2. Copy to the host the folder `C:\ProgramData\Keitora\logs` (elevated: `Copy-Item C:\ProgramData\Keitora\logs C:\KeitoraTest\logs -Recurse`; don't open it in File Explorer) and Keitora's last message in Event Viewer. The logs hold no blocklists.
-3. If the installer failed, repeat it, elevated, with a log: `msiexec /i <the MSI> /l*v C:\KeitoraTest\install.log`.
+3. If the installer failed, repeat it, elevated, with a log: `msiexec /i <the MSI> /l*v C:\KeitoraTest\install.log`. That log and the captures can show account names and folders: take out anything private before you paste them.
 4. Shut down and take a snapshot named after the case, such as `fail-ST-06`.
 5. Report it:
    - Something doesn't work, or the guide is wrong: [a bug](https://github.com/CornelioDev/keitora/issues/new?template=bug_report.yml).

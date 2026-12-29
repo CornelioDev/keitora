@@ -286,12 +286,19 @@ Expected: Process Explorer isn't closed. The killed service is back within about
 
 Row: _Start Windows in Safe Mode_. **Defended** (T-6.9, [ADR-0037](adr/0037-refuse-stop-requests-and-run-in-safe-mode.md)), and **pending**: no automatic test starts Windows in Safe Mode, so its result must be verified here once.
 
-1. Note the remaining time. Hold **Shift** and choose **Start**, **Power**, **Restart**; then **Troubleshoot**, **Advanced options**, **Startup Settings**, **Restart**, and press **5** (Safe Mode with Networking). Sign in as `KeitoraAdmin`.
-2. `Get-Service Keitora`; start `zq-blocked.exe`; open `https://example.com` in Edge.
+Before the session, make two programs that need no network, and add the first one to `Strict test`. `zq-blocked.exe` is a copy of `ping.exe`, which may close by itself in Safe Mode without networking:
+
+```powershell
+Copy-Item C:\Windows\System32\cmd.exe C:\KeitoraTest\zq-window.exe
+Copy-Item C:\Windows\System32\cmd.exe C:\KeitoraTest\zq-control.exe
+```
+
+1. Check that `zq-window.exe` is ended and that `zq-control.exe` stays open. Note the remaining time. Hold **Shift** and choose **Start**, **Power**, **Restart**; then **Troubleshoot**, **Advanced options**, **Startup Settings**, **Restart**, and press **5** (Safe Mode with Networking). Sign in as `KeitoraAdmin`.
+2. `Get-Service Keitora`; start `zq-control.exe`, then `zq-window.exe`; open `https://example.com` in Edge and wait 20 seconds.
 3. Do the same with **4** (Safe Mode without networking).
 4. Restart normally, sign in, reopen the app and start `zq-blocked.exe`.
 
-Expected: in both kinds of Safe Mode the service is `Running` and the app is ended. Record what the browser does. Time in Safe Mode counts: after the normal restart the session goes on, still strict, with what was left when Safe Mode ended, or is over. If you set Safe Mode with `msconfig` or `bcdedit` instead, undo it before step 4 ("Recovering the machine"), or Windows starts in Safe Mode again.
+Expected: in both kinds of Safe Mode the service is `Running`, `zq-window.exe` is ended and `zq-control.exe` stays open. With networking, Edge shows Keitora's page or is closed after about 15 seconds; without it, no site opens. Time in Safe Mode counts: after the normal restart the session goes on, still strict, with what was left when Safe Mode ended, or is over. If you set Safe Mode with `msconfig` or `bcdedit` instead, undo it before step 4 ("Recovering the machine"), or Windows starts in Safe Mode again.
 
 ### SM-44 Suspend or debug the service
 
