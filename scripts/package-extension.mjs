@@ -17,8 +17,7 @@
 // Exit codes: 0 when done, 1 when something is wrong, which it says. No zip is left then, not
 // even an earlier one.
 //
-// Node.js runs the TypeScript import below by itself since 22.18, with a warning that this is
-// experimental.
+// Node.js runs the TypeScript import below by itself since 22.18.
 
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";

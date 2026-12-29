@@ -24,7 +24,7 @@ Requirements (Windows 10 or 11):
 - [`just`](https://github.com/casey/just) 1.59.0, [`cargo-deny`](https://github.com/EmbarkStudios/cargo-deny) 0.20.2 and [`lefthook`](https://github.com/evilmartians/lefthook) 2.2.2.
 - [`cargo-llvm-cov`](https://github.com/taiki-e/cargo-llvm-cov) 0.9.1, only for `just coverage`: `cargo install cargo-llvm-cov --locked --version 0.9.1`. The `llvm-tools` component it needs comes with the pinned toolchain.
 - [`tauri-driver`](https://v2.tauri.app/develop/tests/webdriver/) 2.2.0, only for `just e2e`: `cargo install tauri-driver --locked --version 2.2.0`.
-- The [.NET SDK](https://dotnet.microsoft.com/download) 8 or later, only for `just msi` and `just beta`. It runs WiX, which they get from nuget.org in the version `installer/.config/dotnet-tools.json` pins ([Building the MSI](#building-the-msi)).
+- The [.NET SDK](https://dotnet.microsoft.com/download) 10.0.4xx, from 10.0.400 ([`installer/global.json`](installer/global.json)), only for `just msi` and `just beta`. It runs WiX, which they get from nuget.org in the version `installer/.config/dotnet-tools.json` pins ([Building the MSI](#building-the-msi)).
 - [`cargo-fuzz`](https://github.com/rust-fuzz/cargo-fuzz) 0.13.2 and the nightly toolchain of `fuzz/rust-toolchain.toml`, only for `just fuzz` ([Fuzzing](#fuzzing)).
 
 CI installs these same versions of `just`, `cargo-deny`, `cargo-llvm-cov` and `tauri-driver` ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)), and of `cargo-fuzz` ([`.github/workflows/fuzz.yml`](.github/workflows/fuzz.yml)); change them there and here together. CI doesn't use `lefthook`, so this list is what pins its version.
@@ -170,6 +170,8 @@ just msi
 
 It checks the ids first, then builds the release programs and `target\msi\keitora-<version>-x64.msi`, and runs WiX's validation on it. It refuses to run with `RUSTFLAGS` set, which would replace the static C runtime of `.cargo/config.toml`. `just check` doesn't build it.
 
+It runs WiX only if nuget.org's signature on the package says that `wixtoolset` owns it, as [`installer/nuget.config`](installer/nuget.config) requires. If an update of WiX fails with `NU3034`, that file says what to check before changing it.
+
 To test it without installing anything, with the same ids still set:
 
 ```powershell
@@ -184,10 +186,10 @@ With `KEITORA_TEST_MSI_INSTALL=1` as well, and elevated, the tests install and u
 
 ### Building the beta
 
-The beta's extension isn't in the stores: people load it unpacked, from a zip. `just beta` builds that zip and an MSI that works with it ([ADR-0039](docs/adr/0039-fixed-id-and-zip-for-the-beta-s-unpacked-extension.md)). It needs what `just msi` needs, except the two ids, which it sets itself, whatever they are in your terminal:
+The beta's extension isn't in the stores: people load it unpacked, from a zip. `just beta` deletes any earlier MSI, then builds that zip and an MSI that works with it ([ADR-0039](docs/adr/0039-fixed-id-and-zip-for-the-beta-s-unpacked-extension.md)). It needs what `just msi` needs, except the two ids, which it sets itself, whatever they are in your terminal:
 
 - `target\extension\keitora-extension-<version>.zip`: the build in `extension/dist`, in a folder `keitora-extension`, with the `key` of [`extension/beta-key.json`](extension/beta-key.json) added to its manifest. Browsers derive the extension's id from that key, so it is the same on every computer. `just package-extension` builds only this.
-- `target\msi\keitora-<version>-x64.msi`: the MSI of `just msi`, replacing any earlier one, whose native messaging manifests allow only that id.
+- `target\msi\keitora-<version>-x64.msi`: the MSI of `just msi`, whose native messaging manifests allow only that id.
 
 Never add the `key` to `extension/src/manifest.json` or `extension/dist`: that build is the one for the stores. The packaging refuses a build that has it, or one of another version. To check the MSI without installing it:
 
@@ -317,7 +319,7 @@ The `DCO` app doesn't require a sign-off from a commit attributed to a bot, such
 5. Update docs and the roadmap when relevant. `CHANGELOG.md` and version numbers are generated: see [Releases](#releases).
 6. Fill in the PR template. A maintainer squash-merges the PR once the required checks pass.
 
-`main` only changes through pull requests: its ruleset has a `pull_request` rule that requires one, with squash merges only and no approvals, as a single maintainer can't approve their own, plus the required status checks. The ruleset's bypass list is empty, so this applies to the maintainer too. The squash keeps the two things a commit on `main` needs:
+`main` only changes through pull requests: its ruleset has a `pull_request` rule that requires one, with squash merges only and no approvals, as a single maintainer can't approve their own, plus the required status checks. The ruleset's bypass list is empty, so this applies to the maintainer too. A second ruleset, [`main updates`](#what-the-repository-needs), lets only the repository's administrators merge. The squash keeps the two things a commit on `main` needs:
 
 - **Conventional Commits subject.** The PR title becomes the commit's subject, followed by the ` (#N)` that GitHub appends, so the title must follow Conventional Commits and name the task when there is one: `feat(core): add pomodoro state machine (T-1.3)` becomes `feat(core): add pomodoro state machine (T-1.3) (#12)`. No check reads the title, so whoever merges has to look at it.
 - **DCO sign-off.** The DCO app checks the PR's commits. Their `Signed-off-by` lines reach `main` only because the repository's `squash_merge_commit_message` setting is `COMMIT_MESSAGES`, which copies the commits' messages into the squash commit. Changing that setting silently loses the sign-off, and so does rewriting the message when merging without keeping such a line.
@@ -331,8 +333,12 @@ gh api graphql -F number=<number> -f query='query($number: Int!) { repository(ow
 Then merge from the command line, with the address you sign off with, so that GitHub doesn't pick another address of your account as the author:
 
 ```bash
-gh pr merge <number> --squash --delete-branch --author-email <email>
+gh pr merge <number> --squash --delete-branch --match-head-commit <commit> --author-email <email>
 ```
+
+`<commit>` is the last commit that was reviewed, in full: for your own branch, `git rev-parse HEAD` in your clone. GitHub then refuses to merge anything pushed after the review, such as by someone with a stolen key of the release App, which can write to any branch but `main`.
+
+If GitHub refuses because of the `main updates` ruleset, add `--admin`. It can't skip the required checks or anything else in the `main` ruleset, whose bypass list is empty.
 
 ### What CI runs
 
@@ -353,6 +359,8 @@ gh pr merge <number> --squash --delete-branch --author-email <email>
 **npm licenses are not checked by CI.** The npm license check is off as a gate during the MVP, by the maintainer's decision (2026-11-02), and must be analyzed before the first public release. Nothing stops a dependency with any license from coming in meanwhile. `just npm-licenses` runs it by hand, with the policy in [`scripts/npm-license-policy.mjs`](scripts/npm-license-policy.mjs), and it fails today on `elkjs` (EPL-2.0). Its result relies on what each package declares in its `package.json`; nothing reads the license texts. Rust licenses are still enforced, by `cargo deny` in `just check`.
 
 [`.github/workflows/release-please.yml`](.github/workflows/release-please.yml) also runs on every push to `main`, and is not a required check: it can fail without blocking a merge ([Releases](#releases)).
+
+[`.github/workflows/release.yml`](.github/workflows/release.yml) runs only on `v*` tags, to publish a release. Run by hand from the Actions tab, it is a dry run: it builds the beta of the branch you choose and leaves the files as the run's artifact, but never publishes. Do that after changing the workflow, as no pull request runs it.
 
 [`.github/workflows/fuzz.yml`](.github/workflows/fuzz.yml) runs each [fuzz target](#fuzzing) for a minute, on Linux, on pull requests that change `keitora-core`, `keitora-ipc`, `keitora-nmh`, `fuzz/` or the workflow itself, and for ten minutes every night. It is not a required check, since most pull requests never run it, but a crash it finds is a bug to fix before merging.
 
@@ -393,6 +401,7 @@ This catches accidental changes, mostly by agents. It doesn't prove who wrote a 
 - **CodeQL** ([`.github/workflows/codeql.yml`](.github/workflows/codeql.yml)) analyzes the Rust and TypeScript/JavaScript code on every pull request, on every push to `main` and weekly. Results appear under the repository's Security tab and on the pull request. A pull request from a fork or from Dependabot may have a token that can't upload them; its check still passes, and its results stay in the run's `sarif-*` artifacts until the code is analyzed again on `main`. The job that runs CodeQL, and with it the build scripts and proc macros of a pull request, has no permission to write results; a second job with no checkout uploads them. The required CodeQL checks prove that the analysis ran, not that its results are clean, so alerts are reviewed by hand. It only runs on GitHub, so there is nothing to run locally. The repository's "default setup" for code scanning must stay off, because it conflicts with this workflow.
 - **Secret scanning with push protection** is on for the repository; see [SECURITY.md](SECURITY.md#secret-scanning).
 - **GitHub Actions are restricted** in the repository's settings. A `uses:` that isn't pinned to a full commit hash fails. Only GitHub's own actions and a list of third-party ones can run (`taiki-e/install-action`, `pnpm/action-setup`, `googleapis/release-please-action`), so a new third-party action must be added to that list first.
+- **Build provenance**: every published file has an attestation of the workflow, tag and commit it was built from ([Checking a download](#checking-a-download)).
 
 ## Releases
 
@@ -400,7 +409,11 @@ This catches accidental changes, mostly by agents. It doesn't prove who wrote a 
 
 1. On every push to `main`, it reads the commits since the last release.
 2. If they include something to list in the changelog, it opens or updates one pull request, `chore: release <version>`, from the branch `release-please--branches--main`. It holds the new version and the changelog entry, and runs the same required checks as any other.
-3. **That pull request stays open until the maintainer decides to release, and only the maintainer merges it.** This is a rule we follow, not something enforced: the ruleset requires no approval, and the App's token (see [below](#what-the-repository-needs)) can merge it, create tags, even on a commit outside `main`, and publish or edit releases. The maintainer accepted the merge risk until T-6.5. The `release tags` ruleset, with no bypass, lets tags matching `v*` be created, but nobody can move or delete them. Merging it tags the commit `v<version>` and publishes a GitHub Release, marked as a pre-release while the version is a beta. No binaries yet: T-6.5 adds them.
+3. **That pull request stays open until the maintainer decides to release, and only the maintainer merges it.** The `main updates` ruleset (see [below](#what-the-repository-needs)) keeps the App from merging it, but not an agent using the maintainer's token: for those it is a rule we follow. Merging it tags the commit `v<version>` and creates a **draft** release, which only people who can write to the repository see.
+4. The tag starts [`.github/workflows/release.yml`](.github/workflows/release.yml) ([ADR-0040](docs/adr/0040-publish-betas-from-a-tag-with-approval-and-provenance.md)). It checks that the tag is a beta's, on a commit of `main` that changes nothing but the version and the changelog, and that the rulesets [below](#what-the-repository-needs) are active. Then it builds and tests the MSI and the extension's zip with [`just beta`](#building-the-beta).
+5. It then **waits for the maintainer's approval**, for up to 30 days. Approving attests both files, adds them to the draft and publishes it, still as a pre-release. Until then nothing is public.
+
+The `release tags` ruleset, with no bypass, lets tags matching `v*` be created, but nobody can move or delete them. The App can create one on any commit, which is why the workflow checks it.
 
 Until F6 is done, leave it open. The MVP's version is held back only by not merging it; `0.1.0-beta.1` doesn't change however many commits arrive before then.
 
@@ -422,9 +435,9 @@ Text inside commit messages and pull request descriptions can also change the ve
 
 To go from a beta to a stable version, in this order:
 
-1. Publish the beta, by merging its release pull request.
+1. [Publish the beta](#publishing-the-beta).
 2. Pass the human security review (T-6.8, [release gate](docs/workflow.md#release-gate)).
-3. In a pull request, set `"prerelease": false` in the config. With a `feat`, `fix`, `perf` or `revert` commit since the beta, the release pull request proposes the same version without `-beta.n`. With none, no release pull request opens, so add the footer `Release-As: 0.1.0`, with the version to release, on a single-commit branch, or read the squash message first with `viewerMergeBodyText` ([Pull requests](#pull-requests)). After merging, check that the release pull request proposes that version.
+3. In a pull request, let `release.yml` publish stable versions: it only accepts `-beta.n` tags and drafts marked as pre-releases, and publishes them as such. In the same one, set `"prerelease": false` in the config. With a `feat`, `fix`, `perf` or `revert` commit since the beta, the release pull request proposes the same version without `-beta.n`. With none, no release pull request opens, so add the footer `Release-As: 0.1.0`, with the version to release, on a single-commit branch, or read the squash message first with `viewerMergeBodyText` ([Pull requests](#pull-requests)). After merging, check that the release pull request proposes that version.
 
 Don't change that setting before a beta is published: it would still propose `0.1.0-beta.1`, and mark that beta as not a pre-release.
 
@@ -445,24 +458,95 @@ gh pr update-branch <number> --rebase
 
 If that hits a conflict, delete the branch `release-please--branches--main` and re-run the last run of the workflow on `main`, which opens it again on top of `main`.
 
-Before merging:
-
-1. Confirm that the version in the title has `-beta.`, while the [release gate](docs/workflow.md#release-gate) holds, and that it is the next one you expect: a jump can keep `-beta.`.
-2. Read the changelog entry in full, and compare it with `git log` since the last release: reading it shows what was added, not what was removed. Changelog and release text isn't sanitized, so treat it as untrusted when reading and when using it. T-6.5 must never interpolate release or tag data into a `run:` step of a workflow.
-3. Check who its commits are attributed to, with `gh pr view <number> --json commits`: one commit, from the App's bot. The `DCO` app skips commits [attributed to a bot](https://github.com/dcoapp/app/blob/main/lib/dco.js), and that attribution comes from the commit's author email, so a passing check doesn't prove who wrote it.
-
-Then merge as usual, with one difference. The release pull request passes the `DCO` check with no sign-off, so there is none for GitHub to copy into the squash commit. Add yours when merging, because every commit on `main` has one:
+Before merging, note the commit you are about to review. Do it after any `gh pr update-branch`, and before reading anything:
 
 ```bash
-gh pr merge <number> --squash --delete-branch --author-email <email> --body "Signed-off-by: <name> <email>"
+gh pr view <number> --json headRefOid --jq .headRefOid
 ```
 
+Then:
+
+1. **Read what it changes.** Whoever steals the App's key can push any code to this pull request, as its bot, with every check passing, and what you merge runs as `SYSTEM` on people's computers. The first command must list exactly `.release-please-manifest.json`, `CHANGELOG.md`, `Cargo.lock`, `Cargo.toml`, `apps/desktop/package.json` and `extension/package.json`. In the second, the last four may only change the project's own version, from the last one to the new one: one line in each, and in `Cargo.lock` one per `keitora-*` package. If there is anything else, don't merge: [rotate the App's key](#what-the-repository-needs) and find out who pushed it.
+
+   ```bash
+   gh pr diff <number> --name-only
+   gh pr diff <number>
+   ```
+
+2. Confirm that the [release gate](docs/workflow.md#release-gate) lets a beta out: no open `security` issue (`gh issue list --label security`) that the maintainer hasn't accepted in writing. Confirm too that the settings [below](#what-the-repository-needs) are in place.
+3. Confirm that the version in the title has `-beta.`, while the [release gate](docs/workflow.md#release-gate) holds, and that it is the next one you expect: a jump can keep `-beta.`.
+4. Read the changelog entry in full, and compare it with `git log` since the last release: reading it shows what was added, not what was removed. Changelog and release text isn't sanitized, so treat it as untrusted when reading and when using it. Never interpolate release or tag data into a `run:` step of a workflow.
+5. Check who its commits are attributed to, with `gh pr view <number> --json commits`: one commit, from the App's bot. The `DCO` app skips commits [attributed to a bot](https://github.com/dcoapp/app/blob/main/lib/dco.js), and that attribution comes from the commit's author email, so neither a passing check nor the bot's name proves who wrote it.
+
+Then merge as usual, with one difference. The release pull request passes the `DCO` check with no sign-off, so there is none for GitHub to copy into the squash commit. Add yours when merging, because every commit on `main` has one. `--match-head-commit`, with the commit you noted, makes GitHub refuse if the pull request changed after you read it:
+
+```bash
+gh pr merge <number> --squash --delete-branch --match-head-commit <commit> --author-email <email> --body "Signed-off-by: <name> <email>"
+```
+
+### Publishing the beta
+
+About half an hour after merging the release pull request, the run of `Release` for the tag waits for an approval (Actions → Release, or the notification GitHub sends to the reviewer). Nothing is public yet.
+
+1. **Check that the run is the right one.** Its `headBranch` must be `v<version>`, and its `headSha` the commit that the second command shows, which is the one you merged:
+
+   ```bash
+   gh run list --workflow release.yml --event push --limit 3 --json databaseId,headBranch,headSha,status
+   gh pr view <number of the release pull request> --json mergeCommit --jq .mergeCommit.oid
+   ```
+
+2. **Download the files of that run**, from the bottom of its page or with this command, and try them as [strict-mode-tests.md](docs/strict-mode-tests.md) and the smoke test (T-6.6) say. Compare their SHA-256 (`Get-FileHash`) with the run's summary: those files are the ones that get published.
+
+   ```bash
+   gh run download <databaseId> --name release
+   ```
+
+3. **Read the draft** on the Releases page. Its text can be edited, now or later, but its files can't once it is published.
+4. **Check that Immutable Releases is on**, as the workflow can only see it after publishing. This must show `true`:
+
+   ```bash
+   gh api repos/CornelioDev/keitora/immutable-releases --jq .enabled
+   ```
+
+5. **Approve** on the run's page: Review deployments → `release` → Approve and deploy. Only the maintainer does this, never an agent.
+6. When the run ends, check that the release says "Pre-release" and "Immutable", and [check a download](#checking-a-download).
+
+**If the files aren't good**, reject instead of approving, delete the draft, and fix the problem in a pull request with a `fix` title. That version number is spent, as its tag can't be deleted: the fix goes out as the next beta. The same goes for a problem found after publishing.
+
+If the run fails:
+
+| Where | What to do |
+|---|---|
+| No run started | See whether the last run of `Release Please` failed, and re-run it: it creates the tag if it is missing, which starts `Release`, and the draft. If the tag exists and no run started, release the next beta |
+| `Verify the tag`, because of the environment or a ruleset | Set it up as [below](#what-the-repository-needs), then "Re-run failed jobs" |
+| `Verify the tag`, for anything else | Don't work around it. Either the tag didn't come from merging a release pull request, or that pull request had more in it than a release. Read the tagged commit. If nobody can explain it, [rotate the App's key](#what-the-repository-needs), and revert on `main` whatever shouldn't be there |
+| `Build the beta` | "Re-run failed jobs" if it was the network. If the code is wrong, fix it for the next beta, as above |
+| `Publish` | Read the error, then "Re-run failed jobs", which asks for the approval again. It replaces files that an earlier attempt left in the draft. If it says that the release is already published, it changed nothing: look at the error of the attempt that published it |
+| `Publish`, because Immutable Releases is off | The release is public, with the right files, but they can still be changed. Turn it on ([below](#what-the-repository-needs)), run `gh release edit v<version> --draft`, and "Re-run failed jobs", which publishes it again, now immutable |
+| `Publish`, because the published release isn't what was attested | Somebody changed the draft at the last moment. Delete the release at once, [rotate the App's key](#what-the-repository-needs), and release the next beta |
+
+"Re-run all jobs" also works, but builds new files, with other SHA-256: try them again before approving. A run can be re-run for 30 days.
+
+### Checking a download
+
+Anyone can check that a file was built by this repository's release workflow, from the tag of its version, with [GitHub's CLI](https://cli.github.com) signed in to any account:
+
+```bash
+gh attestation verify keitora-<version>-x64.msi --repo CornelioDev/keitora --signer-workflow CornelioDev/keitora/.github/workflows/release.yml --source-ref refs/tags/v<version> --deny-self-hosted-runners
+```
+
+The same goes for `keitora-extension-<version>.zip`. Don't leave out `--signer-workflow` and `--source-ref`: without them, an attestation from any workflow of the repository passes. It proves where the file comes from, not that the code is free of bugs, and it isn't the signature Windows looks for: the beta has none, so Windows says that its publisher is unknown.
+
 ### What the repository needs
+
+Two parts: the App that prepares releases, and the settings that protect publishing them.
+
+#### The App that prepares releases
 
 Do this before merging the workflow into `main`, and again only if the key is replaced. Pull requests opened with `GITHUB_TOKEN` trigger no workflows, so a release pull request would wait forever for its checks; a GitHub App's token does trigger them. It doesn't bypass the `main` ruleset, so anything it merged would still need the required checks, and nothing needs to be added to the ruleset's bypass list.
 
 1. **Create the App** under your account's Settings → Developer settings → GitHub Apps → New GitHub App. Give it a name that doesn't depend on the repository's. Set the homepage to the repository's URL, turn the webhook off, and allow installation only on this account. It needs these repository permissions, and no others:
-   - **Contents: Read and write**, to create the release branch and its commit, and to publish the release and its tag.
+   - **Contents: Read and write**, to create the release branch and its commit, and the tag and the draft release.
    - **Pull requests: Read and write**, to open and update the release pull request, and for its labels (`autorelease: pending`, `autorelease: tagged`) and its comment.
    - **Metadata: Read-only**, which GitHub adds on its own.
 
@@ -487,6 +571,62 @@ To rotate the key, which is also the first step if it may have leaked: generate 
 No required check runs this workflow, so a pull request that updates `release-please-action`, Dependabot's included, proves nothing about it by passing. It receives a token that can write to the repository, so read the diff of the action's `dist/` before merging one.
 
 If a run fails with `refusing to allow a GitHub App to create or update workflow`, GitHub rejected rebuilding the release branch on a `main` whose `.github/workflows/` has changed since. Delete the branch `release-please--branches--main` and re-run the failed job: a new branch has nothing to compare against. Don't grant the App the `workflows` permission to avoid this without a security review: it would turn writing code into controlling CI and its secrets.
+
+#### The settings that protect publishing
+
+Only the maintainer changes these, once, before merging the first release pull request. The commands are for Git Bash, with `gh` signed in as an administrator of the repository.
+
+1. **A second ruleset on `main`, `main updates`** ([#3](https://github.com/CornelioDev/keitora/issues/3)). Its one rule, "Restrict updates", lets only those on its bypass list update `main`, and the list has only the repository admin role, "For pull requests only". So the App can't merge, whatever it has written, and a person still goes through a pull request and the checks of the `main` ruleset, which stays as it is.
+
+   ```bash
+   gh api --method POST repos/CornelioDev/keitora/rulesets --input - <<'EOF'
+   {
+     "name": "main updates",
+     "target": "branch",
+     "enforcement": "active",
+     "conditions": { "ref_name": { "include": ["~DEFAULT_BRANCH"], "exclude": [] } },
+     "rules": [{ "type": "update" }],
+     "bypass_actors": [{ "actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "pull_request" }]
+   }
+   EOF
+   ```
+
+   The release workflow fails without this rule and those of `release tags`, but GitHub doesn't let it see the bypass list, so check that by hand. List the rulesets for its id, and look at it: one rule, `update`, and one bypass actor. The number 5 is GitHub's id for the admin role, so see in Settings → Rules → Rulesets that it says "Repository admin":
+
+   ```bash
+   gh api repos/CornelioDev/keitora/rulesets --jq '.[] | {id, name, enforcement}'
+   gh api repos/CornelioDev/keitora/rulesets/<id> --jq '{enforcement, rules, bypass_actors}'
+   ```
+
+   Then merge a small pull request, to see whether `gh pr merge` needs `--admin`. If it blocks normal merges, set its enforcement to Disabled and rethink it.
+
+2. **An environment `release`**, with the maintainer as required reviewer and deployments only from `v*` tags. The approval is what publishes, so the workflow refuses to start without a reviewer: GitHub creates an environment that doesn't exist with no protection.
+
+   ```bash
+   gh api --method PUT repos/CornelioDev/keitora/environments/release --input - <<EOF
+   {
+     "reviewers": [{ "type": "User", "id": $(gh api user --jq .id) }],
+     "deployment_branch_policy": { "protected_branches": false, "custom_branch_policies": true }
+   }
+   EOF
+   gh api --method POST repos/CornelioDev/keitora/environments/release/deployment-branch-policies -f name='v*' -f type=tag
+   ```
+
+   To check it: the first command must show the maintainer, and the second one entry, `v*`, of type `tag`.
+
+   ```bash
+   gh api repos/CornelioDev/keitora/environments/release --jq '.protection_rules[] | select(.type == "required_reviewers") | .reviewers[].reviewer.login'
+   gh api repos/CornelioDev/keitora/environments/release/deployment-branch-policies --jq '.branch_policies[] | {name, type}'
+   ```
+
+   Leave "Prevent self-review" off: there is only one maintainer.
+
+3. **Immutable Releases**: Settings → General → Releases → "Enable release immutability", or the first command below. Once a release is published, nobody can add, replace or delete its files or move its tag, which is why the workflow adds them while it is a draft. It applies only to releases published afterwards. The second command must show `true`.
+
+   ```bash
+   gh api --method PUT repos/CornelioDev/keitora/immutable-releases
+   gh api repos/CornelioDev/keitora/immutable-releases --jq .enabled
+   ```
 
 ## Labels
 

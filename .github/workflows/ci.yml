@@ -258,8 +258,15 @@ jobs:
         with:
           package_json_file: apps/desktop/package.json
 
-      # WiX runs on the .NET SDK that the runner's image has; its own version is pinned in
-      # installer/.config/dotnet-tools.json.
+      # WiX runs on this SDK. Its own version is pinned in installer/.config/dotnet-tools.json,
+      # and who must have signed it in installer/nuget.config. With `check-latest: false`, the
+      # image's SDK is used if installer/global.json allows it, with nothing downloaded.
+      - name: Install the .NET SDK
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: installer/global.json
+          check-latest: false
+
       - name: Build the MSI
         run: just msi
 

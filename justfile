@@ -157,7 +157,14 @@ package-extension:
 # and an MSI whose native messaging manifests allow only that extension, in every browser.
 
 # Build the beta's extension package and its MSI
-beta: package-extension beta-msi
+beta: remove-msi package-extension beta-msi
+
+# First, so that if anything after it fails, an MSI of an earlier `just msi`, for other
+# extensions, isn't left where the beta's goes. scripts/build-msi.mjs deletes it too, but only
+# once everything before it has worked. The JavaScript has no spaces, for cmd.exe.
+[private]
+remove-msi:
+    node -e fs.rmSync('target/msi',{recursive:true,force:true})
 
 # `$` exports the parameters, so `just msi` gets the committed id whatever the caller has in
 # these variables. A default is only evaluated when the recipe runs. The JavaScript has no
