@@ -35,7 +35,7 @@ The first releases will be betas. The first one won't be signed, so Windows will
 
 ## Good to know
 
-Strict mode is meant to stop you from giving in to a distraction, not to stop a determined administrator: someone with administrator rights on the computer can always get around it. The user guide will explain exactly what it does and doesn't cover.
+Strict mode is meant to stop you from giving in to a distraction, not to stop a determined administrator: someone with administrator rights on the computer can always get around it. The [user guide](docs/user-guide.md#what-strict-mode-cant-do) explains what it does and doesn't cover.
 
 ## Follow along
 

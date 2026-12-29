@@ -6,6 +6,8 @@ body:
     attributes:
       value: |
         Thanks for the report! For **security vulnerabilities**, don't use this form — see SECURITY.md.
+
+        The [user guide](https://github.com/CornelioDev/keitora/blob/main/docs/user-guide.md#if-something-goes-wrong) has the solution to some common problems.
   - type: textarea
     id: what-happened
     attributes:
@@ -27,7 +29,8 @@ body:
     id: version
     attributes:
       label: Keitora version
-      placeholder: "0.1.0"
+      description: The full one, as in the name of the installer you downloaded. Windows only shows its first three numbers.
+      placeholder: "0.1.0-beta.1"
     validations:
       required: true
   - type: dropdown
