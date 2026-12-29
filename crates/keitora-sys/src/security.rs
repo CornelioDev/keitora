@@ -560,9 +560,9 @@ fn read_owner_and_dacl(owner: PSID, dacl: *const ACL) -> io::Result<FileSecurity
 /// `sid` in the text form SDDL uses.
 ///
 /// `sid` must point to a valid SID that stays alive for the call.
-fn sid_to_text(sid: PSID) -> io::Result<String> {
+pub(crate) fn sid_to_text(sid: PSID) -> io::Result<String> {
     let mut text: *mut u16 = ptr::null_mut();
-    // SAFETY: `sid` is the SID of the token read above, valid for the call,
+    // SAFETY: `sid` is valid for the call, as the caller of this function says,
     // and `text` is a valid place for the string Windows allocates.
     let converted = unsafe { ConvertSidToStringSidW(sid, &raw mut text) };
     if converted == FALSE || text.is_null() {

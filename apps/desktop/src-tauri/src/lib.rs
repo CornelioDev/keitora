@@ -26,10 +26,10 @@
 //! - Windows notifications (`notify`, through `tauri-plugin-notification`)
 //!   tell of a new phase, a completed session and a closed program;
 //!   [`Notifier`] decides when.
-//! - Launch at login (`autostart`, through `tauri-plugin-autostart`) is
-//!   read from and written to Windows by a [`LaunchAtLogin`] backend; a
-//!   launch at login passes [`LAUNCH_AT_LOGIN_ARG`] and starts hidden in the
-//!   tray ([`launched_at_login`]).
+//! - Launch at login (`autostart`) is read from and written to Windows by a
+//!   [`LaunchAtLogin`] backend, the app's being [`UserRunEntry`]; a launch at
+//!   login passes [`LAUNCH_AT_LOGIN_ARG`] and starts hidden in the tray
+//!   ([`launched_at_login`]).
 //! - A second launch brings the running app's window to the front instead
 //!   ([`single_instance`], [`on_second_instance`], [`bring_to_front`]).
 //! - [`ClientConfig`] says which pipe to use and who must serve it; the
@@ -63,7 +63,9 @@ use specta_typescript::Typescript;
 use tauri::plugin::TauriPlugin;
 use tauri::{Builder, Runtime};
 
-pub use autostart::{LAUNCH_AT_LOGIN_ARG, LaunchAtLogin, LaunchAtLoginError, launched_at_login};
+pub use autostart::{
+    LAUNCH_AT_LOGIN_ARG, LaunchAtLogin, LaunchAtLoginError, UserRunEntry, launched_at_login,
+};
 pub use config::{ClientConfig, ServerIdentity};
 pub use instance::{MainWindow, bring_to_front, on_second_instance, single_instance};
 pub use notify::{Notice, NotificationTexts, Notifier, notice_for};
@@ -118,14 +120,13 @@ pub fn run() -> tauri::Result<()> {
 }
 
 /// Registers the IPC commands and the local commands on `builder`,
-/// `tauri-plugin-notification`, through which the notices are shown,
-/// `tauri-plugin-autostart`, which reads and writes launch at login, and a
+/// `tauri-plugin-notification`, through which the notices are shown, and a
 /// plugin that, when the app starts, subscribes to the service's events and
 /// puts the icon in the tray, and that hides the main window when it is
 /// closed.
 ///
-/// It is [`configure_with`] with `tauri-plugin-autostart` as the
-/// launch-at-login backend. It leaves out [`single_instance`], whose plugin
+/// It is [`configure_with`] with this user's `Run` entry `Keitora`, for the
+/// running program, as the launch-at-login backend ([`UserRunEntry`]). It leaves out [`single_instance`], whose plugin
 /// ends the process if another app with the same identifier runs in it.
 ///
 /// The plugins leave `builder`'s own setup alone, so the caller may add one
@@ -134,30 +135,22 @@ pub fn run() -> tauri::Result<()> {
 /// The commands talk to the pipe `config` names, and only once its server is
 /// the one `config` names.
 pub fn configure<R: Runtime>(builder: Builder<R>, config: ClientConfig) -> Builder<R> {
-    with_launch_at_login(
-        builder.plugin(autostart::plugin()),
-        config,
-        autostart::Backend::Autostart,
-    )
+    with_launch_at_login(builder, config, autostart::Backend::real())
 }
 
-/// What [`configure`] does, with `launch_at_login` instead of
-/// `tauri-plugin-autostart` behind the commands `get_launch_at_login` and
-/// `set_launch_at_login`; the plugin isn't registered.
+/// What [`configure`] does, with `launch_at_login` instead of the app's real
+/// backend behind the commands `get_launch_at_login` and
+/// `set_launch_at_login`.
 pub fn configure_with<R: Runtime>(
     builder: Builder<R>,
     config: ClientConfig,
     launch_at_login: impl LaunchAtLogin,
 ) -> Builder<R> {
-    with_launch_at_login(
-        builder,
-        config,
-        autostart::Backend::Given(Box::new(launch_at_login)),
-    )
+    with_launch_at_login(builder, config, autostart::Backend::new(launch_at_login))
 }
 
-/// What [`configure`] and [`configure_with`] share: everything but the
-/// autostart plugin, with `backend` behind the launch-at-login commands.
+/// What [`configure`] and [`configure_with`] share: everything, with `backend`
+/// behind the launch-at-login commands.
 fn with_launch_at_login<R: Runtime>(
     builder: Builder<R>,
     config: ClientConfig,
@@ -223,8 +216,8 @@ fn bindings_builder<R: Runtime>() -> tauri_specta::Builder<R> {
             picker::pick_executable::<R>,
             tray::set_tray_texts,
             notify::set_notification_texts,
-            autostart::get_launch_at_login::<R>,
-            autostart::set_launch_at_login::<R>,
+            autostart::get_launch_at_login,
+            autostart::set_launch_at_login,
         ])
         .events(tauri_specta::collect_events![wire::ServiceEvent])
 }

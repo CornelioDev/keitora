@@ -97,8 +97,8 @@ mod schema;
 mod wall_time;
 
 pub use error::StoreError;
-pub(crate) use file_trust::is_admin_account;
 pub use file_trust::{Distrust, StoreFiles, check_security};
+pub(crate) use file_trust::{HoldError, is_admin_account};
 
 /// The database's file name inside the data folder
 /// ([`crate::data_dir`]).

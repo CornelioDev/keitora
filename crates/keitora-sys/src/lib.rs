@@ -29,10 +29,13 @@
 )]
 
 pub mod console;
+pub mod event_log;
 pub mod file_system;
 pub mod globalization;
 pub mod group_policy;
+pub mod known_folder;
 pub mod library_loader;
+pub mod local_group;
 pub mod named_pipe;
 pub mod process;
 pub mod registry;

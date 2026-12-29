@@ -1,6 +1,6 @@
 # 0032 — Lock the data folder to SYSTEM and Administrators, and check the store's files by handle
 
-- **Status:** Accepted
+- **Status:** Accepted, extended by [ADR-0038](0038-judge-a-found-data-folder-and-report-refusals-in-the-event-log.md) (a refusal also goes to the event log, and the installer uses the store's check)
 - **Date:** 2026-12-23
 
 ## Context

@@ -8,10 +8,10 @@
 //!   user may also turn off in Task Manager. The app keeps no copy of it, so
 //!   [`get_launch_at_login`] reads Windows on every call.
 //! - **Who reads and writes it.** A [`LaunchAtLogin`] backend. The app's real
-//!   one is `tauri-plugin-autostart`'s manager, used through its Rust API
-//!   only: the interface gets no `autostart:*` permission, so it can't call
-//!   the plugin's own commands (`capabilities/default.json`). Tests give a
-//!   fake to `configure_with`.
+//!   one is [`UserRunEntry`], this user's entry alone. It isn't
+//!   `tauri-plugin-autostart`, whose `auto-launch` also writes, reads and
+//!   deletes an entry for every user (#225). Tests give a fake to
+//!   `configure_with`.
 //! - **What the interface sees.** Two local commands that send nothing to
 //!   the service, so they work whatever the session, strict or not. A
 //!   failure is `{ "code": "launch_at_login_failed" }`, with no message from
@@ -22,10 +22,12 @@
 
 use std::error::Error;
 use std::ffi::OsStr;
+use std::io;
+use std::os::windows::ffi::OsStrExt as _;
+use std::path::Path;
 
-use tauri::plugin::TauriPlugin;
-use tauri::{AppHandle, Manager as _, Runtime, State};
-use tauri_plugin_autostart::AutoLaunchManager;
+use keitora_sys::registry::{Access, Hive, Key, REG_SZ, Value};
+use tauri::State;
 
 use crate::error::CommandError;
 
@@ -33,11 +35,24 @@ use crate::error::CommandError;
 /// launched at login.
 pub const LAUNCH_AT_LOGIN_ARG: &str = "--autostart";
 
+/// The name of the app's `Run` entry.
+const ENTRY_NAME: &str = "Keitora";
+
+/// The key, under `HKEY_CURRENT_USER`, whose values Windows starts when the
+/// user logs in.
+const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+
+/// The key, under `HKEY_CURRENT_USER`, where Task Manager keeps which of those
+/// are on: a binary value of the same name, whose first byte is odd if the user
+/// turned it off. Microsoft doesn't document it.
+const APPROVED_KEY: &str =
+    r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
+
 /// What a [`LaunchAtLogin`] backend fails with.
 pub type LaunchAtLoginError = Box<dyn Error + Send + Sync>;
 
 /// Where Windows keeps whether it starts the app at login. The app's real
-/// one is `tauri-plugin-autostart` (`AutoLaunchManager`); tests give a fake.
+/// one is [`UserRunEntry`]; tests give a fake.
 pub trait LaunchAtLogin: Send + Sync + 'static {
     /// Whether Windows starts the app at login now.
     ///
@@ -54,56 +69,99 @@ pub trait LaunchAtLogin: Send + Sync + 'static {
     fn set_enabled(&self, enabled: bool) -> Result<(), LaunchAtLoginError>;
 }
 
-/// The real backend: the `Run` entry, through `tauri-plugin-autostart`.
-impl LaunchAtLogin for AutoLaunchManager {
+/// The app's real backend: the value `name` of this user's `Run` key, which
+/// starts `program` with [`LAUNCH_AT_LOGIN_ARG`].
+///
+/// It never reads nor writes `HKEY_LOCAL_MACHINE`, whose entries start a
+/// program for every user, not even when the app runs elevated (#225).
+#[derive(Debug)]
+pub struct UserRunEntry {
+    /// The value's name.
+    name: String,
+    /// The command line it holds.
+    command: Value,
+}
+
+impl UserRunEntry {
+    /// The entry `name` that starts `program`, an absolute path. Creating it
+    /// writes nothing.
+    pub fn new(name: &str, program: &Path) -> Self {
+        let data = OsStr::new("\"")
+            .encode_wide()
+            .chain(program.as_os_str().encode_wide())
+            .chain(format!("\" {LAUNCH_AT_LOGIN_ARG}\0").encode_utf16())
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        Self {
+            name: name.to_owned(),
+            command: Value { kind: REG_SZ, data },
+        }
+    }
+
+    /// Whether the user turned the entry off in Task Manager.
+    fn is_turned_off(&self) -> io::Result<bool> {
+        let state = match Key::open(Hive::CurrentUser, APPROVED_KEY, Access::Read)? {
+            Some(key) => key.query(&self.name)?,
+            None => None,
+        };
+        Ok(state.is_some_and(|state| state.data.first().is_some_and(|byte| byte % 2 == 1)))
+    }
+}
+
+impl LaunchAtLogin for UserRunEntry {
     fn is_enabled(&self) -> Result<bool, LaunchAtLoginError> {
-        Ok(AutoLaunchManager::is_enabled(self)?)
+        let Some(key) = Key::open(Hive::CurrentUser, RUN_KEY, Access::Read)? else {
+            return Ok(false);
+        };
+        Ok(key.query(&self.name)?.is_some() && !self.is_turned_off()?)
     }
 
     fn set_enabled(&self, enabled: bool) -> Result<(), LaunchAtLoginError> {
         if enabled {
-            self.enable()?;
-        } else {
-            self.disable()?;
+            Key::create(Hive::CurrentUser, RUN_KEY, Access::ReadWrite)?
+                .set(&self.name, &self.command)?;
+            // With no state of Task Manager's, the entry is on.
+            if self.is_turned_off()?
+                && let Some(key) = Key::open(Hive::CurrentUser, APPROVED_KEY, Access::ReadWrite)?
+            {
+                key.delete_value(&self.name)?;
+            }
+        } else if let Some(key) = Key::open(Hive::CurrentUser, RUN_KEY, Access::ReadWrite)? {
+            key.delete_value(&self.name)?;
         }
         Ok(())
     }
 }
 
-/// The backend the commands use, kept in the app's state.
-pub(crate) enum Backend {
-    /// `tauri-plugin-autostart`'s manager, which the plugin puts in the
-    /// app's state when it starts.
-    Autostart,
-    /// The backend given to `configure_with`.
-    Given(Box<dyn LaunchAtLogin>),
-}
+/// The backend the commands use, kept in the app's state. There is none if
+/// Windows didn't say which program is running.
+pub(crate) struct Backend(Option<Box<dyn LaunchAtLogin>>);
 
 impl Backend {
+    /// `backend` behind the commands.
+    pub(crate) fn new(backend: impl LaunchAtLogin) -> Self {
+        Self(Some(Box::new(backend)))
+    }
+
+    /// The app's real one: the entry [`ENTRY_NAME`], which starts the running
+    /// program.
+    pub(crate) fn real() -> Self {
+        std::env::current_exe().map_or(Self(None), |program| {
+            Self::new(UserRunEntry::new(ENTRY_NAME, &program))
+        })
+    }
+
     /// Runs `action` on the backend, turning any failure into the client's
     /// own error, so that no message from Windows reaches the interface.
-    fn call<R: Runtime, T>(
+    fn call<T>(
         &self,
-        app: &AppHandle<R>,
         action: impl FnOnce(&dyn LaunchAtLogin) -> Result<T, LaunchAtLoginError>,
     ) -> Result<T, CommandError> {
-        let result = match self {
-            Self::Given(backend) => action(backend.as_ref()),
-            Self::Autostart => match app.try_state::<AutoLaunchManager>() {
-                Some(manager) => action(manager.inner()),
-                None => return Err(CommandError::LaunchAtLoginFailed),
-            },
-        };
-        result.map_err(|_| CommandError::LaunchAtLoginFailed)
+        self.0
+            .as_deref()
+            .and_then(|backend| action(backend).ok())
+            .ok_or(CommandError::LaunchAtLoginFailed)
     }
-}
-
-/// `tauri-plugin-autostart`, whose `Run` entry starts the app with
-/// [`LAUNCH_AT_LOGIN_ARG`].
-pub(crate) fn plugin<R: Runtime>() -> TauriPlugin<R> {
-    tauri_plugin_autostart::Builder::new()
-        .arg(LAUNCH_AT_LOGIN_ARG)
-        .build()
 }
 
 /// Whether `args`, the command line with the program first, as
@@ -126,11 +184,8 @@ where
 ///
 /// Rejects with `launch_at_login_failed` if the setting can't be read.
 #[tauri::command(async)]
-pub(crate) fn get_launch_at_login<R: Runtime>(
-    app: AppHandle<R>,
-    backend: State<'_, Backend>,
-) -> Result<bool, CommandError> {
-    backend.call(&app, |backend| backend.is_enabled())
+pub(crate) fn get_launch_at_login(backend: State<'_, Backend>) -> Result<bool, CommandError> {
+    backend.call(|backend| backend.is_enabled())
 }
 
 /// Makes Windows start the app at login, or stop doing so. Sends nothing to
@@ -141,12 +196,11 @@ pub(crate) fn get_launch_at_login<R: Runtime>(
 /// Rejects with `launch_at_login_failed` if the setting can't be changed;
 /// what Windows had may then be unchanged.
 #[tauri::command(async)]
-pub(crate) fn set_launch_at_login<R: Runtime>(
-    app: AppHandle<R>,
+pub(crate) fn set_launch_at_login(
     backend: State<'_, Backend>,
     enabled: bool,
 ) -> Result<(), CommandError> {
-    backend.call(&app, |backend| backend.set_enabled(enabled))
+    backend.call(|backend| backend.set_enabled(enabled))
 }
 
 #[cfg(test)]

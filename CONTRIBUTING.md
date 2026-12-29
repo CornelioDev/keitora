@@ -177,9 +177,10 @@ $env:KEITORA_TEST_MSI = (Get-Item target\msi\keitora-*-x64.msi).FullName
 cargo test --locked -p keitora-service --test acceptance_t6_1_msi -- --test-threads=1 --nocapture
 cargo test --locked -p keitora-service --test acceptance_t5_5_msi -- --test-threads=1 --nocapture
 cargo test --locked -p keitora-service --test acceptance_t6_9_msi -- --test-threads=1 --nocapture
+cargo test --locked -p keitora-service --test acceptance_t6_10_msi -- --test-threads=1 --nocapture
 ```
 
-With `KEITORA_TEST_MSI_INSTALL=1` as well, and elevated, the tests install and uninstall it for real, planting folders in `C:\ProgramData` and policies in `HKEY_LOCAL_MACHINE`, and running a strict session of three minutes that it must refuse to be uninstalled in: **only on a computer that is thrown away**, as CI's `Installer` job does. If an installation fails, `msiexec /i <msi> /l*v install.log` writes a log; search it for `return value 3`.
+With `KEITORA_TEST_MSI_INSTALL=1` as well, and elevated, the tests install and uninstall it for real, planting folders in `C:\ProgramData` and policies in `HKEY_LOCAL_MACHINE`, and running a strict session of three minutes that it must refuse to be uninstalled in: **only on a computer that is thrown away**, as CI's `Installer` job does. If an installation fails, `msiexec /i <msi> /l*v install.log` writes a log; search it for `return value 3`. If the data folder was the problem, the event log `Application` says why, with the source `Keitora`.
 
 ### Fuzzing
 

@@ -508,7 +508,8 @@ fn kind(custom_action: &msi::Row) -> i32 {
     custom_action.number("Type") & 0x3f
 }
 
-/// The name of the one custom action whose command line is `argument`.
+/// The name of the one custom action whose command line is `argument`, but
+/// for one that only runs on rollback (T-6.10's, in `acceptance_t6_10_msi.rs`).
 fn action(database: &Database, argument: &str) -> String {
     let found: Vec<_> = database
         .rows("CustomAction")
@@ -516,6 +517,8 @@ fn action(database: &Database, argument: &str) -> String {
         .filter(|row| {
             [EXE_IN_MSI, EXE_INSTALLED].contains(&kind(row))
                 && row.text("Target").trim() == argument
+                // msidbCustomActionTypeRollback.
+                && !has(row.number("Type"), 0x100)
         })
         .collect();
     let [action] = found.as_slice() else {
