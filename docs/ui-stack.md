@@ -90,6 +90,20 @@ The radius scale (`rounded-sm` … `rounded-4xl`, defined in `apps/desktop/src/s
 
 Toasts are 12px like cards: `Sonner.vue` gives them the `rounded-2xl` class, but vue-sonner's own rule sets their radius to `--border-radius`, which `Sonner.vue` sets to `var(--radius)`. Switches and scrollbars are pills (`rounded-full`); sheets sit against a window edge and keep square corners.
 
+## App icon
+
+The desktop app, its tray, the MSI and the extension share one icon, with a drawing for each range of sizes in `docs/assets/brand/`:
+
+| Drawing | Sizes |
+|---|---|
+| `keitora-icon.svg` | 48 px and up |
+| `keitora-icon-small.svg` | 24 and 32 px |
+| `keitora-icon-16.svg` | 16 px |
+
+`just icons` turns them into the files in `apps/desktop/src-tauri/icons/` and `extension/src/icons/`. Edit the drawings, never those files, and commit both.
+
+The window and the tray always use the 32 px image, because Tauri takes the first one of `icon.ico`: where Windows needs 16 px there, it shrinks that one instead of using the 16 px drawing.
+
 ## Window
 
 - Default 960 × 640, minimum 780 × 560.

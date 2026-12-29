@@ -173,6 +173,14 @@ remove-msi:
 beta-msi $KEITORA_CHROME_EXTENSION_ID=`node -p require('./extension/beta-key.json').id` $KEITORA_EDGE_EXTENSION_ID=KEITORA_CHROME_EXTENSION_ID:
     just msi
 
+# Not part of `check`: the icons are committed, and only a change to the drawings in
+# docs/assets/brand needs this. The script says which drawing is for which size.
+
+# Draw the icons of the desktop app and the extension again, from their SVG files
+icons:
+    pnpm --dir apps/desktop install --frozen-lockfile
+    node scripts/build-icons.mjs
+
 # Not part of `check`, which stays the fast gate: this needs extra tools
 # (cargo-llvm-cov, llvm-tools), compiles the crates a second time and slows the
 # frontend tests down. CI runs it as a job of its own.
