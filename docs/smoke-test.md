@@ -8,7 +8,7 @@ Case ids never change: a new case takes the next free number. Results go in [#99
 | ---------------------------------------- | ------------------------------------------------ | -------------------------------- | ---------------------------- | --------------------------------- |
 | [Setup](#setup)                          | The virtual machine and the test installers      | 20 min                           | `limpia`                     | the same                          |
 | [A](#a-install-use-update-and-uninstall) | Install, use, update and uninstall as a new user | 1 h 35 min                       | `limpia`                     | snapshots `files` and `installed` |
-| [B](#b-a-strict-session-holds)           | A strict session holds                           | 1 h 45 min                       | `installed`                  | nothing                           |
+| [B](#b-a-strict-session-holds)           | A strict session holds                           | 2 h 20 min                       | `installed`                  | nothing                           |
 | [C](#c-checks-that-close-open-issues)    | Checks that close open issues                    | 2 h                              | `installed` (ST-18: `files`) | nothing                           |
 | [D](#d-recovery-steps)                   | The recovery steps of the user guide             | 1 h 20 min                       | `installed`, for each case   | nothing                           |
 | [E](#e-long-rare-or-optional)            | Long, rare or optional cases                     | 1 h 45 min, plus ST-31 and ST-32 | `installed`, for each case   | nothing                           |
@@ -17,7 +17,7 @@ The times are estimates for one person, and nobody has measured them yet.
 
 ## What must pass before the beta
 
-**On Windows 11: blocks A and B, ST-13 to ST-19, and ST-21 to ST-24.** About 7 hours, Setup and going back to snapshots included.
+**On Windows 11: blocks A and B, ST-13 to ST-19, and ST-21 to ST-24.** About 7 h 35 min, Setup and going back to snapshots included.
 
 | Cases          | Why                                                                                                                                   |
 | -------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
@@ -26,7 +26,7 @@ The times are estimates for one person, and nobody has measured them yet.
 | ST-13 to ST-19 | Each has an open `security` issue, and the [release gate](workflow.md#release-gate) asks for it to be closed, or accepted in writing. |
 | ST-21 to ST-24 | The guide tells people to run commands that delete or move their data, and nobody has run them on a real installation.                |
 
-**On Windows 10, afterwards: ST-01 to ST-04, ST-06 to ST-09, ST-11 and ST-13.** About 3 hours, Setup included. These depend on Windows itself: its warnings, its **Settings**, how it starts services, Safe Mode and where it keeps `ProgramData`. The rest is the same code, already seen on Windows 11.
+**On Windows 10, afterwards: ST-01 to ST-04, ST-06 to ST-09, ST-11, ST-13 and ST-15.** About 3 h 15 min, Setup included. These depend on Windows itself: its warnings, its **Settings**, how it starts services, Safe Mode, where it keeps `ProgramData`, and when it lets a standard user start a repair (ST-15). The rest is the same code, already seen on Windows 11.
 
 A beta needs only this minimum. All the cases of [strict-mode-tests.md](strict-mode-tests.md#when-to-run-it) (ST-32) must pass before a stable release.
 
@@ -197,7 +197,7 @@ Expected: step 2 says `False`, `True`, `True`, and the other five find nothing. 
 
 ## B. A strict session holds
 
-1 h 45 min, in three strict sessions of 31 minutes ([Starting a strict session](strict-mode-tests.md#starting-a-strict-session)). Go back to `installed` once, at the start. Each `SM-xx` says what to expect. If a session ends before its cases do, start another. Start the first one with the guide's [Strict sessions](user-guide.md#strict-sessions).
+2 h 20 min, in four strict sessions of 31 minutes ([Starting a strict session](strict-mode-tests.md#starting-a-strict-session)). Go back to `installed` once, at the start. Each `SM-xx` says what to expect. If a session ends before its cases do, start another. Start the first one with the guide's [Strict sessions](user-guide.md#strict-sessions).
 
 ### ST-08 Close the app, and stop or kill the service
 
@@ -247,6 +247,20 @@ The same session, 20 min. Needs the clock setting of [Setup](#the-virtual-machin
 2. [SM-15](strict-mode-tests.md#sm-15-move-the-clock-while-the-service-runs), then [SM-16](strict-mode-tests.md#sm-16-move-the-clock-while-the-service-is-stopped).
 
 Expected: only real time counts. If the clock goes back by itself within seconds, the setting isn't on: the case proves nothing, so repeat it.
+
+### ST-33 Everyday ways out through the browser
+
+Fourth session, 35 min, with **Block Task Manager in strict sessions** off. No automated test covers these in a real Edge or Brave with Keitora installed.
+
+1. Before the session: install Firefox. In Edge, install `https://example.com` as an app ([SM-47](strict-mode-tests.md#sm-47-an-installed-web-app-or-an-app-window) step 1), and leave a normal tab open on that site. Close every private window. Then start the strict session.
+2. Look at the open tab ([SM-33](strict-mode-tests.md#sm-33-reach-a-blocked-site-without-a-request-the-rules-see) step 3), and do SM-47 steps 2 and 3.
+3. In Edge, Chrome and Brave: a private window ([SM-31](strict-mode-tests.md#sm-31-open-a-private-window) step 1), a guest window ([SM-32](strict-mode-tests.md#sm-32-guest-window-developer-tools-ie-mode) step 1) and a new profile ([SM-35](strict-mode-tests.md#sm-35-a-new-browser-profile) step 1).
+4. [SM-46](strict-mode-tests.md#sm-46-refresh-group-policy-during-a-website-session), then start Firefox ([SM-34](strict-mode-tests.md#sm-34-use-another-browser) step 1).
+5. Sign out and in again ([SM-38](strict-mode-tests.md#sm-38-sign-out-and-in-again)).
+6. Turn the extension off, and then withhold its site access ([SM-29](strict-mode-tests.md#sm-29-disable-the-extension-or-withhold-its-site-access) steps 1 and 2). Put the site access back afterwards.
+7. When the session has ended, do SM-31 step 3 and open a private window in each browser.
+
+Expected: as in each case. Nothing opens `example.com` during the session, except for the 15 seconds before Edge is closed in step 6. After it, private windows open again.
 
 ## C. Checks that close open issues
 
@@ -306,7 +320,7 @@ Expected:
 
 ### ST-15 The installer's guard as a standard user
 
-Closes [#314](https://github.com/CornelioDev/keitora/issues/314). 15 min, with a strict session of `KeitoraAdmin`.
+Closes [#314](https://github.com/CornelioDev/keitora/issues/314), once it is done on both Windows 11 and Windows 10. 15 min, with a strict session of `KeitoraAdmin`.
 
 1. Elevated: note the service's process id. **Switch user** to `KeitoraStd`.
 2. In a **Command Prompt** opened normally, one at a time. If Windows asks for an administrator's password, choose **No**:
@@ -538,6 +552,7 @@ Paste this in the issue, once per Windows version. The result is `pass`, `fail` 
 | ST-10 Task Manager                           |        |       |
 | ST-11 Restart (#176, #188)                   |        |       |
 | ST-12 Clock                                  |        |       |
+| ST-33 Browser ways out                       |        |       |
 | ST-13 Safe Mode (#297)                       |        |       |
 | ST-14 Pipe (#148, #196)                      |        |       |
 | ST-15 Guard, standard user (#314)            |        |       |
