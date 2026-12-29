@@ -38,7 +38,7 @@ A small Windows service holds the timer and enforces the blocklists; the desktop
 
 ## Installation
 
-Not available yet. The first beta will ship as an unsigned `.msi`, with the browser extension to load by hand, on the [Releases](https://github.com/CornelioDev/keitora/releases) page.
+Not available yet. The first beta will ship as an unsigned `.msi`, with the browser extension to load by hand, on the [Releases](https://github.com/CornelioDev/keitora/releases) page. The [user guide](docs/user-guide.md) already explains how to check the download, install it and start your first session.
 
 ## Contributing
 
