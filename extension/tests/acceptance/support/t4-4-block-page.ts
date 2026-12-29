@@ -200,10 +200,16 @@ export class ChromeFake {
     this.pushRaw({ type: BLOCK_STATE, state });
   }
 
-  /** Pushes any message to the page's listeners. */
-  pushRaw(message: unknown): void {
+  /**
+   * Pushes any message to the page's listeners, from the service worker unless
+   * another sender is given.
+   */
+  pushRaw(
+    message: unknown,
+    sender: unknown = { id: this.api.runtime.id },
+  ): void {
     for (const listener of [...this.listeners]) {
-      listener(message, { id: this.api.runtime.id }, () => {});
+      listener(message, sender, () => {});
     }
   }
 
