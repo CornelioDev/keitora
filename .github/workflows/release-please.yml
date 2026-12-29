@@ -1,19 +1,21 @@
-# Opens and updates the release pull request, and publishes a GitHub Release when
-# it is merged (T-0.14). CONTRIBUTING.md, "Releases", has the whole flow and the
-# setup this needs. What gets released is in release-please-config.json.
+# Opens and updates the release pull request, and creates the tag and a draft GitHub
+# Release when it is merged (T-0.14). CONTRIBUTING.md, "Releases", has the whole flow
+# and the setup this needs. What gets released is in release-please-config.json.
 #
-# This workflow publishes no binaries: T-6.5 adds them.
+# This workflow publishes nothing. The tag starts release.yml, which builds the files,
+# adds them to the draft and publishes it once the maintainer approves (T-6.5). A tag
+# made with `GITHUB_TOKEN` wouldn't start it; one made with the App's token does.
 #
 # Why a GitHub App and not `GITHUB_TOKEN`: pull requests opened with `GITHUB_TOKEN`
 # trigger no workflows, so a release pull request would wait forever for the checks
-# that the `main` ruleset requires. The App's token doesn't bypass the ruleset, so
-# anything it merged would still need those checks. That a person merges the pull
-# request is a rule we follow, not something enforced: with Contents write, the token
-# can merge a pull request into `main`, as the ruleset requires no approval, create
-# tags, even on a commit outside `main`, and publish or edit releases. The `release
-# tags` ruleset stops it moving or deleting `v*` tags. The maintainer accepted the
-# merge risk until T-6.5. Only the pinned action below receives the token, so an update
-# to that action needs its `dist/` diff read (CONTRIBUTING.md, "Releases").
+# that the `main` ruleset requires. The App's token bypasses no ruleset, and the
+# `main updates` one lets only the repository's administrators merge into `main` (#3).
+# With Contents write, the token can still create tags, even on a commit outside
+# `main`, and publish or edit releases. The `release tags` ruleset stops it moving or
+# deleting `v*` tags, release.yml refuses a tag that isn't on `main`, and what it
+# published by itself would have no attestation of release.yml. Only the pinned action
+# below receives the token, so an update to that action needs its `dist/` diff read
+# (CONTRIBUTING.md, "Releases").
 #
 # The private key is only reachable from this job:
 # - It lives in the `release-please` environment, whose deployment rule allows only
@@ -65,7 +67,7 @@ jobs:
           permission-contents: write
           permission-pull-requests: write
 
-      - name: Update the release pull request, or publish its release
+      - name: Update the release pull request, or tag its release and draft it
         uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
         with:
           token: ${{ steps.app-token.outputs.token }}
