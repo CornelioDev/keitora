@@ -10,8 +10,9 @@
 //! - a pattern that `SitePattern::check` calls `NotASitePattern` blocks
 //!   nothing, as the matcher promises;
 //! - an exception wins over the same pattern as a target when it has no
-//!   path (with a path, an ambiguous URL path is blocked on purpose: see
-//!   the `keitora_core::site` documentation);
+//!   path, so no `/` and no `\`, which the matcher reads as `/` (with a
+//!   path, an ambiguous URL path is blocked on purpose: see the
+//!   `keitora_core::site` documentation);
 //! - the answer depends only on the URL: asking twice gives the same one.
 
 #![no_main]
@@ -56,7 +57,7 @@ fuzz_target!(|data: &[u8]| {
         assert!(!blocked, "a pattern the matcher can't use blocks nothing");
     }
 
-    if !pattern.contains('/') {
+    if !pattern.contains(['/', '\\']) {
         let excepted = SiteMatcher::new(&blocklist(&[pattern], &[pattern]));
         assert!(!excepted.is_blocked(url), "an exception wins");
     }

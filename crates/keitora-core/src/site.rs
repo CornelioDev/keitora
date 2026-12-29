@@ -24,8 +24,9 @@
 //! # Patterns
 //!
 //! Targets and exceptions are [`SitePattern`]s with the same meaning: an
-//! optional `*.`, a host, and an optional path starting with `/`, such as
-//! `reddit.com`, `*.reddit.com`, `youtube.com/shorts` or `127.0.0.1`.
+//! optional `*.`, a host, and an optional path starting with `/` (or `\`,
+//! which WHATWG reads as `/`), such as `reddit.com`, `*.reddit.com`,
+//! `youtube.com/shorts` or `127.0.0.1`.
 //!
 //! - **Domain.** Compared after IDNA processing, as WHATWG does for hosts, so
 //!   letter case, Unicode or punycode (`xn--`), full-width characters and one
