@@ -408,7 +408,7 @@ This catches accidental changes, mostly by agents. It doesn't prove who wrote a 
 1. On every push to `main`, it reads the commits since the last release.
 2. If they include something to list in the changelog, it opens or updates one pull request, `chore: release <version>`, from the branch `release-please--branches--main`. It holds the new version and the changelog entry, and runs the same required checks as any other.
 3. **That pull request stays open until the maintainer decides to release, and only the maintainer merges it.** The `main updates` ruleset (see [below](#what-the-repository-needs)) keeps the App from merging it, but not an agent using the maintainer's token: for those it is a rule we follow. Merging it tags the commit `v<version>` and creates a **draft** release, which only people who can write to the repository see.
-4. The tag starts [`.github/workflows/release.yml`](.github/workflows/release.yml) ([ADR-0040](docs/adr/0040-publish-betas-from-a-tag-with-approval-and-provenance.md)). It checks that the tag is a beta's, on a commit of `main` with that version, and builds and tests the MSI and the extension's zip with [`just beta`](#building-the-beta).
+4. The tag starts [`.github/workflows/release.yml`](.github/workflows/release.yml) ([ADR-0040](docs/adr/0040-publish-betas-from-a-tag-with-approval-and-provenance.md)). It checks that the tag is a beta's, on a commit of `main` that changes nothing but the version and the changelog, and that the rulesets [below](#what-the-repository-needs) are active. Then it builds and tests the MSI and the extension's zip with [`just beta`](#building-the-beta).
 5. It then **waits for the maintainer's approval**, for up to 30 days. Approving attests both files, adds them to the draft and publishes it, still as a pre-release. Until then nothing is public.
 
 The `release tags` ruleset, with no bypass, lets tags matching `v*` be created, but nobody can move or delete them. The App can create one on any commit, which is why the workflow checks it.
@@ -456,33 +456,58 @@ gh pr update-branch <number> --rebase
 
 If that hits a conflict, delete the branch `release-please--branches--main` and re-run the last run of the workflow on `main`, which opens it again on top of `main`.
 
-Before merging:
-
-1. Confirm that the [release gate](docs/workflow.md#release-gate) lets a beta out: no open `security` issue (`gh issue list --label security`) that the maintainer hasn't accepted in writing. Confirm too that the settings [below](#what-the-repository-needs) are in place.
-2. Confirm that the version in the title has `-beta.`, while the [release gate](docs/workflow.md#release-gate) holds, and that it is the next one you expect: a jump can keep `-beta.`.
-3. Read the changelog entry in full, and compare it with `git log` since the last release: reading it shows what was added, not what was removed. Changelog and release text isn't sanitized, so treat it as untrusted when reading and when using it. Never interpolate release or tag data into a `run:` step of a workflow.
-4. Check who its commits are attributed to, with `gh pr view <number> --json commits`: one commit, from the App's bot. The `DCO` app skips commits [attributed to a bot](https://github.com/dcoapp/app/blob/main/lib/dco.js), and that attribution comes from the commit's author email, so a passing check doesn't prove who wrote it.
-
-Then merge as usual, with one difference. The release pull request passes the `DCO` check with no sign-off, so there is none for GitHub to copy into the squash commit. Add yours when merging, because every commit on `main` has one:
+Before merging, note the commit you are about to review. Do it after any `gh pr update-branch`, and before reading anything:
 
 ```bash
-gh pr merge <number> --squash --delete-branch --author-email <email> --body "Signed-off-by: <name> <email>"
+gh pr view <number> --json headRefOid --jq .headRefOid
+```
+
+Then:
+
+1. **Read what it changes.** Whoever steals the App's key can push any code to this pull request, as its bot, with every check passing, and what you merge runs as `SYSTEM` on people's computers. The first command must list exactly `.release-please-manifest.json`, `CHANGELOG.md`, `Cargo.lock`, `Cargo.toml`, `apps/desktop/package.json` and `extension/package.json`. In the second, the last four may only change the project's own version, from the last one to the new one: one line in each, and in `Cargo.lock` one per `keitora-*` package. If there is anything else, don't merge: [rotate the App's key](#what-the-repository-needs) and find out who pushed it.
+
+   ```bash
+   gh pr diff <number> --name-only
+   gh pr diff <number>
+   ```
+
+2. Confirm that the [release gate](docs/workflow.md#release-gate) lets a beta out: no open `security` issue (`gh issue list --label security`) that the maintainer hasn't accepted in writing. Confirm too that the settings [below](#what-the-repository-needs) are in place.
+3. Confirm that the version in the title has `-beta.`, while the [release gate](docs/workflow.md#release-gate) holds, and that it is the next one you expect: a jump can keep `-beta.`.
+4. Read the changelog entry in full, and compare it with `git log` since the last release: reading it shows what was added, not what was removed. Changelog and release text isn't sanitized, so treat it as untrusted when reading and when using it. Never interpolate release or tag data into a `run:` step of a workflow.
+5. Check who its commits are attributed to, with `gh pr view <number> --json commits`: one commit, from the App's bot. The `DCO` app skips commits [attributed to a bot](https://github.com/dcoapp/app/blob/main/lib/dco.js), and that attribution comes from the commit's author email, so neither a passing check nor the bot's name proves who wrote it.
+
+Then merge as usual, with one difference. The release pull request passes the `DCO` check with no sign-off, so there is none for GitHub to copy into the squash commit. Add yours when merging, because every commit on `main` has one. `--match-head-commit`, with the commit you noted, makes GitHub refuse if the pull request changed after you read it:
+
+```bash
+gh pr merge <number> --squash --delete-branch --match-head-commit <commit> --author-email <email> --body "Signed-off-by: <name> <email>"
 ```
 
 ### Publishing the beta
 
 About half an hour after merging the release pull request, the run of `Release` for the tag waits for an approval (Actions → Release, or the notification GitHub sends to the reviewer). Nothing is public yet.
 
-1. **Download the files of that run**, from the bottom of its page or with this command, and try them as [strict-mode-tests.md](docs/strict-mode-tests.md) and the smoke test (T-6.6) say. Compare their SHA-256 (`Get-FileHash`) with the run's summary: those files are the ones that get published.
+1. **Check that the run is the right one.** Its `headBranch` must be `v<version>`, and its `headSha` the commit that the second command shows, which is the one you merged:
 
    ```bash
-   gh run list --workflow release.yml --limit 3
-   gh run download <run id> --name release
+   gh run list --workflow release.yml --event push --limit 3 --json databaseId,headBranch,headSha,status
+   gh pr view <number of the release pull request> --json mergeCommit --jq .mergeCommit.oid
    ```
 
-2. **Read the draft** on the Releases page. Its text can be edited, now or later, but its files can't once it is published.
-3. **Approve** on the run's page: Review deployments → `release` → Approve and deploy. Only the maintainer does this, never an agent.
-4. When the run ends, check that the release says "Pre-release" and "Immutable", and [check a download](#checking-a-download).
+2. **Download the files of that run**, from the bottom of its page or with this command, and try them as [strict-mode-tests.md](docs/strict-mode-tests.md) and the smoke test (T-6.6) say. Compare their SHA-256 (`Get-FileHash`) with the run's summary: those files are the ones that get published.
+
+   ```bash
+   gh run download <databaseId> --name release
+   ```
+
+3. **Read the draft** on the Releases page. Its text can be edited, now or later, but its files can't once it is published.
+4. **Check that Immutable Releases is on**, as the workflow can only see it after publishing. This must show `true`:
+
+   ```bash
+   gh api repos/CornelioDev/keitora/immutable-releases --jq .enabled
+   ```
+
+5. **Approve** on the run's page: Review deployments → `release` → Approve and deploy. Only the maintainer does this, never an agent.
+6. When the run ends, check that the release says "Pre-release" and "Immutable", and [check a download](#checking-a-download).
 
 **If the files aren't good**, reject instead of approving, delete the draft, and fix the problem in a pull request with a `fix` title. That version number is spent, as its tag can't be deleted: the fix goes out as the next beta. The same goes for a problem found after publishing.
 
@@ -491,10 +516,12 @@ If the run fails:
 | Where | What to do |
 |---|---|
 | No run started | See whether the last run of `Release Please` failed, and re-run it: it creates the tag if it is missing, which starts `Release`, and the draft. If the tag exists and no run started, release the next beta |
-| `Verify the tag`, because of the environment | Create it as [below](#what-the-repository-needs), then "Re-run failed jobs" |
-| `Verify the tag`, for anything else | Don't work around it: that tag didn't come from merging a release pull request. Find out who created it, and [rotate the App's key](#what-the-repository-needs) if nobody did |
+| `Verify the tag`, because of the environment or a ruleset | Set it up as [below](#what-the-repository-needs), then "Re-run failed jobs" |
+| `Verify the tag`, for anything else | Don't work around it. Either the tag didn't come from merging a release pull request, or that pull request had more in it than a release. Read the tagged commit. If nobody can explain it, [rotate the App's key](#what-the-repository-needs), and revert on `main` whatever shouldn't be there |
 | `Build the beta` | "Re-run failed jobs" if it was the network. If the code is wrong, fix it for the next beta, as above |
-| `Publish` | Read the error, then "Re-run failed jobs", which asks for the approval again. It replaces files that an earlier attempt left in the draft. If it says that the release is already published, it changed nothing: check a download, and if that passes, there is nothing left to do |
+| `Publish` | Read the error, then "Re-run failed jobs", which asks for the approval again. It replaces files that an earlier attempt left in the draft. If it says that the release is already published, it changed nothing: look at the error of the attempt that published it |
+| `Publish`, because Immutable Releases is off | The release is public, with the right files, but they can still be changed. Turn it on ([below](#what-the-repository-needs)), run `gh release edit v<version> --draft`, and "Re-run failed jobs", which publishes it again, now immutable |
+| `Publish`, because the published release isn't what was attested | Somebody changed the draft at the last moment. Delete the release at once, [rotate the App's key](#what-the-repository-needs), and release the next beta |
 
 "Re-run all jobs" also works, but builds new files, with other SHA-256: try them again before approving. A run can be re-run for 30 days.
 
@@ -562,7 +589,7 @@ Only the maintainer changes these, once, before merging the first release pull r
    EOF
    ```
 
-   To check it, list the rulesets for its id, and look at it: one rule, `update`, and one bypass actor. The number 5 is GitHub's id for the admin role, so see in Settings → Rules → Rulesets that it says "Repository admin":
+   The release workflow fails without this rule and those of `release tags`, but GitHub doesn't let it see the bypass list, so check that by hand. List the rulesets for its id, and look at it: one rule, `update`, and one bypass actor. The number 5 is GitHub's id for the admin role, so see in Settings → Rules → Rulesets that it says "Repository admin":
 
    ```bash
    gh api repos/CornelioDev/keitora/rulesets --jq '.[] | {id, name, enforcement}'
