@@ -28,7 +28,9 @@ You need:
 
 **The beta is meant for PCs that one person uses.** If several people have an account on yours:
 
-- They all share the same blocklists, history and session. Anyone signed in can see them, change the blocklists, and stop a session that isn't strict.
+- They all share the same blocklists, history and session. Anyone signed in can see them, change the blocklists, and stop a session that isn't strict. Anyone can also start a strict one, which nobody can then stop.
+- Apps and browsers are closed only for the account that started the session.
+- Keitora doesn't tell accounts apart when it checks the extension. If someone else has the same browser open with the extension working, Keitora may say **Extension active** and leave yours open without it.
 - While a session blocks a website, some browser features are turned off for every account: private and guest windows, adding a browser profile, and connections between the browser and programs installed for one user only. A password manager's extension may stop talking to its desktop app until the session ends.
 
 ## Download and check
@@ -51,7 +53,7 @@ Windows can't tell you who made this beta, and Keitora's installer gets full acc
    winget install --id GitHub.cli --exact
    ```
 
-   If Windows doesn't know `winget`, download the tool from [cli.github.com](https://cli.github.com) instead.
+   If it asks you to accept its terms, type `Y` and press Enter. If Windows doesn't know `winget`, download the tool from [cli.github.com](https://cli.github.com) instead.
 
 3. Close PowerShell, open it again, and sign in to GitHub. It shows a code and opens your browser, where you type it. If it asks something else, press Enter to accept its suggestion.
 
@@ -87,7 +89,7 @@ You can sign the tool out afterwards with `gh auth logout`.
 
 **Why the warnings?** The beta isn't signed: it doesn't carry the certificate that tells Windows who made a program. Windows shows the same warnings for a harmless program and a harmful one, which is why the check above matters. Signing comes after the first beta.
 
-- **Smart App Control blocked it.** This Windows 11 feature can block programs that aren't signed, with no exception for a single app. You can wait for a signed version. Turning Smart App Control off would also work, but it lowers the protection of your whole PC.
+- **Smart App Control blocked it.** This Windows 11 feature can block programs that aren't signed, with no exception for a single app. Wait for a signed version. We don't recommend turning Smart App Control off, as that lowers the protection of your whole PC.
 - **It asks for the Microsoft Edge WebView2 Runtime.** Install it from [Microsoft](https://go.microsoft.com/fwlink/p/?LinkId=2124703) and open the installer again.
 - **It fails for another reason.** See [The installation fails](#the-installation-fails).
 
@@ -156,7 +158,7 @@ Good to know:
 - You can't change any blocklist.
 - You can't uninstall, repair or update Keitora.
 - Closing the app or restarting the PC doesn't end it: it goes on where it was.
-- Nobody can end it for you, and we have no code to unlock it.
+- We can't end it for you: there is no code to unlock it.
 
 So, before you start one:
 
@@ -176,8 +178,9 @@ Other things it doesn't cover:
 
 - Another device, a virtual machine, or a program run with another Windows account.
 - An app that was renamed, or a website opened inside a program that isn't a browser.
+- A blocked website reached another way: by its IP address, through a proxy, a translation or an archive site, or, in some cases, shown inside another page.
 - A browser that Keitora doesn't know, or a browser profile without the extension.
-- Changes to the extension's own files.
+- Someone who changes the extension's files, or removes its rules with the browser's developer tools.
 
 ## Update
 
@@ -212,8 +215,8 @@ Uninstalling removes the programs and puts back the browser settings that Keitor
   Remove-Item -Recurse "$env:ProgramData\Keitora"
   ```
 
-- **The app's own preferences**, such as its language and theme, in `%LOCALAPPDATA%\io.github.corneliodev.keitora`. You can delete that folder too.
-- In rare cases, a folder in `C:\ProgramData` whose name starts with `Keitora.moved-`. It holds data that Keitora [moved aside](#the-app-is-empty-after-an-update).
+- **The app's own preferences**, such as its language and theme, in a folder that you can delete too. To find it, paste `%LOCALAPPDATA%\io.github.corneliodev.keitora` in File Explorer's address bar.
+- In rare cases, folders in `C:\ProgramData` with old data: `Keitora.damaged`, if you [set it aside](#my-data-is-damaged), or a name that starts with `Keitora.moved-`, if [the installer did](#the-app-is-empty-after-an-update). Don't use the command above on a `Keitora.moved-` folder: someone else may have put links in it that lead to other files.
 
 ## If something goes wrong
 
@@ -237,19 +240,28 @@ That's normal during a session that blocks a website. Keitora turns off private 
 The service is the part of Keitora that blocks, and it runs in the background. While it doesn't work, apps aren't closed, sites may stay blocked, and the time of a session doesn't run. The app can take a while to notice that the service stopped or came back: choose **Quit Keitora** in the menu of its icon next to the clock, and open it again, to see how it really is.
 
 1. Restart the PC, wait a minute and open Keitora again.
-2. If it goes on, see whether Keitora left a message. Open **Event Viewer** from the **Start** menu, then **Windows Logs** → **Application**, and look for an error with the source **Keitora**. Windows first says that it can't find a description, and Keitora's own text comes after that. Do what it says.
+2. If it goes on, see whether [Keitora left a message](#keitoras-messages-in-event-viewer). If it says that the service won't use the folder `C:\ProgramData\Keitora`, set that folder aside with the commands in [My data is damaged](#my-data-is-damaged).
 3. If there is no message, open **Services** from the **Start** menu and look for **Keitora**:
    - If it isn't **Running** and won't start, [your antivirus](#my-antivirus-removed-or-blocked-keitora) may have taken its program away.
    - If it is **Running**, [your data may be damaged](#my-data-is-damaged).
+
+### Keitora's messages in Event Viewer
+
+When Keitora can't show a problem in the app, it leaves a message in Windows. Open **Event Viewer** from the **Start** menu, then **Windows Logs** → **Application**, and look for an error with the source **Keitora**. Windows first says that it can't find a description, and Keitora's own text comes after that.
+
+**Don't run a command just because a message there says so.** Any program on your PC can leave a message that claims to be from Keitora. Use them to learn what happened, and run only the commands in this guide.
 
 ### My antivirus removed or blocked Keitora
 
 Antivirus programs are wary of new, unsigned programs, and Keitora closes other programs, which can look suspicious. Without its service, Keitora doesn't block. Repairing or uninstalling may fail as well, as the installer has a copy of the same program inside.
 
-1. Make sure that your copy is ours: [check the installer](#check-that-the-files-are-really-ours). If the check fails, let the antivirus remove it, and tell us.
-2. If the check succeeds and you decide to trust Keitora, bring the file back in your antivirus and allow it. In Windows Security, that is **Virus & threat protection** → **Protection history**, where you choose **Restore** or **Allow on device**. The file is `C:\Program Files\Keitora\keitora-service.exe`.
-3. Restart the PC. If a strict session was active, it goes on.
-4. If the file is still missing, uninstall Keitora and install it again. Your data is kept. Your antivirus may ask again meanwhile. If uninstalling is refused because of a strict session, see [the next section](#uninstalling-is-refused-but-keitora-doesnt-work).
+1. [Check the installer](#check-that-the-files-are-really-ours) that you used. If the check fails, let the antivirus remove Keitora, and tell us. The check covers the installer, not the file that the antivirus took away.
+2. Find what was removed in your antivirus. In Windows Security, that is **Virus & threat protection** → **Protection history**. Go on only if the entry names exactly `C:\Program Files\Keitora\keitora-service.exe`. For any other file, leave it where it is.
+3. If you decide to trust Keitora, restore that file. If it's taken away again, make an exception for **that one file**. Don't make one for a folder, and don't turn the antivirus off. In Windows Security, avoid **Allow on device**: it accepts the threat that was found, which may match other files too.
+4. Restart the PC. If a strict session was active, it goes on.
+5. If the file is still missing, uninstall Keitora and install it again from the installer you checked. Your data is kept. If a strict session is in the way, see [the next section](#uninstalling-is-refused-but-keitora-doesnt-work).
+
+If the antivirus stops the uninstaller too, an exception for that file doesn't help, as the installer runs its own copy. Report the mistake to the maker of the antivirus, and wait for their fix.
 
 Please [tell us](#report-a-problem) which antivirus it was.
 
@@ -257,21 +269,22 @@ Please [tell us](#report-a-problem) which antivirus it was.
 
 The installer refuses while a strict session is active, and the session's time only runs while Keitora's service works. If the service can't start any more, the session never ends, and neither does the refusal. An administrator can remove the mark that the installer looks for.
 
-**Only do this if Keitora is broken**, after trying the steps in [The app says "Service not connected"](#the-app-says-service-not-connected). It isn't a way to end a session: a service that works still refuses to stop, and Keitora keeps the session, which goes on if you install it again and your data can be read.
-
-In a terminal with administrator rights:
+**Only do this if Keitora is broken**, after trying the steps in [The app says "Service not connected"](#the-app-says-service-not-connected). It takes away one of the protections of strict mode, and it isn't meant for ending a session. In a terminal with administrator rights:
 
 ```powershell
 reg delete HKLM\SOFTWARE\Keitora /v StrictSessionActive /f
 ```
 
-Then uninstall Keitora as usual. If it says that it can't find the value, no strict session was holding it back, and the problem is another one.
+Then uninstall Keitora as usual.
+
+- If the command can't find the value, no strict session was holding it back, and the problem is another one.
+- If Windows says that the Keitora service couldn't be stopped, **cancel, and never choose to ignore it**. Keitora is working after all. Restart the PC: if a strict session is active, that puts the mark back. Then wait for the session to end.
 
 ### My data is damaged
 
 If Keitora can't read its data, for example after a disk error, it doesn't guess: it blocks no apps, shows no blocklists, and keeps trying. It never deletes the data. If that happened during a strict session, it can't know that the session is over, so it also refuses to be stopped, updated or uninstalled, with no end time.
 
-Restart the PC first, as the problem may be temporary. If it isn't, you can start again with empty data. **You lose your blocklists, settings and history**, and the session that was running, strict or not. In a terminal with administrator rights, run these one at a time:
+Restart the PC first, as the problem may be temporary. If it isn't, and you got here through the steps in [The app says "Service not connected"](#the-app-says-service-not-connected), you can start again with empty data. **You lose your blocklists, settings and history**, and the session that was running, strict or not. In a terminal with administrator rights, run these one at a time:
 
 ```powershell
 reg delete HKLM\SOFTWARE\Keitora /v StrictSessionActive /f
@@ -281,7 +294,8 @@ net start Keitora
 ```
 
 - The first line may say that it can't find the value. That only means that no strict session was active.
-- If the second says that the service can't be stopped, wait a few seconds and repeat it. **Don't go on until it stops.**
+- If the second says that the service isn't started, go on.
+- If the second says that the service can't be stopped, wait a few seconds and try once more. If it's refused again, **don't go on**: Keitora is working, and a strict session may be active. Restart the PC, which puts its protection back, and wait for the session to end.
 
 The old data stays in `C:\ProgramData\Keitora.damaged`. Please [report it](#report-a-problem), but don't attach that folder: it holds your blocklists and history.
 
@@ -294,12 +308,24 @@ This can happen if someone opened `C:\ProgramData\Keitora` in File Explorer and 
 To bring the data back:
 
 1. Keitora must be installed. If the installation itself failed, install it first.
-2. Open **Event Viewer** from the **Start** menu, then **Windows Logs** → **Application**, and look for an error with the source **Keitora** from the time of the update.
-3. It says where the data is now, why it was moved and, if it can be brought back, the exact steps. Follow them as an administrator, and only if nobody else could have put that folder there. They replace what Keitora has recorded since.
+2. Look for [Keitora's message](#keitoras-messages-in-event-viewer) from the moment of the update. It says why the folder was moved, and its new name.
+3. If the message has steps to bring the data back, compare them with these. The real ones have only these four commands, and only the letters and numbers after `moved-` change:
+
+   ```powershell
+   net stop Keitora
+   del "C:\ProgramData\Keitora\keitora.db*"
+   robocopy "C:\ProgramData\Keitora.moved-0123456789abcdef" "C:\ProgramData\Keitora" keitora.db keitora.db-journal /XJ /R:0
+   net start Keitora
+   ```
+
+   **If anything else is different, don't run them**, and [tell us](#report-a-problem).
+4. Run them one at a time in a terminal with administrator rights, only if the app has been empty since that update and nobody else could have put that folder there. They replace what Keitora has recorded since. If the first one fails, stop: a strict session may be active. If the third one reports a failed file, repeat the second and the third before the last.
+
+If the message has no steps, the folder isn't safe to bring back.
 
 ### The installation fails
 
-If the installer says that a program it needs didn't finish as expected, close your other programs, restart the PC and try again. If it goes on, look in **Event Viewer** → **Windows Logs** → **Application** for an error with the source **Keitora**: it says why. An antivirus [can also be the cause](#my-antivirus-removed-or-blocked-keitora).
+If the installer says that a program it needs didn't finish as expected, close your other programs, restart the PC and try again. If it goes on, [Keitora's message](#keitoras-messages-in-event-viewer) may say why. An antivirus [can also be the cause](#my-antivirus-removed-or-blocked-keitora).
 
 ## Privacy
 
