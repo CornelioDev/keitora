@@ -264,7 +264,7 @@ Expected: as in each case. Nothing opens `example.com` during the session, excep
 
 ## C. Checks that close open issues
 
-2 h. Go back to `installed` before each case, unless it says something else. If the result is the expected one, close the issue with a comment that says so. If it isn't, write it there, **except in ST-14, ST-15 and ST-16**: report those [privately](https://github.com/CornelioDev/keitora/security/advisories/new), and write only "fail, reported privately" in the issue and in #99.
+2 h. Go back to `installed` before each case, unless it says something else. If the result is the expected one, close the issue with a comment that says so. If it isn't, write it there, **except in ST-14 and ST-16**: report those [privately](https://github.com/CornelioDev/keitora/security/advisories/new), and write only "fail, reported privately" in the issue and in #99. In ST-15, do so only if somebody who isn't an administrator gets an administrator's power.
 
 ### ST-13 Safe Mode
 
