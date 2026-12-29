@@ -297,6 +297,17 @@ jobs:
           $env:KEITORA_TEST_MSI = (Get-Item target\msi\keitora-*-x64.msi).FullName
           cargo test --locked -p keitora-service --test acceptance_t6_10_msi -- --test-threads=1 --nocapture
 
+      # Last, as it replaces the MSI of the steps above, whose made-up ids differ so that
+      # their tests can tell the two manifests apart. It ignores this job's ids.
+      - name: Build the beta's extension package and MSI
+        run: just beta
+
+      # It only reads the MSI.
+      - name: Test that the beta's MSI allows only the beta's extension
+        run: |
+          $env:KEITORA_TEST_MSI = (Get-Item target\msi\keitora-*-x64.msi).FullName
+          cargo test --locked -p keitora-service --test acceptance_t6_11_msi -- --nocapture
+
   # Its own job, and not part of `just check`: a new advisory can fail it with no
   # change in the repository, and the result depends on the npm registry. It only
   # audits: the npm license check (`just npm-licenses`) is off as a gate during the

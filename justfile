@@ -144,6 +144,28 @@ msi:
     cargo build --locked --release -p keitora-service -p keitora-nmh
     node scripts/build-msi.mjs
 
+# For people who load the extension unpacked. The version and the key come from
+# extension/package.json and extension/beta-key.json; the script says what it checks.
+
+# Build and package the extension: target/extension/keitora-extension-<version>.zip
+package-extension:
+    pnpm --dir extension install --frozen-lockfile
+    pnpm --dir extension build
+    node scripts/package-extension.mjs
+
+# What the beta's users download (CONTRIBUTING.md, "Building the beta"): the package above,
+# and an MSI whose native messaging manifests allow only that extension, in every browser.
+
+# Build the beta's extension package and its MSI
+beta: package-extension beta-msi
+
+# `$` exports the parameters, so `just msi` gets the committed id whatever the caller has in
+# these variables. A default is only evaluated when the recipe runs. The JavaScript has no
+# spaces or quotes that cmd.exe would need escaped.
+[private]
+beta-msi $KEITORA_CHROME_EXTENSION_ID=`node -p require('./extension/beta-key.json').id` $KEITORA_EDGE_EXTENSION_ID=KEITORA_CHROME_EXTENSION_ID:
+    just msi
+
 # Not part of `check`, which stays the fast gate: this needs extra tools
 # (cargo-llvm-cov, llvm-tools), compiles the crates a second time and slows the
 # frontend tests down. CI runs it as a job of its own.
