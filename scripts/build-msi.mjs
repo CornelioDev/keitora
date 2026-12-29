@@ -108,42 +108,64 @@ export function requireGuiSubsystem(exe) {
   }
 }
 
-/** Runs a program with its output shown, or returned with `capture`; throws if it fails. */
-function run(program, args, { cwd = REPOSITORY_ROOT, capture = false } = {}) {
+/**
+ * Runs a program with its output shown, or returned with `capture`; throws if it fails. `env`
+ * is added to this process's environment.
+ */
+function run(program, args, { cwd = REPOSITORY_ROOT, capture = false, env = {} } = {}) {
   const result = spawnSync(program, args, {
     cwd,
     encoding: "utf8",
     maxBuffer: 64 * 1024 * 1024,
     stdio: ["ignore", capture ? "pipe" : "inherit", "inherit"],
-    env: { ...process.env, DOTNET_CLI_TELEMETRY_OPTOUT: "1", DOTNET_NOLOGO: "1" },
+    env: { ...process.env, DOTNET_CLI_TELEMETRY_OPTOUT: "1", DOTNET_NOLOGO: "1", ...env },
   });
   if (result.error) {
     throw new Error(`Couldn't run ${program}: ${result.error.message}`);
   }
   if (result.status !== 0) {
+    if (capture) {
+      console.error(result.stdout);
+    }
     throw new Error(`\`${program} ${args.join(" ")}\` failed (exit code ${result.status}).`);
   }
   return result.stdout;
 }
 
 /**
- * Throws unless the WiX package that dotnet restored has the signature that
- * installer/nuget.config asks for. `dotnet tool restore` checks it as well, but only if the
- * source says that it signs all its packages, as nuget.org does, and only when it downloads one.
+ * Downloads WiX into `work` and returns the options to run it with. Throws unless its package
+ * has the signature that installer/nuget.config asks for.
+ *
+ * The folders are new and empty, so what runs was unpacked just now from the package that is
+ * checked, and not by an earlier restore: dotnet keeps the unpacked files in one, and where it
+ * found each tool in the other. `dotnet tool restore` checks the signature by itself only if the
+ * source says that it signs all its packages, as nuget.org does.
  */
-function verifyWix() {
-  // From installer/, where dotnet finds nuget.config.
-  const inInstaller = { cwd: INSTALLER };
+function restoreWix(work) {
+  const packages = join(work, "nuget");
+  const options = {
+    cwd: INSTALLER, // Where dotnet finds the tool manifest, nuget.config and global.json
+    env: {
+      NUGET_PACKAGES: packages,
+      DOTNET_CLI_HOME: join(work, "dotnet"),
+      // dotnet does these two the first time it uses a CLI home. They would outlive the build.
+      DOTNET_ADD_GLOBAL_TOOLS_TO_PATH: "false",
+      DOTNET_GENERATE_ASPNET_CERTIFICATE: "false",
+    },
+  };
+  run("dotnet", ["tool", "restore"], options); // Only unpacks it: nothing of WiX runs yet
+
   const manifest = readFileSync(join(INSTALLER, ".config", "dotnet-tools.json"), "utf8");
   const { version } = JSON.parse(manifest).tools.wix;
-  const packages = run("dotnet", ["nuget", "locals", "global-packages", "--list"], {
-    ...inInstaller,
-    capture: true,
-  })
-    .replace("global-packages:", "")
-    .trim();
   const nupkg = join(packages, "wix", version, `wix.${version}.nupkg`);
-  run("dotnet", ["nuget", "verify", "--all", nupkg], inInstaller);
+  const verified = run("dotnet", ["nuget", "verify", "--all", nupkg], { ...options, capture: true });
+  // It also exits with 0 for a file that isn't a package, so the certificate must be there.
+  const config = readFileSync(join(INSTALLER, "nuget.config"), "utf8");
+  const fingerprint = /fingerprint="([0-9a-f]{64})"/.exec(config)?.[1];
+  if (!fingerprint || !verified.toLowerCase().includes(fingerprint)) {
+    throw new Error("The WiX package isn't signed with the certificate of installer/nuget.config.");
+  }
+  return options;
 }
 
 /** Builds the MSI and returns its path. */
@@ -167,10 +189,7 @@ function build() {
     writeFileSync(join(work, file), fillManifest(template, process.env[variable]));
   }
 
-  // From installer/, where dotnet finds the tool manifest, nuget.config and global.json.
-  const inInstaller = { cwd: INSTALLER };
-  run("dotnet", ["tool", "restore"], inInstaller);
-  verifyWix(); // Before anything of WiX runs: restoring only unpacks it.
+  const wix = restoreWix(work);
   const msi = join(output, `keitora-${version}-x64.msi`);
   const variables = {
     Version: msiVersion(version),
@@ -186,7 +205,7 @@ function build() {
       ...Object.entries(variables).flatMap(([name, value]) => ["-d", `${name}=${value}`]),
       ...["-intermediatefolder", join(work, "obj"), "-pdbtype", "none", "-o", msi],
     ],
-    inInstaller,
+    wix,
   );
   try {
     run(
@@ -196,7 +215,7 @@ function build() {
         ...SUPPRESSED_ICES.flatMap((ice) => ["-sice", ice]),
         ...["-intermediatefolder", join(work, "obj")],
       ],
-      inInstaller,
+      wix,
     );
   } catch (error) {
     rmSync(msi, { force: true });
