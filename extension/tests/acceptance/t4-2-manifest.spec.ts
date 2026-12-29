@@ -64,6 +64,7 @@ describe("the manifest of the service worker", () => {
       "default_locale",
       "description",
       "host_permissions",
+      "icons",
       "manifest_version",
       "name",
       "permissions",
