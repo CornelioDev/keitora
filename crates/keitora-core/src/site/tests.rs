@@ -300,3 +300,19 @@ fn matcher_keeps_only_usable_site_patterns() {
     assert!(!matcher.is_blocked("https://old.reddit.com/"));
     assert!(!matcher.is_blocked("not a url"));
 }
+
+#[test]
+fn exception_with_a_backslash_path_does_not_apply_to_an_ambiguous_path() {
+    let matcher = SiteMatcher::new(&Blocklist {
+        id: "list".to_owned(),
+        name: "List".to_owned(),
+        color: "#000000".to_owned(),
+        targets: vec![Target::Site {
+            pattern: SitePattern::new("youtube.com"),
+        }],
+        exceptions: vec![SitePattern::new("youtube.com\\shorts")],
+        block_during_breaks: false,
+    });
+    assert!(!matcher.is_blocked("https://youtube.com/shorts/abc"));
+    assert!(matcher.is_blocked("https://youtube.com/shorts//abc"));
+}
