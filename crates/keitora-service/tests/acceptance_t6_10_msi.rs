@@ -351,7 +351,13 @@ $events | Where-Object { $_.Index -gt $since -and $_.Source -eq $env:KEITORA_T61
         wait_until("the service creates its own store", || {
             fs::read(&db).is_ok_and(|found| found.starts_with(b"SQLite format 3"))
         });
-        assert_eq!(security(&db).owner, SYSTEM, "the service's own store");
+        // What `SYSTEM` creates belongs to Administrators by default; the service
+        // trusts both.
+        let owner = security(&db).owner;
+        assert!(
+            owner == SYSTEM || owner == ADMINISTRATORS,
+            "the service's own store, not {owner}'s"
+        );
         assert_data_folder_dacl(&data, "the installed service's data folder");
 
         // I3: the service finds a folder it refuses.
