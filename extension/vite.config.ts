@@ -33,6 +33,12 @@ function blockPageFiles(): string[] {
   return names.map((name) => `block-page/${name}`);
 }
 
+/** The icons the manifest names, relative to src/. `just icons` draws them. */
+function iconFiles(): string[] {
+  const names = readdirSync(new URL("icons/", srcDir));
+  return names.map((name) => `icons/${name}`);
+}
+
 /**
  * Writes the manifest into the build output, also at the root, with the version
  * from package.json, which release-please keeps up to date. The `version` in
@@ -62,13 +68,18 @@ function copyStaticFiles(): Plugin {
         source: manifestWithProjectVersion(),
       });
 
-      for (const fileName of [...localeFiles(), ...blockPageFiles()]) {
+      for (const fileName of [
+        ...localeFiles(),
+        ...blockPageFiles(),
+        ...iconFiles(),
+      ]) {
         const path = new URL(fileName, srcDir);
         this.addWatchFile(fileURLToPath(path));
         this.emitFile({
           type: "asset",
           fileName,
-          source: readFileSync(path, "utf-8"),
+          // As bytes: decoding the icons as text would corrupt them.
+          source: readFileSync(path),
         });
       }
     },

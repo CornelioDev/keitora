@@ -53,6 +53,10 @@ describe("the build output", () => {
       "block-page/block-page.css",
       "block-page/block-page.js",
       "block-page/index.html",
+      "icons/icon-128.png",
+      "icons/icon-16.png",
+      "icons/icon-32.png",
+      "icons/icon-48.png",
       "manifest.json",
       "service-worker.js",
       // The block page's checks, which the service worker shares (T-4.2).

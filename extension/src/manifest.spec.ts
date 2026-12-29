@@ -41,6 +41,7 @@ describe("manifest.json", () => {
       "default_locale",
       "description",
       "host_permissions",
+      "icons",
       "manifest_version",
       "name",
       "permissions",
