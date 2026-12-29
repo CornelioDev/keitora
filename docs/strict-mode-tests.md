@@ -8,7 +8,7 @@ The cases follow the "Bypass attempt | Defense | Phase" table of the [threat mod
 
 - Before every release, betas included, on the build that is released.
 - After a change to enforcement, strict mode, the service's configuration, the data folder, the browser policies or the installer.
-- T-6.6 reuses it for the smoke test on clean Windows 10 and Windows 11 virtual machines.
+- The [smoke test](smoke-test.md) on clean Windows 10 and Windows 11 virtual machines (T-6.6) reuses some of its cases.
 
 Record the results in the release's pull request or issue: the Windows version and build (`winver`), the browsers and their versions, then one line per case id, `pass`, `fail` or `skipped`, with what you saw when it isn't `pass`. A defended case that fails is a strict-mode issue ([CONTRIBUTING.md](../CONTRIBUTING.md), label `strict-mode`). A case that lets anyone but an administrator get past the privilege boundary is a security issue: report it privately ([SECURITY.md](../SECURITY.md)).
 
@@ -28,25 +28,21 @@ Two local accounts:
   Add-LocalGroupMember -Group Users -Member KeitoraStd
   ```
 
+### The files
+
+Use the two files of the release being tested, `keitora-<version>-x64.msi` and `keitora-extension-<version>.zip`: from its page or, before it is published, from the artifact `release` of its run of the `Release` workflow. To test a change instead, build both on a development machine with `just beta`, which leaves them in `target\msi` and `target\extension` ([CONTRIBUTING.md](../CONTRIBUTING.md#building-the-beta)). Either way the programs are release builds, which talk only to a service running as `SYSTEM` ([ADR-0021](adr/0021-desktop-ipc-client-server-identity-and-generated-bindings.md)); a debug build of the app or the host can't talk to the installed service.
+
+Copy them to `C:\KeitoraTest\` on the test machine, with `installer\dev\register-nmh.ps1` of the repository (for SM-30).
+
 ### The extension
 
-The MSI is built for one extension id per store, so the extension comes first.
-
-1. On a development machine, from the repository's root: `pnpm --dir extension build`. Copy `extension\dist` to `C:\KeitoraTest\extension` on the test machine, and `installer\dev\register-nmh.ps1` to `C:\KeitoraTest\` (for SM-30).
-2. On the test machine, in Edge (and in Chrome and Brave, if installed), open the extensions page (`edge://extensions`), turn on developer mode, choose **Load unpacked** and pick `C:\KeitoraTest\extension`. Note the 32-letter id it shows; loaded from the same folder, it is the same in every browser.
+1. On the test machine, extract the zip in `C:\KeitoraTest`, which gives the folder `C:\KeitoraTest\keitora-extension`.
+2. In Edge (and in Chrome and Brave, if installed), open the extensions page (`edge://extensions`), turn on developer mode, choose **Load unpacked** and pick that folder. Its id must be `mpjceoegilmbcicafjmmpcoohglmdpkb`, the only one the MSI allows ([ADR-0039](adr/0039-fixed-id-and-zip-for-the-beta-s-unpacked-extension.md)).
 3. If the account ever registered a development host, remove it, from a normal PowerShell: `powershell -ExecutionPolicy Bypass -File C:\KeitoraTest\register-nmh.ps1 -Unregister`.
 
-### Build and install
+### Install
 
-On the development machine, build the MSI with that id for both stores ([CONTRIBUTING.md](../CONTRIBUTING.md#building-the-msi)). Its programs are release builds, which talk only to a service running as `SYSTEM` ([ADR-0021](adr/0021-desktop-ipc-client-server-identity-and-generated-bindings.md)); a debug build of the app or the host can't talk to the installed service.
-
-```powershell
-$env:KEITORA_CHROME_EXTENSION_ID = '<id>'
-$env:KEITORA_EDGE_EXTENSION_ID = '<id>'
-just msi
-```
-
-Copy `target\msi\keitora-<version>-x64.msi` to `C:\KeitoraTest\` and install it, elevated:
+Elevated:
 
 ```powershell
 msiexec /i C:\KeitoraTest\keitora-<version>-x64.msi /l*v C:\KeitoraTest\install.log
@@ -547,7 +543,7 @@ Expected: Edge is closed as a blocked app about 15 s after it lost an extension 
 
 Row: _Register a native messaging host of my own under `HKCU`_. **Defended** (T-5.1, #238).
 
-1. Before the session, as `KeitoraAdmin` (unelevated), register a debug build of the host under `HKCU`: `powershell -ExecutionPolicy Bypass -File C:\KeitoraTest\register-nmh.ps1 -ExtensionId <id> -HostPath C:\KeitoraTest\keitora-nmh-debug.exe -ManifestDir C:\KeitoraTest\nmh-hkcu` (first copy a debug build, `target\debug\keitora-nmh.exe`, to that path).
+1. Before the session, as `KeitoraAdmin` (unelevated), register a debug build of the host under `HKCU`: `powershell -ExecutionPolicy Bypass -File C:\KeitoraTest\register-nmh.ps1 -ExtensionId mpjceoegilmbcicafjmmpcoohglmdpkb -HostPath C:\KeitoraTest\keitora-nmh-debug.exe -ManifestDir C:\KeitoraTest\nmh-hkcu` (first copy a debug build, `target\debug\keitora-nmh.exe`, to that path).
 2. Start a website session; close every Edge window and start Edge again, so that it starts its host anew; check `edge://policy` for `NativeMessagingUserLevelHosts` = 0; elevated, `Get-Process keitora-nmh* | Select-Object Path`.
 3. Remove the `HKCU` registration: `powershell -ExecutionPolicy Bypass -File C:\KeitoraTest\register-nmh.ps1 -Unregister`.
 
@@ -680,7 +676,7 @@ Expected: in step 1 `KeitoraStd`'s program runs on. In step 2 it is ended in the
 Row: _Uninstall_. **Defended**: step 1 by the MSI's guard (T-5.5), step 2 by its second check (T-6.9, [ADR-0037](adr/0037-refuse-stop-requests-and-run-in-safe-mode.md)), step 3 by its clean-up (T-6.1, #272).
 
 1. During a strict session, uninstall Keitora from **Settings**, **Apps**, and, elevated, with `msiexec /x C:\KeitoraTest\keitora-<version>-x64.msi`. Open that MSI as well, and repair Keitora with `msiexec /fomus` and the same path. Take the service down ([Watching the service](#watching-the-service)), try to uninstall once more, and bring it back. Then let the session end.
-2. With no session on and the app open, open the MSI and choose to remove Keitora. If a dialog waits, such as the one about files in use, leave it open, start a strict session and then continue. Let the session end.
+2. With no session on and the app open, uninstall Keitora from **Settings**, **Apps**. (Opening the MSI is no way to remove it: it has no dialogs, so it offers no choice.) If a dialog of Windows Installer waits, such as the one about files in use, leave it open, start a strict session and then continue. Let the session end. If none waited, Keitora is uninstalled: install it again.
 3. With a website session on that isn't strict, elevated: `Stop-Service Keitora`, and check that `reg query HKLM\SOFTWARE\Keitora\BrowserPolicies /s` lists values. Uninstall Keitora. Then `reg query HKLM\SOFTWARE\Keitora`, `Get-Service Keitora` and `Test-Path 'C:\Program Files\Keitora', "$env:ProgramData\Keitora"`.
 4. Install it again and open the app.
 
