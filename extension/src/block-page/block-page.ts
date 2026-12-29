@@ -4,8 +4,12 @@
 // the current phase and, in a strict session, says until when the block cannot
 // be lifted.
 //
+// When the service worker says that nothing blocks the site any more, the page
+// opens the site's home page in its place (T-6.13). Where it can't, in a frame
+// or with no site to open, it says so instead.
+//
 // The page is an untrusted client (AGENTS.md): it only asks the service worker
-// for the session's state and shows it. It offers no way to skip, pause, stop
+// for the session's state and follows it. It offers no way to skip, pause, stop
 // or unblock anything, and it never turns data from outside into markup: every
 // string it shows is written with `textContent`.
 //
@@ -19,10 +23,12 @@ import {
   type NoStateReason,
   type Phase,
   blockedHost,
+  blockedSite,
   formatClock,
   formatTimeOfDay,
   isFromServiceWorker,
   isStateMessage,
+  isUnblocked,
   parseReason,
   parseState,
   remainingAt,
@@ -44,6 +50,7 @@ const PHASE_KEYS: Record<Phase, string> = {
  */
 const NO_STATE_KEYS: Record<NoStateReason, string> = {
   idle: "blockPageIdle",
+  break: "blockPageBreak",
   unreachable: "blockPageUnreachable",
 };
 
@@ -115,10 +122,14 @@ class BlockPage {
   /** Why there is no state, when the worker said so. */
   private reason: NoStateReason | null = null;
   private answered = false;
+  /** Whether the page already opened the site, which it does only once. */
+  private left = false;
 
   constructor(
     private readonly api: ChromeApi,
     private readonly host: string | null,
+    /** The address to open once nothing blocks the site, if there is one. */
+    private readonly site: string | null,
     private readonly language: string,
   ) {}
 
@@ -139,10 +150,7 @@ class BlockPage {
         ) {
           return;
         }
-        this.answered = true;
-        this.state = parseState(message.state);
-        this.reason = parseReason(message);
-        this.render();
+        this.take(message);
       },
     );
 
@@ -165,11 +173,37 @@ class BlockPage {
     const answer = await this.request();
     // A state pushed while the answer was on its way is the newer one.
     if (!this.answered) {
-      this.answered = true;
-      this.state = isStateMessage(answer) ? parseState(answer.state) : null;
-      this.reason = isStateMessage(answer) ? parseReason(answer) : null;
+      this.take(answer);
     }
+  }
+
+  /**
+   * Adopts what the service worker said, or anything else that came as its
+   * answer, which tells nothing. Only here can the page leave: never because
+   * its own countdown ends, which says nothing about the browser's rules.
+   */
+  private take(message: unknown): void {
+    this.answered = true;
+    const valid = isStateMessage(message);
+    this.state = valid ? parseState(message.state) : null;
+    this.reason = valid ? parseReason(message) : null;
     this.render();
+    if (isUnblocked(this.reason)) {
+      this.openSite();
+    }
+  }
+
+  /**
+   * Opens the site in this tab, once. `replace` leaves no block page behind
+   * for the back button. In a frame the page stays: the site around it, which
+   * may be a hostile one, does not get to have it open others.
+   */
+  private openSite(): void {
+    if (this.left || this.site === null || window.top !== window) {
+      return;
+    }
+    this.left = true;
+    window.location.replace(this.site);
   }
 
   /** The service worker's answer, or `null` when it does not come. */
@@ -185,14 +219,13 @@ class BlockPage {
   /** Draws every slot from the current state. */
   private render(): void {
     const state = this.state;
+    const unblocked = isUnblocked(this.reason);
+    const heading = this.heading(unblocked);
 
-    fill(
-      "heading",
-      this.host === null
-        ? this.message("blockPageHeadingUnknownSite")
-        : this.message("blockPageHeading", [this.host]),
-    );
-    fill("footer-text", this.message("blockPageFooter"));
+    fill("heading", heading);
+    // The usual title and footer say that the site is blocked.
+    document.title = unblocked ? heading : this.message("blockPageTitle");
+    fill("footer-text", unblocked ? "" : this.message("blockPageFooter"));
 
     show("session", state !== null);
     show("explanation", state !== null);
@@ -225,6 +258,21 @@ class BlockPage {
       ]),
     );
     this.fillStrictNotice(this.strictNotice(state));
+  }
+
+  /** The heading, which names the site when there is one to name. */
+  private heading(unblocked: boolean): string {
+    if (this.host === null) {
+      return this.message(
+        unblocked
+          ? "blockPageHeadingUnblockedUnknownSite"
+          : "blockPageHeadingUnknownSite",
+      );
+    }
+    return this.message(
+      unblocked ? "blockPageHeadingUnblocked" : "blockPageHeading",
+      [this.host],
+    );
   }
 
   /** The message that says why there is no state to show. */
@@ -263,6 +311,7 @@ function start(): void {
   new BlockPage(
     api,
     blockedHost(window.location.search),
+    blockedSite(window.location.search),
     api.i18n.getUILanguage(),
   ).start();
 }

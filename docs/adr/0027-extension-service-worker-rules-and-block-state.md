@@ -52,3 +52,12 @@ T-4.3 kept DNR for requests and added the listener this ADR planned, because DNR
 - **Updates.** A rule update the browser refuses is retried after 1 s, doubling to 30 s, and a newer rule set replaces a pending retry, so an older set never comes back. The wait between blocklist reads goes back to 1 s when the state names a new list.
 
 The shared T-1.4 fixture checks the rules (through a DNR fake whose regex cap and URL handling follow the measurements above) and the listener alike. Consequences: `webNavigation` adds the install warning "Read your browsing history", which force-installing by policy (T-5.1) avoids; the rules over-block odd URLs (encoded letters, empty segments) on hosts that have a path target; right after a browser restart the listener has no list until the service answers, while the persistent rules still apply (#246, T-4.5); blocked sites inside frames and navigations without a tab are left to the rules (#247, #248).
+
+## Addendum (T-6.13): the block page goes back to the site
+
+The block page used to stay, with no countdown, after the session ended or a break that doesn't block began. It now opens the site again by itself.
+
+- **When.** The block-state contract gains the reason `break` (a session is running, but its break doesn't block) next to `idle`. The page leaves only on one of those two with `state: null`, in the worker's answer or in a push. A countdown at 00:00, `unreachable`, an unknown reason or no answer never makes it leave: none of them says that the site is open.
+- **Only after the rules are gone.** The worker says `idle` or `break` once Chrome has removed the last dynamic rule, or had none, including after a refused update is retried. Said earlier, the leftover rule would send the tab straight back to the block page, again and again. Until then the worker repeats the last message, and a state that may block again silences the removal's end.
+- **Where.** The site named by the page's `url` parameter, only when it is a valid http(s) address.
+- **How.** `location.replace`, once per page load, so that the back button doesn't land on the block page. Only in a tab's top frame: a page inside another site's frame just says that nothing blocks. So does one that names no valid site.

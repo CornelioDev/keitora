@@ -37,21 +37,31 @@ export interface BlockState {
 
 /**
  * Why the worker has no state to show, when it says (T-4.6, #252): the
- * service says no session is running, or the worker has no state from the
- * service at all.
+ * service says no session is running, one is running but its break does not
+ * block (T-6.13), or the worker has no state from the service at all. The
+ * worker says `idle` and `break` only once the browser's blocking rules are
+ * gone.
  */
-export type NoStateReason = "idle" | "unreachable";
+export type NoStateReason = "idle" | "break" | "unreachable";
 
 /**
  * The reason a state message gives for having no state, or `null` when it
- * gives none the page knows.
+ * gives none the page knows. A reason next to a state counts for nothing, also
+ * when the page cannot read that state: it may be a session that blocks.
  */
 export function parseReason(message: unknown): NoStateReason | null {
-  if (!isRecord(message)) {
+  if (!isRecord(message) || message.state !== null) {
     return null;
   }
   const { reason } = message;
-  return reason === "idle" || reason === "unreachable" ? reason : null;
+  return reason === "idle" || reason === "break" || reason === "unreachable"
+    ? reason
+    : null;
+}
+
+/** Whether a reason means that nothing blocks the site now. */
+export function isUnblocked(reason: NoStateReason | null): boolean {
+  return reason === "idle" || reason === "break";
 }
 
 /**
@@ -181,18 +191,13 @@ export function parseState(value: unknown): BlockState | null {
 }
 
 /**
- * The host of the blocked address, which reaches the page as the `url`
- * parameter of its own address (percent encoded or not), or `null` when there
- * is none to show. Only `http` and `https` name a site: keitora-core blocks no
+ * The blocked address, which reaches the page as the `url` parameter of its
+ * own address (percent encoded or not), or `null` when it names no site. Only `http` and `https` name a site: keitora-core blocks no
  * other scheme, and an address the page cannot parse says nothing about who
- * was blocked. Nothing but the host is ever shown, so that a blocked page
- * cannot have the block page repeat a path it chose, and a host longer than
- * DNS allows names no site, so that a crafted address cannot push the rest of
- * the page off the screen.
- *
- * @param search the query of the page's own address, `location.search`.
+ * was blocked. A host longer than DNS allows names no site either, so that a
+ * crafted address cannot push the rest of the page off the screen.
  */
-export function blockedHost(search: string): string | null {
+function blockedAddress(search: string): URL | null {
   const raw = new URLSearchParams(search).get("url");
   if (raw === null) {
     return null;
@@ -209,7 +214,31 @@ export function blockedHost(search: string): string | null {
   if (address.hostname === "" || address.hostname.length > MAX_HOST_LENGTH) {
     return null;
   }
-  return address.host;
+  return address;
+}
+
+/**
+ * The host of the blocked address, with any port, or `null` when there is none
+ * to show. Nothing but the host is ever shown, so that a blocked page cannot
+ * have the block page repeat a path it chose.
+ *
+ * @param search the query of the page's own address, `location.search`.
+ */
+export function blockedHost(search: string): string | null {
+  return blockedAddress(search)?.host ?? null;
+}
+
+/**
+ * The home page of the blocked site, which the page opens once nothing blocks
+ * it, or `null` when {@link blockedHost} names none. Only the scheme and the
+ * host (with any port) are taken, so that a crafted address cannot choose the
+ * path or the user info that the page opens.
+ *
+ * @param search the query of the page's own address, `location.search`.
+ */
+export function blockedSite(search: string): string | null {
+  const address = blockedAddress(search);
+  return address === null ? null : `${address.protocol}//${address.host}/`;
 }
 
 /**

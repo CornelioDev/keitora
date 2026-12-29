@@ -7,8 +7,13 @@
 // pages whenever the session changes. `state` is always present: the session
 // that is blocking, or `null` when nothing is blocking or the worker does not
 // know. With `null`, `reason` says why when the worker can tell (T-4.6,
-// #252): `"idle"` when the service says no session is running,
-// `"unreachable"` when the worker has no state from the service.
+// #252): `"idle"` when the service says no session is running, `"break"` when
+// one is, but its break does not block (T-6.13), and `"unreachable"` when the
+// worker has no state from the service.
+//
+// The page opens the site again on `"idle"` and `"break"`, so the worker
+// publishes either only once the browser has no blocking rule left. Until
+// then the pages keep the last message, and a new page gets that one too.
 //
 // The worker answers only the extension's own pages, only that read, and
 // only with a state the page's own `parseState` accepts. Nothing a page sends

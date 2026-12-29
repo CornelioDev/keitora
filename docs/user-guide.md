@@ -146,6 +146,7 @@ Now open a site and an app from your list. The site shows a page saying that it 
 Good to know:
 
 - Breaks unblock everything, unless you turn on **Keep blocking during breaks** in the blocklist.
+- When the session ends, or a break unblocks the site, a tab that shows the blocked page opens the site's home page again by itself.
 - Closing the window doesn't end the session. Keitora stays next to the clock, in the notification area. **Quit Keitora**, in that icon's menu, closes the app, and the session and the blocking still go on.
 - Time with the PC off or asleep normally doesn't count, so the session ends later.
 - **Blocked attempts** counts the apps and browsers that Keitora closed. Visits to blocked websites aren't counted yet.

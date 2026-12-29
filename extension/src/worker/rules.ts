@@ -624,6 +624,11 @@ export const MAX_RULE_RETRY_MS = 30_000;
  * rule set equal to the one this object last applied is not written again.
  * A failed update is tried again after 1 s, then a wait that doubles up to
  * 30 s, until it succeeds or a newer rule set replaces it.
+ *
+ * It also says when nothing is blocked any more: `onEmpty` is called each
+ * time {@link apply} was last given no rules and the browser has none left,
+ * whether an update removed them, now or in a later try, or there were none.
+ * A newer rule set that is waiting silences it.
  */
 export class RuleSync {
   /** The rule set still to apply, if any, perhaps still being built. */
@@ -637,7 +642,10 @@ export class RuleSync {
   /** The wait before that try. */
   private retryMs = FIRST_RULE_RETRY_MS;
 
-  constructor(private readonly dnr: WorkerApi["declarativeNetRequest"]) {}
+  constructor(
+    private readonly dnr: WorkerApi["declarativeNetRequest"],
+    private readonly onEmpty: () => void = () => undefined,
+  ) {}
 
   /**
    * Makes `rules` the extension's dynamic rules, soon. A promise that
@@ -672,13 +680,21 @@ export class RuleSync {
         }
         if (await this.replace(next)) {
           this.retryMs = FIRST_RULE_RETRY_MS;
-        } else if (this.wanted === null) {
+          if (next.length === 0 && this.isLatest()) {
+            this.onEmpty();
+          }
+        } else if (this.isLatest()) {
           this.tryAgain(next);
         }
       }
     } finally {
       this.busy = false;
     }
+  }
+
+  /** Whether no newer rule set came during the last update. */
+  private isLatest(): boolean {
+    return this.wanted === null;
   }
 
   /** Applies `rules` again later, unless a newer set comes first. */
