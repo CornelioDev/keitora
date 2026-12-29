@@ -15,7 +15,11 @@
 # - Nothing with write access runs code of the repository. `build` runs a lot of it, and
 #   of its dependencies, and only hands two files over.
 # - The checks are written here and not in a script of the repository. The release App
-#   can tag any commit, with any script in it, but it can't change workflow files.
+#   can tag any commit, with any script in it, but it has no permission to change
+#   workflow files.
+# - The tagged commit may change nothing but the version and the changelog. The App also
+#   writes the release pull request, so whoever steals its key could add code there, where
+#   nobody expects any.
 # - No `${{ }}` in a `run:`. Scripts read tags and releases from environment variables,
 #   as text put into a script could run as part of it.
 # - No caches, which other workflows could fill.
@@ -67,8 +71,10 @@ jobs:
 
       # In a bare repository, so no file of the tagged commit is on disk. The repository is
       # public, so the fetch needs no token.
-      - name: Check that the tagged commit is on main and has the tag's version
+      - name: Check that the tagged commit is on main and only releases the tag's version
         shell: bash
+        env:
+          LC_ALL: C
         run: |
           git init --quiet --bare commits.git
           git -C commits.git fetch --quiet --no-tags "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "+refs/heads/main:refs/heads/main" "+$GITHUB_REF:$GITHUB_REF"
@@ -89,6 +95,50 @@ jobs:
             exit 1
           fi
 
+          # Exactly the six files that release-please changes, each modified in place: none
+          # added, deleted, renamed or with another mode.
+          if [ "$(git -C commits.git rev-list --no-walk --parents "$tagged" | wc -w)" -ne 2 ]; then
+            echo "::error::The tagged commit doesn't have exactly one parent, so it isn't a squashed release pull request."
+            exit 1
+          fi
+          changed=$(git -C commits.git diff-tree -r --no-renames "$tagged^" "$tagged" | cut -d ' ' -f 1,2,5-)
+          expected=$(printf ':100644 100644 M\t%s\n' .release-please-manifest.json CHANGELOG.md Cargo.lock Cargo.toml apps/desktop/package.json extension/package.json)
+          if [ "$changed" != "$expected" ]; then
+            echo "::error::The tagged commit doesn't change exactly the files of a release. Read its diff: something else may have been added to the release pull request."
+            exit 1
+          fi
+
+          # Four of them are part of the build. Each must be, byte for byte, the parent's file
+          # with the tag's version in place of the project's own: in Cargo.lock, that of the
+          # packages with no `source`, which are the workspace's.
+          with_version() {
+            git -C commits.git show "$tagged^:$1" | awk -v file="$1" -v version="$version" '
+              function flush(i) {
+                for (i = 1; i <= count; i++) {
+                  if (!external && lines[i] ~ /^version = "[^"]*"$/) lines[i] = "version = \"" version "\""
+                  print lines[i]
+                }
+                count = 0; external = 0
+              }
+              file == "Cargo.lock" {
+                lines[++count] = $0
+                if (/^source = /) external = 1
+                if ($0 == "") flush()
+                next
+              }
+              /^\[/ { in_package = ($0 == "[workspace.package]") }
+              file == "Cargo.toml" && in_package && /^version = "[^"]*"$/ { $0 = "version = \"" version "\"" }
+              file ~ /package\.json$/ && /^  "version": "[^"]*",$/ { $0 = "  \"version\": \"" version "\"," }
+              { print }
+              END { flush() }'
+          }
+          for file in Cargo.lock Cargo.toml apps/desktop/package.json extension/package.json; do
+            if ! cmp --silent <(with_version "$file") <(git -C commits.git show "$tagged:$file"); then
+              echo "::error::The tagged commit changes more than the project's version in $file. Read its diff: something else may have been added to the release pull request."
+              exit 1
+            fi
+          done
+
       # GitHub creates an environment that doesn't exist when a job names it, with no
       # protection, and `publish` would then run with nobody's approval.
       - name: Check that publishing needs the maintainer's approval
@@ -102,6 +152,31 @@ jobs:
           fi
           if ! [ "$reviewers" -ge 1 ]; then
             echo "::error::The environment 'release' has no required reviewer. Add one (CONTRIBUTING.md, 'What the repository needs'), then re-run this job."
+            exit 1
+          fi
+
+      # The rules that keep the release App from merging into main (#3) and from moving a tag.
+      # GitHub doesn't show who can bypass a ruleset without write access to it, so that part
+      # is checked by hand.
+      - name: Check the rules of main and of the release tags
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          update=$(gh api --paginate "repos/$GITHUB_REPOSITORY/rules/branches/main" --jq '.[] | select(.type == "update") | .type')
+          if [ -z "$update" ]; then
+            echo "::error::No active ruleset restricts updates to main. Create 'main updates' (CONTRIBUTING.md, 'What the repository needs'), then re-run this job."
+            exit 1
+          fi
+          tag_rulesets=$(gh api --paginate "repos/$GITHUB_REPOSITORY/rulesets" --jq '.[] | select(.target == "tag" and .enforcement == "active") | .id')
+          protected=
+          for id in $tag_rulesets; do
+            protected+=$(gh api "repos/$GITHUB_REPOSITORY/rulesets/$id" --jq '
+              select(.conditions.ref_name == {"include": ["refs/tags/v*"], "exclude": []})
+              | [.rules[].type] | select(index("update") != null and index("deletion") != null) | "yes"')
+          done
+          if [ -z "$protected" ]; then
+            echo "::error::No active ruleset keeps v* tags from being moved and deleted. Restore 'release tags' (CONTRIBUTING.md, 'What the repository needs'), then re-run this job."
             exit 1
           fi
 
@@ -255,7 +330,7 @@ jobs:
             exit 1
           fi
           if ! jq --exit-status '.[0].draft' <<< "$releases" > /dev/null; then
-            echo "::error::The release is already published, so nothing was changed. If an earlier attempt of this job published it, there is nothing left to do. If not, find out who did."
+            echo "::error::The release is already published, so nothing was changed. If an earlier attempt of this job published it, do what its error says, if it has one. If not, find out who did."
             exit 1
           fi
           if ! jq --exit-status '.[0].prerelease' <<< "$releases" > /dev/null; then
@@ -277,27 +352,38 @@ jobs:
           subject-path: release/*
 
       # The files go in while it is a draft: with Immutable Releases on, a published release
-      # takes no more. GitHub says which SHA-256 it stored for each file, so the draft must
-      # have exactly the attested files right before it is published.
+      # takes no more. GitHub says which SHA-256 it stored for each file, so the release must
+      # have exactly the attested files right before it is published, and still right after,
+      # as somebody could change the draft in between.
       - name: Add the files and publish the release
         shell: bash
         env:
           RELEASE_ID: ${{ steps.draft.outputs.id }}
         run: |
           gh release upload "$GITHUB_REF_NAME" release/* --clobber
-          expected=$(cd release && for file in *; do
+          attested=$(cd release && for file in *; do
             echo "sha256:$(sha256sum < "$file" | cut -d ' ' -f 1) $file"
           done | sort)
-          draft=$(gh api "repos/$GH_REPO/releases/$RELEASE_ID")
-          if [ "$(jq --raw-output '.assets[] | "\(.digest) \(.name)"' <<< "$draft" | sort)" != "$expected" ]; then
-            echo "::error::The draft doesn't have exactly the attested files. Nothing was published; re-run this job."
+          # Whether the release in $1 is the tag's pre-release, with exactly the attested files.
+          is_attested() {
+            jq --exit-status --arg tag "$GITHUB_REF_NAME" '.prerelease and .tag_name == $tag' <<< "$1" > /dev/null &&
+              [ "$(jq --raw-output '.assets[] | "\(.digest) \(.name)"' <<< "$1" | sort)" = "$attested" ]
+          }
+
+          release=$(gh api "repos/$GH_REPO/releases/$RELEASE_ID")
+          if ! is_attested "$release" || ! jq --exit-status .draft <<< "$release" > /dev/null; then
+            echo "::error::The draft isn't this tag's pre-release with exactly the attested files. Nothing was published. Look at it before re-running this job."
             exit 1
           fi
-          if ! jq --exit-status --arg tag "$GITHUB_REF_NAME" '.draft and .prerelease and .tag_name == $tag' <<< "$draft" > /dev/null; then
-            echo "::error::The draft changed while the files were being added. Nothing was published; look at it before re-running this job."
+
+          gh api --silent --method PATCH "repos/$GH_REPO/releases/$RELEASE_ID" -f tag_name="$GITHUB_REF_NAME" -F draft=false -F prerelease=true
+
+          release=$(gh api "repos/$GH_REPO/releases/$RELEASE_ID")
+          if ! is_attested "$release" || ! jq --exit-status '.draft == false' <<< "$release" > /dev/null; then
+            echo "::error::THE PUBLISHED RELEASE ISN'T WHAT WAS ATTESTED. Delete it now, as people can already download it, and find out who changed it."
             exit 1
           fi
-          published=$(gh api --method PATCH "repos/$GH_REPO/releases/$RELEASE_ID" -F draft=false -F prerelease=true)
-          if ! jq --exit-status '.immutable' <<< "$published" > /dev/null; then
-            echo "::warning::Published, but its files can still be changed: Immutable Releases is off (CONTRIBUTING.md, 'What the repository needs')."
+          if ! jq --exit-status .immutable <<< "$release" > /dev/null; then
+            echo "::error::Published with the right files, but they can still be changed, as Immutable Releases is off. Turn it on, make the release a draft again with 'gh release edit $GITHUB_REF_NAME --draft', and re-run this job (CONTRIBUTING.md, 'Publishing the beta')."
+            exit 1
           fi
