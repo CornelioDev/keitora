@@ -19,12 +19,12 @@ For larger changes (new features, architectural changes), open an issue first. I
 Requirements (Windows 10 or 11):
 
 - [Rust](https://rustup.rs) — the toolchain is pinned in `rust-toolchain.toml`.
-- [Node.js](https://nodejs.org) LTS and [pnpm](https://pnpm.io), the version in `packageManager` in each package's `package.json`.
+- [Node.js](https://nodejs.org) LTS, 22.18 or later, and [pnpm](https://pnpm.io), the version in `packageManager` in each package's `package.json`.
 - [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) (WebView2, MSVC build tools).
 - [`just`](https://github.com/casey/just) 1.59.0, [`cargo-deny`](https://github.com/EmbarkStudios/cargo-deny) 0.20.2 and [`lefthook`](https://github.com/evilmartians/lefthook) 2.2.2.
 - [`cargo-llvm-cov`](https://github.com/taiki-e/cargo-llvm-cov) 0.9.1, only for `just coverage`: `cargo install cargo-llvm-cov --locked --version 0.9.1`. The `llvm-tools` component it needs comes with the pinned toolchain.
 - [`tauri-driver`](https://v2.tauri.app/develop/tests/webdriver/) 2.2.0, only for `just e2e`: `cargo install tauri-driver --locked --version 2.2.0`.
-- The [.NET SDK](https://dotnet.microsoft.com/download) 8 or later, only for `just msi`. It runs WiX, which `just msi` gets from nuget.org in the version `installer/.config/dotnet-tools.json` pins ([Building the MSI](#building-the-msi)).
+- The [.NET SDK](https://dotnet.microsoft.com/download) 8 or later, only for `just msi` and `just beta`. It runs WiX, which they get from nuget.org in the version `installer/.config/dotnet-tools.json` pins ([Building the MSI](#building-the-msi)).
 - [`cargo-fuzz`](https://github.com/rust-fuzz/cargo-fuzz) 0.13.2 and the nightly toolchain of `fuzz/rust-toolchain.toml`, only for `just fuzz` ([Fuzzing](#fuzzing)).
 
 CI installs these same versions of `just`, `cargo-deny`, `cargo-llvm-cov` and `tauri-driver` ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)), and of `cargo-fuzz` ([`.github/workflows/fuzz.yml`](.github/workflows/fuzz.yml)); change them there and here together. CI doesn't use `lefthook`, so this list is what pins its version.
@@ -182,6 +182,20 @@ cargo test --locked -p keitora-service --test acceptance_t6_10_msi -- --test-thr
 
 With `KEITORA_TEST_MSI_INSTALL=1` as well, and elevated, the tests install and uninstall it for real, planting folders in `C:\ProgramData` and policies in `HKEY_LOCAL_MACHINE`, and running a strict session of three minutes that it must refuse to be uninstalled in: **only on a computer that is thrown away**, as CI's `Installer` job does. If an installation fails, `msiexec /i <msi> /l*v install.log` writes a log; search it for `return value 3`. If the data folder was the problem, the event log `Application` says why, with the source `Keitora`.
 
+### Building the beta
+
+The beta's extension isn't in the stores: people load it unpacked, from a zip. `just beta` builds that zip and an MSI that works with it ([ADR-0039](docs/adr/0039-fixed-id-and-zip-for-the-beta-s-unpacked-extension.md)). It needs what `just msi` needs, except the two ids, which it sets itself, whatever they are in your terminal:
+
+- `target\extension\keitora-extension-<version>.zip`: the build in `extension/dist`, in a folder `keitora-extension`, with the `key` of [`extension/beta-key.json`](extension/beta-key.json) added to its manifest. Browsers derive the extension's id from that key, so it is the same on every computer. `just package-extension` builds only this.
+- `target\msi\keitora-<version>-x64.msi`: the MSI of `just msi`, replacing any earlier one, whose native messaging manifests allow only that id.
+
+Never add the `key` to `extension/src/manifest.json` or `extension/dist`: that build is the one for the stores. The packaging refuses a build that has it, or one of another version. To check the MSI without installing it:
+
+```powershell
+$env:KEITORA_TEST_MSI = (Get-Item target\msi\keitora-*-x64.msi).FullName
+cargo test --locked -p keitora-service --test acceptance_t6_11_msi -- --nocapture
+```
+
 ### Fuzzing
 
 The parsers that read untrusted bytes have fuzz targets, run with [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz) and libFuzzer ([ADR-0034](docs/adr/0034-fuzzing-with-cargo-fuzz.md)). They live in [`fuzz/`](fuzz/), a Cargo workspace of its own with its own `Cargo.lock` and a pinned nightly toolchain in `fuzz/rust-toolchain.toml`; `just check` never builds them.
@@ -331,7 +345,7 @@ gh pr merge <number> --squash --delete-branch --author-email <email>
 | `npm dependencies` | `pnpm audit` of every npm dependency, development ones included | `just npm-dependencies` |
 | `Acceptance tests` | [The rule below](#acceptance-tests-change-only-in-test-commits); pull requests only | `just check-acceptance-tests origin/main` |
 | `Desktop end-to-end` | [The desktop app's end-to-end tests](#end-to-end-tests-of-the-desktop-app) | `just e2e` |
-| `Installer` | [Builds the MSI](#building-the-msi), tests it, and installs and uninstalls it | `just msi`, then the MSI's tests without installing |
+| `Installer` | [Builds the MSI](#building-the-msi), tests it, and installs and uninstalls it; then [builds the beta](#building-the-beta) and checks its MSI | `just msi`, then the MSI's tests without installing; `just beta`, then its test |
 | `Analyze (rust)`, `Analyze (javascript-typescript)`, `Upload (…)` | [CodeQL](#security-checks) | Nothing to run |
 
 `npm dependencies` isn't part of `just check` because a new advisory can fail it with no change in the repository. `just npm-dependencies` runs `just npm-audit`, which exits with 0 when there are no advisories of severity low or above, 1 when there are (each is listed), and 2 when it can't tell, such as with the registry down, which is never a pass. It can't tell a registry that wrongly replies `{}` from one with no advisories, because that is the normal reply, and pnpm silently drops an advisory whose severity is missing or unknown.

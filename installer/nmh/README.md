@@ -10,6 +10,10 @@ how to start `keitora-nmh.exe` and which extension may talk to it
   it with the extension's id in that store, from
   `KEITORA_CHROME_EXTENSION_ID` or `KEITORA_EDGE_EXTENSION_ID`;
   `allowed_origins` never holds a wildcard.
+- `just beta` puts the same id in both: that of
+  [`extension/beta-key.json`](../../extension/beta-key.json), which the
+  beta's unpacked extension has in every browser
+  ([ADR-0039](../../docs/adr/0039-fixed-id-and-zip-for-the-beta-s-unpacked-extension.md)).
 - `path` is relative to the manifest, which Chrome and Edge allow on
   Windows, so the manifest goes in the same folder as `keitora-nmh.exe`.
 
