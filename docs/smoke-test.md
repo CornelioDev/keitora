@@ -28,7 +28,7 @@ The times are estimates for one person, and nobody has measured them yet.
 
 **On Windows 10, afterwards: ST-01 to ST-04, ST-06 to ST-09, ST-11 and ST-13.** About 3 hours, Setup included. These depend on Windows itself: its warnings, its **Settings**, how it starts services, Safe Mode and where it keeps `ProgramData`. The rest is the same code, already seen on Windows 11.
 
-[strict-mode-tests.md](strict-mode-tests.md#when-to-run-it) asks for all its cases before every release. The ones that aren't in this minimum are in ST-32: if they aren't run, say so in the results.
+A beta needs only this minimum. All the cases of [strict-mode-tests.md](strict-mode-tests.md#when-to-run-it) (ST-32) must pass before a stable release.
 
 ## Setup
 

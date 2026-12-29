@@ -228,7 +228,7 @@ On Windows, cargo-fuzz only links with AddressSanitizer, whose runtime, `clang_r
 
 ### Manual strict-mode tests
 
-[docs/strict-mode-tests.md](docs/strict-mode-tests.md) is a checklist run by hand, before every release, on a test machine or virtual machine with the installed service: one case or more per row of the [threat model](docs/threat-model.md#strict-mode-bypass-attempts-and-defenses)'s bypass table, each trying to get out of a strict session. It says how to install Keitora, and how to put the machine back afterwards. A pull request that changes a row of that table changes its cases too.
+[docs/strict-mode-tests.md](docs/strict-mode-tests.md) is a checklist run by hand, in full before a stable release and in part before a beta, on a test machine or virtual machine with the installed service: one case or more per row of the [threat model](docs/threat-model.md#strict-mode-bypass-attempts-and-defenses)'s bypass table, each trying to get out of a strict session. It says how to install Keitora, and how to put the machine back afterwards. A pull request that changes a row of that table changes its cases too.
 
 ### Adding shadcn-vue components
 
@@ -495,7 +495,7 @@ About half an hour after merging the release pull request, the run of `Release` 
    gh pr view <number of the release pull request> --json mergeCommit --jq .mergeCommit.oid
    ```
 
-2. **Download the files of that run**, from the bottom of its page or with this command, and try them as [strict-mode-tests.md](docs/strict-mode-tests.md) and the smoke test (T-6.6) say. Compare their SHA-256 (`Get-FileHash`) with the run's summary: those files are the ones that get published.
+2. **Download the files of that run**, from the bottom of its page or with this command, and try them as the [smoke test](docs/smoke-test.md) says. Compare their SHA-256 (`Get-FileHash`) with the run's summary: those files are the ones that get published.
 
    ```bash
    gh run download <databaseId> --name release
