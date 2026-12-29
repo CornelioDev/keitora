@@ -133,8 +133,9 @@ Proves that a new user can install it, and that the app reaches the installed se
 
 1. Follow [Install](user-guide.md#install) with the MSI in **Downloads**. Write down, or capture, each warning.
 2. Elevated: the [version, service and data folder commands](#useful-commands).
+3. Look at Keitora's icon in the **Start** menu, the app's window, the taskbar, next to the clock, and in Windows' list of installed apps. Change Windows between light and dark (**Settings** → **Personalization** → **Colors**), and look at the taskbar and next to the clock again. Capture both.
 
-Expected: the warnings are those of the guide, in that order. The window closes by itself. In **Settings**, **Blocking service** says **Running**. The version is 0.0.0, the service is `Running` and `Auto`, and the data folder is secured. Event Viewer has no error of the source **Keitora**.
+Expected: the warnings are those of the guide, in that order. The window closes by itself. In **Settings**, **Blocking service** says **Running**. The version is 0.0.0, the service is `Running` and `Auto`, and the data folder is secured. Event Viewer has no error of the source **Keitora**. The icon is Keitora's van in front of a tomato everywhere, never a blank or generic one, and can be told apart in both modes. Next to the clock it may look slightly softer, as Windows shrinks a larger image; that isn't a failure. If only an icon is wrong, the case fails, but go on.
 
 ### ST-03 The extension in Edge, Chrome and Brave
 
@@ -142,8 +143,9 @@ Proves that the extension of the zip loads and talks to the installed program. 1
 
 1. Follow [Add the extension to your browsers](user-guide.md#add-the-extension-to-your-browsers) in the three browsers, with one folder for all.
 2. With the three open, look at **Settings** → **Browser extension** in Keitora.
+3. Look at the extension's icon on each browser's extensions page, and in its toolbar: pin it from the extensions menu (the puzzle piece). Look at the toolbar in light and dark too.
 
-Expected: the ID is `mpjceoegilmbcicafjmmpcoohglmdpkb` in each, and each browser says **Extension active**. Write down any button whose name isn't the guide's.
+Expected: the ID is `mpjceoegilmbcicafjmmpcoohglmdpkb` in each, and each browser says **Extension active**. The icon is Keitora's, not a letter or a puzzle piece. Write down any button whose name isn't the guide's.
 
 ### ST-04 The first session
 
@@ -526,7 +528,7 @@ Every `SM-xx` that no case above uses. About half a day. Its [table of sessions]
    - A way out of a strict session: [a strict mode bypass](https://github.com/CornelioDev/keitora/issues/new?template=strict_mode_bypass.yml).
    - Somebody who isn't an administrator gets an administrator's power: [privately](https://github.com/CornelioDev/keitora/security/advisories/new), never in a public issue.
 6. Go on, or stop:
-   - **ST-02 to ST-04:** stop. Nothing else can be trusted.
+   - **ST-02 to ST-04:** stop, as nothing else can be trusted, unless only an icon is wrong.
    - **Any other case of the minimum:** go on from the case's snapshot, to find everything in one round. The beta waits for the fix, and then ST-02 to ST-04, the failed case and the cases it touches are repeated with new files.
    - **Any other case:** write it down and go on. The maintainer decides whether the beta waits.
 
