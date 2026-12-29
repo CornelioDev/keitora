@@ -60,7 +60,7 @@ use super::DB_FILE_NAME;
 const SYSTEM: &str = "S-1-5-18";
 
 /// `BUILTIN\Administrators`.
-pub(crate) const ADMINISTRATORS: &str = "S-1-5-32-544";
+const ADMINISTRATORS: &str = "S-1-5-32-544";
 
 /// The accounts that may own and write a trusted file. No other account
 /// gets write access to the data folder (`crate::data_dir::DATA_DIR_DACL`),
@@ -175,6 +175,19 @@ impl Distrust {
     #[must_use]
     pub fn is_definite(self) -> bool {
         self != Self::Unreadable
+    }
+
+    /// Whether only who owns the files or who may write them is wrong, not what
+    /// they are.
+    pub(crate) fn is_about_access(self) -> bool {
+        match self {
+            Self::Owner
+            | Self::NullDacl
+            | Self::MalformedDacl
+            | Self::UnknownAce
+            | Self::WritableByOthers => true,
+            Self::ReparsePoint | Self::LinkCount | Self::NotAFile | Self::Unreadable => false,
+        }
     }
 }
 

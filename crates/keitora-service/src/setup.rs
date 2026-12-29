@@ -42,7 +42,7 @@ use crate::data_dir::{
 };
 use crate::policies::{BrowserPolicies, PolicyError, PolicyRoot, collect};
 use crate::service::SERVICE_NAME;
-use crate::store::{ADMINISTRATORS, Distrust, HoldError, StoreFiles};
+use crate::store::{DB_FILE_NAME, Distrust, HoldError, StoreFiles};
 use crate::uninstall_guard::UninstallGuard;
 use crate::{error_chain, logging, print_error, report_event};
 
@@ -173,18 +173,38 @@ fn prepare_reporting(data_dir: &Path, report: impl Fn(&str)) -> Result<Prepared,
     })
 }
 
-/// What tells the user that the whole data folder `old` is now `new`, why, and
-/// how to bring its data back.
+/// What tells the user that the whole data folder `old` is now `new`, and why.
+/// If only its owner or its permissions were wrong, also how to bring its data
+/// back: by copying the store's two files, because whoever could write in the
+/// folder may have left links in it, which a command that goes through all of
+/// it could follow.
+///
+/// The new store's files are deleted first: `robocopy` can skip a file that is
+/// already there, which would pair a database with another one's journal.
+/// `/XJ` skips links. What it creates belongs to Administrators and inherits
+/// the new folder's DACL, so the service trusts it.
 fn folder_moved(old: &Path, new: &Path, reason: Distrust) -> String {
     let (old, new) = (old.display(), new.display());
-    format!(
-        "While installing, Keitora moved the folder {old} to {new}, with everything in it, and \
-         made a new, empty one: {reason}, so another account may have changed what it holds. \
-         Nothing in it was changed or deleted. If you trust what it holds, an administrator can \
-         bring its history and settings back: stop the service {SERVICE_NAME}, move {old} away, \
-         rename {new} to {old}, run icacls \"{old}\" /setowner *{ADMINISTRATORS} /T /L and start \
-         the service again, which takes every other account's access away"
-    )
+    let mut text = format!(
+        "While installing, Keitora moved the folder {old} to {new}, with everything in it, to use \
+         a new one: {reason}. Nothing in it was changed or deleted."
+    );
+    if reason.is_about_access() {
+        let steps = format!(
+            "\n\nAnother account may have changed what it holds. Bring its history and settings \
+             back only if Keitora, or you as an administrator, created that folder, and not if \
+             someone else who uses this computer may have. This replaces what Keitora has \
+             recorded since. In a terminal opened with Run as administrator:\n\
+             1. net stop {SERVICE_NAME}\n\
+             2. del \"{old}\\{DB_FILE_NAME}*\"\n\
+             3. robocopy \"{new}\" \"{old}\" {DB_FILE_NAME} {DB_FILE_NAME}-journal /XJ /R:0\n\
+             4. net start {SERVICE_NAME}\n\
+             If step 1 fails, stop there: a strict session may be active, so try again once it has \
+             ended. If step 3 reports a failed file, repeat steps 2 and 3 before step 4."
+        );
+        text.push_str(&steps);
+    }
+    text
 }
 
 /// What tells the user that only the `logs` folder `old` is now `new`.
@@ -453,10 +473,50 @@ mod tests {
     }
 
     #[test]
+    fn only_a_folder_with_wrong_permissions_is_reported_with_how_to_bring_its_data_back() {
+        let old = Path::new(r"C:\d\Keitora");
+        let new = Path::new(r"C:\d\Keitora.moved-1");
+        for reason in [
+            Distrust::Owner,
+            Distrust::NullDacl,
+            Distrust::MalformedDacl,
+            Distrust::UnknownAce,
+            Distrust::WritableByOthers,
+        ] {
+            let text = folder_moved(old, new, reason);
+            for step in [
+                "only if Keitora, or you as an administrator, created that folder",
+                "1. net stop Keitora\n",
+                "2. del \"C:\\d\\Keitora\\keitora.db*\"\n",
+                "3. robocopy \"C:\\d\\Keitora.moved-1\" \"C:\\d\\Keitora\" keitora.db \
+                 keitora.db-journal /XJ /R:0\n",
+                "4. net start Keitora\n",
+            ] {
+                assert!(text.contains(step), "{reason:?}: {step}: {text}");
+            }
+            assert!(!text.contains("icacls"), "{text}");
+        }
+        for reason in [
+            Distrust::ReparsePoint,
+            Distrust::LinkCount,
+            Distrust::NotAFile,
+            Distrust::Unreadable,
+        ] {
+            let text = folder_moved(old, new, reason);
+            assert!(
+                text.contains(r"C:\d\Keitora to C:\d\Keitora.moved-1"),
+                "{text}"
+            );
+            assert!(text.contains(&reason.to_string()), "{text}");
+            assert!(!text.contains("robocopy"), "{reason:?}: {text}");
+        }
+    }
+
+    #[test]
     fn moved_logs_are_reported_without_a_way_to_bring_data_back() {
         let text = logs_moved(Path::new(r"C:\d\logs"), Path::new(r"C:\d\logs.moved-1"));
         assert!(text.contains(r"C:\d\logs to C:\d\logs.moved-1"), "{text}");
-        assert!(!text.contains("icacls"), "{text}");
+        assert!(!text.contains("robocopy"), "{text}");
     }
 
     #[test]
