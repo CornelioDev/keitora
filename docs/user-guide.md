@@ -240,7 +240,7 @@ That's normal during a session that blocks a website. Keitora turns off private 
 The service is the part of Keitora that blocks, and it runs in the background. While it doesn't work, apps aren't closed, sites may stay blocked, and the time of a session doesn't run. The app can take a while to notice that the service stopped or came back: choose **Quit Keitora** in the menu of its icon next to the clock, and open it again, to see how it really is.
 
 1. Restart the PC, wait a minute and open Keitora again.
-2. If it goes on, see whether [Keitora left a message](#keitoras-messages-in-event-viewer). If it says that the service won't use the folder `C:\ProgramData\Keitora`, set that folder aside with the commands in [My data is damaged](#my-data-is-damaged).
+2. If it goes on, see whether [Keitora left a message](#keitoras-messages-in-event-viewer). If it says that the service won't use the folder `C:\ProgramData\Keitora`, set that folder aside with the commands in [My data is damaged](#my-data-is-damaged). If it names the `logs` folder inside it, your data isn't the problem: [report it](#report-a-problem) before you set anything aside.
 3. If there is no message, open **Services** from the **Start** menu and look for **Keitora**:
    - If it isn't **Running** and won't start, [your antivirus](#my-antivirus-removed-or-blocked-keitora) may have taken its program away.
    - If it is **Running**, [your data may be damaged](#my-data-is-damaged).
@@ -319,7 +319,7 @@ To bring the data back:
    ```
 
    **If anything else is different, don't run them**, and [tell us](#report-a-problem).
-4. Run them one at a time in a terminal with administrator rights, only if the app has been empty since that update and nobody else could have put that folder there. They replace what Keitora has recorded since. If the first one fails, stop: a strict session may be active. If the third one reports a failed file, repeat the second and the third before the last.
+4. Run the ones in the message, with its folder name, not the example above. Run them one at a time in a terminal with administrator rights, only if the app has been empty since that update and nobody else could have put that folder there. They replace what Keitora has recorded since. If the first one fails, stop: a strict session may be active. If the third one reports a failed file, repeat the second and the third before the last.
 
 If the message has no steps, the folder isn't safe to bring back.
 
