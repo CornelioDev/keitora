@@ -24,6 +24,17 @@
 //  - W3 a focus that starts meanwhile
 //      a_focus_that_starts_during_the_removal_silences_it
 //      a_focus_that_starts_before_the_retry_silences_it
+//  - W4 the exact address (maintainer's decision, 2026-12-29): the answer to
+//    a block page's read gains `returnTo`, the last address the worker judged
+//    blocked in that tab's top frame, without user info, when its host (with
+//    port) is the one of the `url` parameter of `sender.url`. It is absent
+//    otherwise, and in every push. That the block page's own address still
+//    names only scheme and host is checked in t4-5-block-page-address.spec.ts.
+//      gives_a_tab_back_the_exact_address_that_was_blocked
+//      gives_the_last_address_blocked_in_the_tab
+//      gives_no_address_to_anyone_else (four readers)
+//      forgets_the_address_when_the_tab_goes_where_nothing_blocks
+//      a_frame_inside_the_page_changes_nothing
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -42,6 +53,7 @@ import {
   persistedRule,
   sessionState,
   settle,
+  type Sender,
   type ServiceState,
 } from "./support/t4-2-worker";
 
@@ -289,5 +301,129 @@ describe("a focus that starts meanwhile (W3)", () => {
 
     await expectSilent();
     expectBlocked(chrome, SITE);
+  });
+});
+
+describe("the address to go back to (W4)", () => {
+  /**
+   * The block page the worker sent the tab `tabId` to, as a sender: its id
+   * and address, the tab's id, and the frame.
+   */
+  function blockPageIn(tabId: number): Sender {
+    const url = chrome.tabSentTo(tabId).at(-1);
+    if (url === undefined) {
+      throw new Error(`tab ${tabId} was not sent to the block page`);
+    }
+    return { id: chrome.api.runtime.id, url, tab: { id: tabId }, frameId: 0 };
+  }
+
+  /** The worker's answer to a read from `sender`. */
+  async function answerTo(sender: Sender): Promise<object> {
+    const answer = await chrome.ask({ type: BLOCK_STATE }, sender);
+    expect(answer.answered, "the worker did not answer").toBe(true);
+    reasonOf(answer.response);
+    return answer.response as object;
+  }
+
+  afterEach(() => {
+    for (const push of chrome.pushes) {
+      expect(push, "a push reaches every page").not.toHaveProperty("returnTo");
+    }
+  });
+
+  it("gives_a_tab_back_the_exact_address_that_was_blocked", async () => {
+    // Tab 1 was open when the focus started; the others go there during it.
+    chrome.openTab("https://reddit.com/r/rust?sort=new#top", 1);
+    await launchBlocking(chrome, WORK, FOCUS);
+    await chrome.navigate(
+      "http://me:pw@old.reddit.com:8080/a?b=c#d",
+      "commit",
+      {
+        tabId: 2,
+      },
+    );
+    await chrome.navigate("https://www.reddit.com/r/vue/?x", "history", {
+      tabId: 3,
+    });
+    const addresses: [number, string][] = [
+      [1, "https://reddit.com/r/rust?sort=new#top"],
+      [2, "http://old.reddit.com:8080/a?b=c#d"],
+      [3, "https://www.reddit.com/r/vue/?x"],
+    ];
+
+    for (const [tabId, returnTo] of addresses) {
+      expect(await answerTo(blockPageIn(tabId))).toMatchObject({
+        state: { phase: "focus" },
+        returnTo,
+      });
+    }
+
+    // And still once nothing blocks, as when the page is reloaded then.
+    chrome.host.setState(idleState());
+    await settle();
+    for (const [tabId, returnTo] of addresses) {
+      expect(await answerTo(blockPageIn(tabId))).toMatchObject({
+        reason: "idle",
+        returnTo,
+      });
+    }
+  });
+
+  it("gives_the_last_address_blocked_in_the_tab", async () => {
+    await launchBlocking(chrome, WORK, FOCUS);
+
+    await chrome.navigate("https://reddit.com/first", "commit", { tabId: 4 });
+    await chrome.navigate("https://reddit.com/second", "commit", { tabId: 4 });
+
+    expect(await answerTo(blockPageIn(4))).toMatchObject({
+      returnTo: "https://reddit.com/second",
+    });
+  });
+
+  it.each<[string, (page: Sender) => Sender]>([
+    ["another tab", (page) => ({ ...page, tab: { id: 5 } })],
+    ["a frame of the tab", (page) => ({ ...page, frameId: 3 })],
+    [
+      "a block page of another host",
+      (page) => ({ ...page, url: page.url?.replace("reddit", "old.reddit") }),
+    ],
+    [
+      "a block page of another port",
+      (page) => ({ ...page, url: `${page.url ?? ""}:8443` }),
+    ],
+  ])("gives_no_address_to_anyone_else (%s)", async (_label, reader) => {
+    await launchBlocking(chrome, WORK, FOCUS);
+    await chrome.navigate("https://reddit.com/mine", "commit", { tabId: 4 });
+    const page = blockPageIn(4);
+    expect(await answerTo(page)).toHaveProperty("returnTo");
+
+    expect(await answerTo(reader(page))).not.toHaveProperty("returnTo");
+  });
+
+  it("forgets_the_address_when_the_tab_goes_where_nothing_blocks", async () => {
+    await launchBlocking(chrome, WORK, FOCUS);
+    await chrome.navigate("https://reddit.com/old", "commit", { tabId: 4 });
+    const page = blockPageIn(4);
+    expect(await answerTo(page)).toHaveProperty("returnTo");
+
+    // A short link that redirects to reddit.com: only the rules see that
+    // request, so the worker doesn't know the address it was for.
+    await chrome.navigate("https://short.example/x", "commit", { tabId: 4 });
+
+    expect(await answerTo(page)).not.toHaveProperty("returnTo");
+  });
+
+  it("a_frame_inside_the_page_changes_nothing", async () => {
+    await launchBlocking(chrome, WORK, FOCUS);
+    await chrome.navigate("https://reddit.com/top", "commit", { tabId: 4 });
+    const page = blockPageIn(4);
+
+    for (const url of ["https://reddit.com/embed", "https://ads.example/"]) {
+      await chrome.navigate(url, "commit", { tabId: 4, frameId: 3 });
+
+      expect(await answerTo(page), url).toMatchObject({
+        returnTo: "https://reddit.com/top",
+      });
+    }
   });
 });

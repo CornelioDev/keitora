@@ -37,6 +37,20 @@
 //      the_heading_does_not_say_blocked_when_nothing_blocks (idle, break)
 //      the_heading_still_says_blocked_when_keitora_cannot_tell
 //      both_locales_define_the_new_messages
+//  - R6 the exact address (maintainer's decision, 2026-12-29): the answer to
+//    the page's own request may carry `returnTo`; the page opens it instead of
+//    the home page if it is an http(s) address with the host (and port) of its
+//    `url` parameter
+//      opens_the_exact_address_its_answer_gave
+//      opens_the_exact_address_when_a_later_push_says_nothing_blocks
+//      keeps_the_address_of_an_answer_that_a_push_overtook
+//      the_scheme_of_the_exact_address_may_differ
+//      opens_the_home_page_when_the_address_is_not_of_its_site (seven)
+//      ignores_an_address_in_a_push
+//      an_exact_address_does_not_replace_a_missing_site
+//      never_shows_the_exact_address
+//      a_tab_open_when_the_focus_starts_gets_its_address_back (with the
+//        real service worker)
 
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -56,6 +70,13 @@ import {
   relaxedState,
   sentinels,
 } from "./support/t4-4-block-page";
+import {
+  ChromeWorkerFake,
+  blocklist,
+  idleState,
+  launchBlocking,
+  settle,
+} from "./support/t4-2-worker";
 
 const SITE = `https://${BLOCKED_HOST}/`;
 const HEADING = "blockPageHeading";
@@ -407,5 +428,135 @@ describe("what the page says (R5)", () => {
         "the heading takes the host",
       ).toContain("$1");
     }
+  });
+});
+
+describe("the exact address (R6)", () => {
+  const EXACT = `https://${BLOCKED_HOST}/zq/watch?v=1#t=2`;
+  const FOCUS = { type: BLOCK_STATE, state: focusState() };
+
+  it("opens_the_exact_address_its_answer_gave", async () => {
+    chrome.answerRaw({ ...nothing("idle"), returnTo: EXACT });
+
+    await loadBlockPage(chrome);
+
+    expect(replaced).toEqual([EXACT]);
+    expect(otherwise).toEqual([]);
+  });
+
+  it("opens_the_exact_address_when_a_later_push_says_nothing_blocks", async () => {
+    chrome.answerRaw({ ...FOCUS, returnTo: EXACT });
+    await loadBlockPage(chrome);
+    chrome.pushRaw(FOCUS);
+    await expectStays();
+
+    chrome.pushRaw(nothing("break"));
+    chrome.pushRaw(nothing("idle"));
+    await flush(5_000);
+
+    expect(replaced).toEqual([EXACT]);
+  });
+
+  it("keeps_the_address_of_an_answer_that_a_push_overtook", async () => {
+    let answer: (message: unknown) => void = () => {};
+    chrome.answerRaw(
+      new Promise((resolve) => {
+        answer = resolve;
+      }),
+    );
+    await loadBlockPage(chrome);
+    chrome.pushRaw(FOCUS);
+    answer({ ...FOCUS, returnTo: EXACT });
+    await expectStays();
+
+    chrome.pushRaw(nothing("idle"));
+    await flush();
+
+    expect(replaced).toEqual([EXACT]);
+  });
+
+  it("the_scheme_of_the_exact_address_may_differ", async () => {
+    chrome.answerRaw({ ...nothing("idle"), returnTo: EXACT });
+
+    await loadBlockPage(chrome, { blockedUrl: `http://${BLOCKED_HOST}` });
+
+    expect(replaced).toEqual([EXACT]);
+  });
+
+  it.each<[string, unknown]>([
+    ["another host", "https://evil.example/zq"],
+    ["a subdomain", `https://a.${BLOCKED_HOST}/zq`],
+    ["another port", `https://${BLOCKED_HOST}:8443/zq`],
+    ["its host as user info", `https://${BLOCKED_HOST}@evil.example/zq`],
+    ["a script", `javascript:alert(1)//${BLOCKED_HOST}/zq`],
+    ["not an address", "/zq"],
+    ["not text", [EXACT]],
+  ])(
+    "opens_the_home_page_when_the_address_is_not_of_its_site (%s)",
+    async (_label, returnTo) => {
+      chrome.answerRaw({ ...nothing("idle"), returnTo });
+
+      await loadBlockPage(chrome);
+
+      expect(replaced).toEqual([SITE]);
+    },
+  );
+
+  it("ignores_an_address_in_a_push", async () => {
+    chrome.answerRaw(FOCUS);
+    await loadBlockPage(chrome);
+
+    chrome.pushRaw({ ...FOCUS, returnTo: EXACT });
+    chrome.pushRaw({ ...nothing("idle"), returnTo: EXACT });
+    await flush();
+
+    expect(replaced).toEqual([SITE]);
+  });
+
+  it("an_exact_address_does_not_replace_a_missing_site", async () => {
+    chrome.answerRaw({ ...nothing("idle"), returnTo: EXACT });
+
+    await loadBlockPage(chrome, { blockedUrl: null });
+
+    await expectStays();
+  });
+
+  it("never_shows_the_exact_address", async () => {
+    // In a frame, where the page stays and shows its text for every reason.
+    vi.stubGlobal("top", {});
+    chrome.answerRaw({ ...FOCUS, returnTo: EXACT });
+    await loadBlockPage(chrome);
+
+    for (const message of [FOCUS, nothing("break"), nothing("unreachable")]) {
+      chrome.pushRaw(message);
+      await expectStays();
+      expect(document.documentElement.outerHTML).not.toMatch(/zq|watch/);
+    }
+  });
+
+  it("a_tab_open_when_the_focus_starts_gets_its_address_back", async () => {
+    const address = "https://youtube.com/watch?v=1#t=2";
+    const worker = new ChromeWorkerFake();
+    worker.pageOpen = true;
+    worker.openTab(address, 4);
+    await launchBlocking(worker, blocklist("work", ["youtube.com"]));
+
+    // The tab loads the block page, which asks the worker for the state.
+    const url = worker.tabSentTo(4).at(-1) ?? "";
+    const answer = await worker.ask(
+      { type: BLOCK_STATE },
+      { id: worker.api.runtime.id, url, tab: { id: 4 }, frameId: 0 },
+    );
+    chrome.answerRaw(answer.response);
+    const blockedUrl = new URL(url).searchParams.get("url");
+    await loadBlockPage(chrome, { blockedUrl, raw: true });
+    await expectStays();
+
+    worker.host.setState(idleState());
+    await settle();
+    chrome.pushRaw(worker.pushes.at(-1));
+    await flush();
+
+    expect(replaced).toEqual([address]);
   });
 });
