@@ -5,8 +5,9 @@
 //
 //     just msi
 //
-// It needs the .NET SDK, for WiX, whose version installer/.config/dotnet-tools.json pins,
-// and the extension's id in each store, in KEITORA_CHROME_EXTENSION_ID and
+// It needs the .NET SDK, in the version of installer/global.json, for WiX, whose version
+// installer/.config/dotnet-tools.json pins, and whose signer installer/nuget.config does. It
+// also needs the extension's id in each store, in KEITORA_CHROME_EXTENSION_ID and
 // KEITORA_EDGE_EXTENSION_ID. The native messaging manifests allow those two extensions and
 // nothing else.
 //
@@ -125,6 +126,26 @@ function run(program, args, { cwd = REPOSITORY_ROOT, capture = false } = {}) {
   return result.stdout;
 }
 
+/**
+ * Throws unless the WiX package that dotnet restored has the signature that
+ * installer/nuget.config asks for. `dotnet tool restore` checks it as well, but only if the
+ * source says that it signs all its packages, as nuget.org does, and only when it downloads one.
+ */
+function verifyWix() {
+  // From installer/, where dotnet finds nuget.config.
+  const inInstaller = { cwd: INSTALLER };
+  const manifest = readFileSync(join(INSTALLER, ".config", "dotnet-tools.json"), "utf8");
+  const { version } = JSON.parse(manifest).tools.wix;
+  const packages = run("dotnet", ["nuget", "locals", "global-packages", "--list"], {
+    ...inInstaller,
+    capture: true,
+  })
+    .replace("global-packages:", "")
+    .trim();
+  const nupkg = join(packages, "wix", version, `wix.${version}.nupkg`);
+  run("dotnet", ["nuget", "verify", "--all", nupkg], inInstaller);
+}
+
 /** Builds the MSI and returns its path. */
 function build() {
   const metadata = JSON.parse(
@@ -146,9 +167,10 @@ function build() {
     writeFileSync(join(work, file), fillManifest(template, process.env[variable]));
   }
 
-  // From installer/, where dotnet finds the tool manifest and nuget.config.
+  // From installer/, where dotnet finds the tool manifest, nuget.config and global.json.
   const inInstaller = { cwd: INSTALLER };
   run("dotnet", ["tool", "restore"], inInstaller);
+  verifyWix(); // Before anything of WiX runs: restoring only unpacks it.
   const msi = join(output, `keitora-${version}-x64.msi`);
   const variables = {
     Version: msiVersion(version),
