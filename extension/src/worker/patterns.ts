@@ -98,6 +98,20 @@ export function readSitePattern(pattern: string): SitePattern | null {
   return { host, path };
 }
 
+/**
+ * Whether a value is one host the service takes to add to a blocklist
+ * (keitora-ipc's `check_bare_host`): a usable pattern with no path, no
+ * wildcard and no space around it.
+ */
+export function isBareHost(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    !/[/\\*]/.test(value) &&
+    value.trim() === value &&
+    readSitePattern(value) !== null
+  );
+}
+
 function readHost(text: string): SiteHost | null {
   if (text === "") {
     return null;

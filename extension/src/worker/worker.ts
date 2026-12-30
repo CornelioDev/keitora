@@ -35,10 +35,14 @@
 // - It shows the minutes left on the extension's icon and tells the popup the
 //   session (T-6.16). Both say what the worker hears now, not what the rules
 //   do: once the host is lost they show no session, while the rules stay.
+// - For the popup alone, it reads the user's blocklists and adds one site to
+//   one of them (T-6.17, add-site-channel.ts). The service decides, and refuses
+//   it during a strict session.
 
-import type { NoStateReason } from "../block-page/block-state";
+import { BLOCK_PAGE_PATH, type NoStateReason } from "../block-page/block-state";
 import type { SessionStatus } from "../popup/session-state";
 
+import { answerAddSite } from "./add-site-channel";
 import type { PermissionQuery, WorkerApi } from "./api";
 import { SessionBadge } from "./badge";
 import { BlockPageChannel, toBlockState } from "./block-page-channel";
@@ -47,13 +51,13 @@ import { NavigationGuard } from "./navigation";
 import {
   type Blocklist,
   type Payload,
+  STRICT_LOCK,
   type ServiceState,
   isId,
   parseBlocklist,
   parseServiceState,
 } from "./protocol";
 import {
-  BLOCK_PAGE_PATH,
   type RegexCheck,
   RuleSync,
   blockingRules,
@@ -160,6 +164,13 @@ class Enforcer {
       // popup's next question gets what comes of it.
       this.connection.connectNow();
       return status;
+    });
+    answerAddSite(api.runtime, {
+      request: (payload) => this.connection.request(payload),
+      isStrict: () =>
+        this.state !== null &&
+        this.state.phase !== "idle" &&
+        this.state.lockKind === STRICT_LOCK,
     });
     this.connection = new HostConnection(api.runtime, {
       connected: () => {

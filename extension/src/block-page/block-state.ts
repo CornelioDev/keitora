@@ -6,6 +6,9 @@
 // state from a service worker the page cannot verify), so every function here
 // treats its input as untrusted.
 
+/** The block page's path in the extension. */
+export const BLOCK_PAGE_PATH = "block-page/index.html";
+
 /** Message type of the state contract, for the request and for the pushes. */
 export const BLOCK_STATE = "keitora:block-state";
 

@@ -34,7 +34,7 @@ import {
 
 import type { MessageSender, WorkerApi } from "./api";
 import { isOwnPage } from "./own-page";
-import type { ServiceState } from "./protocol";
+import { STRICT_LOCK, type ServiceState } from "./protocol";
 
 /** The message of the contract, as the worker answers and pushes it. */
 export interface BlockStateMessage {
@@ -47,9 +47,6 @@ export interface BlockStateMessage {
   /** In an answer: the address to go back to, when the worker knows it. */
   returnTo?: string;
 }
-
-/** The lock kind of a strict session (keitora-core's `UntilTimerEnds`). */
-const STRICT_LOCK = "until_timer_ends";
 
 /**
  * What the block page shows for a service state, or `null` if it is not
