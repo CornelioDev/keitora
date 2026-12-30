@@ -6,6 +6,11 @@
 //! can't run in, and, while a strict session ends them, the system tools,
 //! and end them. See the [parent module](super) for the rules each step
 //! follows.
+//!
+//! [`Programs`] opens, filters and names a process. The warning before a
+//! session starts ([`super::preview`]) uses it too, and [`Rules`],
+//! [`unsupported_browser`] and [`Program::can_be_ended`], so that it names
+//! what a scan would end.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -105,7 +110,8 @@ impl Candidates {
     }
 }
 
-/// Opens, filters and names processes.
+/// Opens, filters and names processes, for a scan and for the warning
+/// before a session starts.
 #[derive(Debug)]
 pub(super) struct Programs {
     /// The service's own process id, never ended.
@@ -594,6 +600,15 @@ impl Programs {
             own_id: current_process_id(),
             long_forms: RefCell::default(),
             long_path_logged: Cell::new(false),
+        }
+    }
+
+    /// Like [`Programs::new`], but logs nothing: for a client's request,
+    /// which it may repeat as often as it likes.
+    pub(super) fn without_logging() -> Self {
+        Self {
+            long_path_logged: Cell::new(true),
+            ..Self::new()
         }
     }
 
