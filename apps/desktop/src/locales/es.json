@@ -61,6 +61,12 @@
       "serviceUnavailable": "El servicio de Keitora no está en ejecución, así que la sesión no se inició.",
       "other": "No se pudo iniciar la sesión. Inténtalo de nuevo."
     },
+    "closeApps": {
+      "title": "Estas aplicaciones se cerrarán",
+      "description": "Keitora las cierra sin guardar en cuanto empieza la sesión. Si tienes trabajo pendiente en ellas, guárdalo antes.",
+      "cancel": "Cancelar",
+      "confirm": "Iniciar y cerrarlas"
+    },
     "strictConfirm": {
       "title": "¿Iniciar sesión estricta?",
       "locked": "Durante este ciclo no podrás detener, pausar ni editar la lista «{blocklist}». | Durante los {n} ciclos no podrás detener, pausar ni editar la lista «{blocklist}».",
@@ -73,6 +79,7 @@
       "blocks": "{sites} · {apps}",
       "sites": "{n} sitio | {n} sitios",
       "apps": "{n} app | {n} apps",
+      "openApps": "Estas aplicaciones están abiertas y se cerrarán sin guardar:",
       "acknowledge": "Entiendo que no podré detenerla antes de tiempo.",
       "cancel": "Cancelar",
       "confirm": "Iniciar sesión estricta"

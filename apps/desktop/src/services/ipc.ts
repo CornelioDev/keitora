@@ -116,6 +116,15 @@ export function listInstalledApps(
 }
 
 /**
+ * The names of the user's open programs that a session with this blocklist
+ * would close at once, to warn before it starts (T-6.18). Asking closes
+ * nothing.
+ */
+export function listAppsToClose(blocklistId: string): Promise<string[]> {
+  return invoke<string[]>("list_apps_to_close", { blocklistId });
+}
+
+/**
  * Opens Windows' open-file dialog for an `.exe` file and resolves with the
  * full path the user chose, or `null` if they cancelled. It sends nothing
  * to the service, and takes nothing that could steer the dialog. The path

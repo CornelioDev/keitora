@@ -109,6 +109,14 @@
 //! impulse, not a barrier: an administrator has other ways
 //! (`docs/threat-model.md`).
 //!
+//! # Before a session starts (T-6.18)
+//!
+//! `ListAppsToClose` asks which open programs a session with a blocklist
+//! would end at once, so that the desktop app warns the user. `preview`
+//! answers it on the request's own thread, with the code a scan opens,
+//! filters and matches processes with, and ends and records nothing
+//! (ADR-0042).
+//!
 //! # Recording blocks
 //!
 //! Each ended process is queued, without waiting, on a bounded queue; a
@@ -137,6 +145,7 @@ use keitora_sys::security::Token;
 use crate::engine::ServiceEngine;
 use crate::extension::Extensions;
 
+mod preview;
 mod recorder;
 mod rules;
 mod scan;
@@ -144,6 +153,7 @@ mod system_tools;
 #[cfg(test)]
 mod testing;
 
+pub(crate) use self::preview::apps_to_close;
 use self::recorder::Recorder;
 use self::scan::Scanner;
 pub(crate) use self::scan::{SERVICE_ACCOUNT_SIDS, keitora_exes};
@@ -458,10 +468,12 @@ fn scan_until_stopped(mut scanner: Scanner, stop: &Receiver<()>, scans: &AtomicU
 #[cfg(test)]
 mod tests {
     use keitora_core::engine::{LockKind, PomodoroPreset};
-    use keitora_ipc::{Request, Response};
+    use keitora_core::model::{SitePattern, Target};
+    use keitora_ipc::{PageRequest, Request, Response};
 
     use super::testing::{self, DUMMY_ENV, Dummy};
     use super::*;
+    use crate::extension::ExtensionSettings;
     use crate::pipe::{ClientIdentity, RequestHandler as _};
 
     /// What a dummy runs: it sleeps, but only as a dummy, so that running
@@ -519,6 +531,69 @@ mod tests {
         );
         monitor.shutdown();
         drop(dummy);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What the warning before a session names (`preview`) is what the
+    /// monitor then ends, browsers included.
+    #[test]
+    fn a_session_ends_at_once_exactly_the_programs_the_warning_named() {
+        const WAITS: &str = "monitor::tests::dummy_process_waits";
+        let dir = testing::sandbox("warning-and-scan");
+        let prefix = format!("zq-t618-unit-{}-", std::process::id());
+        let game = format!("{prefix}game.exe");
+        let mut blocklist = testing::blocking(&game);
+        blocklist.targets.push(Target::Site {
+            pattern: SitePattern::new("example.com"),
+        });
+        let browsers = ExtensionSettings::with_exe_prefix(&prefix);
+        let engine = Arc::into_inner(testing::engine(&dir, &[blocklist]))
+            .expect("not shared yet")
+            .with_browsers(browsers.clone());
+        let engine = Arc::new(engine);
+        let mut closed =
+            [&game, &format!("{prefix}firefox.exe")].map(|exe| Dummy::launch(&dir, exe, WAITS));
+        let mut chrome = Dummy::launch(&dir, &format!("{prefix}chrome.exe"), WAITS);
+
+        let named = engine.handle(Request::ListAppsToClose {
+            blocklist_id: "work".to_owned(),
+        });
+        let Response::AppsToClose { mut names } = named else {
+            panic!("not the names: {named:?}");
+        };
+        assert_eq!(names, [game.as_str(), "Mozilla Firefox"]);
+
+        assert_eq!(engine.handle(start_request()), Response::Ok);
+        let monitor = ProcessMonitor::start_with_extensions(
+            Arc::clone(&engine),
+            Owner::InteractiveUser,
+            Arc::new(Extensions::new(
+                browsers,
+                Arc::new(crate::clock::SystemClock::new()),
+                Arc::new(testing::NoEvents),
+            )),
+            SystemTools::default(),
+        )
+        .expect("starts");
+        for dummy in &mut closed {
+            assert!(dummy.exits_within(Duration::from_secs(5)), "it is ended");
+        }
+        assert!(
+            !chrome.exits_within(Duration::from_millis(1200)),
+            "a supported browser has its grace"
+        );
+        monitor.shutdown();
+        let events = engine.handle(Request::GetBlockEvents {
+            page: PageRequest::new(0, 100).expect("a valid page"),
+        });
+        let Response::BlockEvents { items, .. } = events else {
+            panic!("not the block events: {events:?}");
+        };
+        let mut ended: Vec<String> = items.into_iter().map(|event| event.target).collect();
+        ended.sort();
+        names.sort();
+        assert_eq!(ended, names);
+        drop((closed, chrome));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

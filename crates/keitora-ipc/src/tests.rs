@@ -19,3 +19,17 @@ fn a_request_survives_encode_reader_decode() {
     let frame = frames.into_iter().next().expect("one frame").expect("ok");
     assert_eq!(decode(&frame).expect("decodes"), envelope);
 }
+
+#[test]
+fn a_client_cant_say_whose_open_apps_it_asks_about() {
+    let frame = br#"{"v":1,"id":"a-1","kind":"request","payload":{
+        "type":"list_apps_to_close","blocklist_id":"work","sid":"S-1-5-21-1","path":"C:\\a.exe"
+    }}"#;
+    let decoded = decode(frame).expect("decodes");
+    assert_eq!(
+        decoded.message(),
+        &Message::Request(Request::ListAppsToClose {
+            blocklist_id: "work".to_owned()
+        })
+    );
+}

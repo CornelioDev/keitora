@@ -220,6 +220,12 @@ impl ExtensionSettings {
         settings
     }
 
+    /// The defaults, with the browsers' file names starting with `prefix`.
+    #[cfg(test)]
+    pub(crate) fn with_exe_prefix(prefix: &str) -> Self {
+        Self::from_vars(|name| (name == BROWSER_EXE_PREFIX_ENV).then(|| prefix.to_owned()))
+    }
+
     /// How long a browser may go without an active extension, during a
     /// session that blocks a website, before it is ended.
     #[must_use]

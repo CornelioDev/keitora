@@ -14,6 +14,11 @@
   they load, or if they can't be read, they are left out and the dialog
   works the same.
 
+  Each time it opens, it asks which open apps the session would close, and
+  names them if there are any, saying that they close without saving
+  (T-6.18, ADR-0042). It never waits for that answer: until it comes, or if
+  it can't be read, there is no notice and the dialog works the same.
+
   The confirm action stays unavailable until the acknowledgment is checked,
   and until then points at it (`aria-describedby`) to say why. It is never
   checked when the dialog opens, nor after the blocklist (or its
@@ -21,10 +26,14 @@
   the page sends the request, and closes the dialog once it succeeded.
   Cancel and Escape close it; a click outside does nothing (the default of
   an alert dialog).
+
+  The dialog never outgrows the window: the summary and the open apps
+  scroll if they don't fit, and the title, the acknowledgment and the
+  buttons always stay in view.
 -->
 <script setup lang="ts">
 import { LockIcon } from "@lucide/vue";
-import { computed, ref, useId, watch } from "vue";
+import { computed, ref, useId, useTemplateRef, watch } from "vue";
 import { useI18n } from "vue-i18n";
 
 import {
@@ -40,10 +49,14 @@ import {
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
+import { useAppsToClose } from "@/composables/useAppsToClose";
+import { useScrollTabStop } from "@/composables/useScrollTabStop";
 import { useSessionBlocklist } from "@/composables/useSessionBlocks";
 import { useTimeFormat } from "@/composables/useTimeFormat";
 import { sessionMinutes } from "@/lib/presets";
 import type { BlocklistSummary, PomodoroPreset } from "@/services/types";
+
+import AppsToClose from "./AppsToClose.vue";
 
 const props = defineProps<{
   /** The blocklist the session would use. */
@@ -69,7 +82,12 @@ const open = defineModel<boolean>("open", { required: true });
 const { t } = useI18n();
 const { formatDuration, formatTimeOfDay, shownHour } = useTimeFormat();
 
-const ids = { acknowledge: useId(), acknowledgeLabel: useId() };
+const ids = {
+  title: useId(),
+  acknowledge: useId(),
+  acknowledgeLabel: useId(),
+};
+const scrollTabStop = useScrollTabStop(useTemplateRef("scroller"));
 const acknowledged = ref(false);
 
 // Every opening asks for the acknowledgment again, and so does any change
@@ -95,6 +113,16 @@ watch(
 // Read only while the dialog is open.
 const details = useSessionBlocklist(
   computed(() => (open.value ? props.blocklist.id : null)),
+);
+
+// Asked once per opening, and again only for another blocklist.
+const { names: appsToClose, ask: askAppsToClose } = useAppsToClose();
+watch(
+  () => (open.value ? props.blocklist.id : null),
+  (id) => {
+    if (id !== null) void askAppsToClose(id);
+  },
+  { immediate: true },
 );
 
 /** "7 sites · 3 apps", or `null` while the targets are unknown. */
@@ -136,13 +164,15 @@ function onConfirm(): void {
 
 <template>
   <AlertDialog v-model:open="open">
-    <AlertDialogContent class="sm:max-w-lg">
+    <AlertDialogContent
+      class="flex max-h-[calc(100dvh-2rem)] flex-col sm:max-w-lg"
+    >
       <AlertDialogHeader>
         <AlertDialogMedia class="bg-strict/15 ring-strict/40 ring-1">
           <LockIcon class="text-strict" aria-hidden="true" />
         </AlertDialogMedia>
         <AlertDialogTitle class="text-lg font-semibold">
-          {{ t("timer.strictConfirm.title") }}
+          <span :id="ids.title">{{ t("timer.strictConfirm.title") }}</span>
         </AlertDialogTitle>
         <AlertDialogDescription class="text-pretty">
           {{ lockedText }}
@@ -150,7 +180,13 @@ function onConfirm(): void {
         </AlertDialogDescription>
       </AlertDialogHeader>
 
-      <div class="flex flex-col gap-2">
+      <div
+        ref="scroller"
+        role="group"
+        :aria-labelledby="ids.title"
+        :tabindex="scrollTabStop"
+        class="-mx-4 flex flex-col gap-2 overflow-y-auto px-4 focus-visible:outline-2 focus-visible:outline-ring focus-visible:-outline-offset-2"
+      >
         <dl class="grid grid-cols-2 gap-4 rounded-lg border p-4">
           <div class="flex flex-col gap-0.5">
             <dt class="text-muted-foreground text-sm">
@@ -174,6 +210,13 @@ function onConfirm(): void {
         <p class="text-muted-foreground text-xs">
           {{ t("timer.strictConfirm.sleepNote") }}
         </p>
+        <!-- Announced, as it can appear after the dialog opened. -->
+        <div aria-live="polite">
+          <div v-if="appsToClose.length > 0" class="flex flex-col gap-2 pt-2">
+            <p class="text-sm">{{ t("timer.strictConfirm.openApps") }}</p>
+            <AppsToClose :names="appsToClose" />
+          </div>
+        </div>
       </div>
 
       <div class="flex items-center gap-3">

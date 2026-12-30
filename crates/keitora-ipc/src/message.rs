@@ -129,6 +129,14 @@ pub enum Request {
         /// Which part of the list.
         page: PageRequest,
     },
+    /// Which of the client's open programs a session with a blocklist would
+    /// close at once, to warn the user before it starts. Asking closes
+    /// nothing. The service tells who the client is from the pipe, never
+    /// from the message.
+    ListAppsToClose {
+        /// The blocklist the session would enforce.
+        blocklist_id: String,
+    },
     /// A page of the finished sessions.
     GetHistory {
         /// The span of time to look at.
@@ -193,6 +201,15 @@ pub enum Response {
         items: Vec<InstalledApp>,
         /// Where the next page starts; `None` after the last.
         next_offset: Option<u32>,
+    },
+    /// The open programs a session would close at once. Not paged: a
+    /// blocklist has at most
+    /// [`MAX_TARGETS`](keitora_core::model::MAX_TARGETS) targets, and the
+    /// browsers the extension can't run in are few.
+    AppsToClose {
+        /// Their display names, each once: the blocklist's app targets in its
+        /// order, then the browsers. Never a path.
+        names: Vec<String>,
     },
     /// A page of the history.
     History {

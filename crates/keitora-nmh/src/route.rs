@@ -164,6 +164,7 @@ mod tests {
             r#"{"type":"skip_break"}"#,
             r#"{"type":"delete_blocklist","id":"work"}"#,
             r#"{"type":"list_installed_apps","page":{"offset":0,"limit":10}}"#,
+            r#"{"type":"list_apps_to_close","blocklist_id":"work"}"#,
             r#"{"type":"get_extension_status"}"#,
         ] {
             let body = format!(r#"{{"v":1,"id":"r-3","kind":"request","payload":{payload}}}"#);

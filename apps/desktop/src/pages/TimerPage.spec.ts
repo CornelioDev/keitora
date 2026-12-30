@@ -7,11 +7,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createAppI18n, type Locale } from "@/i18n";
 import { createAppRouter } from "@/router";
+import { useUiStore } from "@/stores/ui";
 
 import TimerPage from "./TimerPage.vue";
 
 // The service, at rest: no session, the classic preset as the default, and
-// two blocklists. Starting a session fails, as with the service stopped.
+// two blocklists. Starting a session fails, as with the service stopped, and
+// no open app would be closed unless a test says so.
+const hoisted = vi.hoisted(() => ({
+  listAppsToClose: vi.fn(),
+  startSession: vi.fn(),
+}));
 vi.mock("@/services/ipc", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/services/ipc")>()),
   getState: () =>
@@ -44,7 +50,8 @@ vi.mock("@/services/ipc", async (importOriginal) => ({
       next_offset: null,
     }),
   getBlocklist: () => Promise.reject({ code: "internal" }),
-  startSession: () => Promise.reject({ code: "service_unavailable" }),
+  listAppsToClose: hoisted.listAppsToClose,
+  startSession: hoisted.startSession,
   onServiceEvent: () => Promise.resolve(() => {}),
 }));
 
@@ -118,6 +125,10 @@ function defineIfMissing(target: object, key: string, value: unknown): void {
 }
 
 beforeEach(() => {
+  hoisted.listAppsToClose.mockReset().mockResolvedValue([]);
+  hoisted.startSession
+    .mockReset()
+    .mockRejectedValue({ code: "service_unavailable" });
   // Browser APIs that reka-ui's select uses and jsdom lacks.
   defineIfMissing(
     globalThis,
@@ -191,27 +202,27 @@ describe("TimerPage end time", () => {
   });
 });
 
+/** The open alert dialog. */
+function dialog(): HTMLElement {
+  const found = document.querySelector<HTMLElement>("[role=alertdialog]");
+  expect(found, "an open alert dialog").not.toBeNull();
+  return found as HTMLElement;
+}
+
+function buttonIn(root: HTMLElement, text: string): HTMLElement {
+  const found = [...root.querySelectorAll<HTMLElement>("button")].find(
+    (button) => button.textContent?.trim() === text,
+  );
+  expect(found, `the ${text} button`).toBeDefined();
+  return found as HTMLElement;
+}
+
+async function press(element: HTMLElement): Promise<void> {
+  element.click();
+  for (let round = 0; round < 5; round += 1) await flushPromises();
+}
+
 describe("TimerPage strict confirmation", () => {
-  /** The open alert dialog. */
-  function dialog(): HTMLElement {
-    const found = document.querySelector<HTMLElement>("[role=alertdialog]");
-    expect(found, "an open alert dialog").not.toBeNull();
-    return found as HTMLElement;
-  }
-
-  function buttonIn(root: HTMLElement, text: string): HTMLElement {
-    const found = [...root.querySelectorAll<HTMLElement>("button")].find(
-      (button) => button.textContent?.trim() === text,
-    );
-    expect(found, `the ${text} button`).toBeDefined();
-    return found as HTMLElement;
-  }
-
-  async function press(element: HTMLElement): Promise<void> {
-    element.click();
-    for (let round = 0; round < 5; round += 1) await flushPromises();
-  }
-
   // A failed start shows its error in the dialog; opening the dialog again
   // starts afresh, without the old error.
   it("shows a failed start's error until the dialog opens again", async () => {
@@ -233,5 +244,59 @@ describe("TimerPage strict confirmation", () => {
     expect(document.querySelector("[role=alertdialog]")).toBeNull();
     await press(buttonIn(host, "Start focus"));
     expect(dialog().querySelector("[role=alert]")).toBeNull();
+  });
+});
+
+describe("TimerPage warning before closing apps", () => {
+  const CLASSIC = {
+    focus_min: 25,
+    short_break_min: 5,
+    long_break_min: 15,
+    cycles: 4,
+  };
+
+  it("starts exactly what the warning was about, and shows why it failed", async () => {
+    hoisted.listAppsToClose.mockResolvedValue(["Zoom"]);
+    const host = await mountPage();
+    await press(buttonIn(host, "Start focus"));
+
+    // The choice changes behind the open warning.
+    useUiStore().selectBlocklist("social");
+    await flushPromises();
+    await press(buttonIn(dialog(), "Start and close them"));
+
+    expect(hoisted.startSession).toHaveBeenCalledExactlyOnceWith({
+      blocklist_id: "work",
+      preset: CLASSIC,
+      lock: { kind: "none" },
+    });
+    const alerts = document.querySelectorAll("[role=alert]");
+    expect(alerts, "the error is announced once").toHaveLength(1);
+    expect(dialog().contains(alerts[0])).toBe(true);
+  });
+
+  it.each([
+    ["another blocklist", () => useUiStore().selectBlocklist("social")],
+    ["strict mode", () => useUiStore().setStrictRequested(true)],
+  ])("does nothing if %s was chosen while it asked", async (_, change) => {
+    for (const names of [["Zoom"], []]) {
+      let answer: (names: string[]) => void = () => {};
+      hoisted.listAppsToClose.mockReturnValue(
+        new Promise<string[]>((resolve) => {
+          answer = resolve;
+        }),
+      );
+      const host = await mountPage();
+      await press(buttonIn(host, "Start focus"));
+
+      change();
+      answer(names);
+      for (let round = 0; round < 5; round += 1) await flushPromises();
+
+      expect(document.querySelector("[role=alertdialog]")).toBeNull();
+      expect(hoisted.startSession).not.toHaveBeenCalled();
+      wrapper?.unmount();
+      document.body.innerHTML = "";
+    }
   });
 });
