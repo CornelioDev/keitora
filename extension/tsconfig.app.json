@@ -24,8 +24,8 @@
     "noUnusedParameters": true,
     "noFallthroughCasesInSwitch": true
   },
-  // The extension's pages run in a tab, not in the worker: they are checked
+  // The extension's pages use the DOM, not the worker's APIs: they are checked
   // by tsconfig.page.json, against the DOM's types.
   "include": ["src/**/*.ts"],
-  "exclude": ["src/**/*.spec.ts", "src/block-page/**/*.ts"]
+  "exclude": ["src/**/*.spec.ts", "src/block-page/**/*.ts", "src/popup/**/*.ts"]
 }

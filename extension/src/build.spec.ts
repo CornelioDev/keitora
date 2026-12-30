@@ -78,9 +78,14 @@ describe("the build output", () => {
       "icons/icon-32.png",
       "icons/icon-48.png",
       "manifest.json",
+      "popup/index.html",
+      "popup/popup.css",
+      "popup/popup.js",
       "service-worker.js",
-      // The block page's checks, which the service worker shares (T-4.2).
+      // What the pages and the service worker share (T-4.2, T-6.16).
       "shared/block-state.js",
+      "shared/page.js",
+      "shared/session-state.js",
     ]);
   });
 

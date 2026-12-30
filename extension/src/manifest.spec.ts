@@ -36,6 +36,7 @@ describe("manifest.json", () => {
   // capability has to be added here on purpose.
   it("declares only the keys it needs", () => {
     expect(Object.keys(manifest).sort()).toEqual([
+      "action",
       "background",
       "content_security_policy",
       "default_locale",
