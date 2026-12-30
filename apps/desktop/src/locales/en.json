@@ -265,7 +265,8 @@
       "notConnected": "Service not connected"
     },
     "extension": {
-      "label": "Browser extension",
+      "active": "Extension not active in any browser | Extension active in {n} browser | Extension active in {n} browsers",
+      "unknown": "Extension status unknown",
       "row": "{browser}: {status}"
     }
   },
