@@ -160,6 +160,18 @@ export interface WorkerApi {
     /** The extension was installed or updated. */
     onInstalled: ChromeEvent<() => void>;
   };
+  /**
+   * `chrome.action`, which needs no permission: the badge on the extension's
+   * icon, always that of every tab.
+   */
+  action: {
+    /** Writes the badge's text; an empty one removes the badge. */
+    setBadgeText(details: { text: string }): Promise<void>;
+    /** The colour behind the text, as `#rrggbb`. */
+    setBadgeBackgroundColor(details: { color: string }): Promise<void>;
+    /** The colour of the text, as `#rrggbb`. */
+    setBadgeTextColor(details: { color: string }): Promise<void>;
+  };
   /** `chrome.declarativeNetRequest`, dynamic rules only. */
   declarativeNetRequest: {
     /** The extension's dynamic rules, which outlive the worker. */
