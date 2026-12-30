@@ -147,7 +147,8 @@ Good to know:
 
 - Breaks unblock everything, unless you turn on **Keep blocking during breaks** in the blocklist.
 - When the session ends, or a break unblocks the site, a tab that shows the blocked page goes back by itself to the page it was on. It opens the site's home page instead if the extension no longer remembers that page, as when the browser was restarted or a link from another site redirected there.
-- The extension's icon shows the minutes left, and choosing it shows the phase, the cycle and the time. In Chrome, Edge and Brave, the icon may be inside the **Extensions** menu (a puzzle piece), where you can pin it to the toolbar. It only shows the session: you pause or stop it in the app.
+- The extension's icon shows the minutes left, and choosing it shows the phase, the cycle and the time. In Chrome, Edge and Brave, the icon may be inside the **Extensions** menu (a puzzle piece), where you can pin it to the toolbar. You pause or stop the session in the app.
+- To block the site you are on, choose the extension's icon, pick a blocklist and choose **Add**. It covers the whole site, and applies at once if a session with that list is running. If it can't be added, Keitora says why: for example, no blocklist can be changed during a strict session. To remove a site, use **Blocklists** in the app.
 - Closing the window doesn't end the session. Keitora stays next to the clock, in the notification area. **Quit Keitora**, in that icon's menu, closes the app, and the session and the blocking still go on.
 - Time with the PC off or asleep normally doesn't count, so the session ends later.
 - **Blocked attempts** counts the apps and browsers that Keitora closed. Visits to blocked websites aren't counted yet.
@@ -334,7 +335,7 @@ If the installer says that a program it needs didn't finish as expected, close y
 Keitora sends nothing from your PC. It has no accounts, no ads and no usage statistics, and it doesn't connect to the internet.
 
 - Your blocklists, settings, session history and the apps that were blocked are in `C:\ProgramData\Keitora`. Only administrators can open that folder, but every account on the PC can see that data in the app.
-- The extension asks for access to every website because it has to compare each address with your blocklist. It does that inside your browser, and doesn't record or send the pages you visit.
+- The extension asks for access to every website because it has to compare each address with your blocklist. It does that inside your browser, and doesn't record or send the pages you visit. When you add a site from its icon, only the site's name, such as `example.com`, goes to Keitora on your PC.
 - The app's window uses Microsoft Edge WebView2, a part of Windows that many apps share. Microsoft may collect [diagnostic data about it](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/data-privacy), which you control in Windows' own **Diagnostic data** setting.
 
 ## Report a problem
