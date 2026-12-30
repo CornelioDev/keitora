@@ -4,10 +4,11 @@
 //! does I/O, so every decision is tested on its own.
 //!
 //! The browser extension is untrusted (docs/threat-model.md): each of its
-//! messages is decoded by `keitora-ipc`, and only the read-only requests
-//! the extension needs reach the service, with its heartbeat
-//! (`report_extension`), re-encoded by `keitora-ipc` so
-//! that nothing the extension wrote passes through as it is. The service is
+//! messages is decoded by `keitora-ipc`, and only the requests the extension
+//! needs reach the service: the ones that read, its heartbeat
+//! (`report_extension`) and `add_site`, which can only add one site to a
+//! blocklist (ADR-0043). They are re-encoded by `keitora-ipc`, so that
+//! nothing the extension wrote passes through as it is. The service is
 //! trusted once the host has checked who serves its pipe, so its frames
 //! reach the browser unchanged, as long as the browser accepts their size.
 
@@ -33,16 +34,21 @@ pub enum FromBrowser {
 
 /// Whether the extension may send `request` to the service: only the
 /// requests that read the session state and blocklists, the subscription
-/// to events, and the extension's heartbeat, `report_extension`, re-encoded
+/// to events, the extension's heartbeat, `report_extension`, re-encoded
 /// with nothing but its `site_access` (the service tells the browser from
-/// the process tree, never from the message). Every other request,
-/// including `get_extension_status` and any a later version of the
-/// protocol adds, is refused.
+/// the process tree, never from the message), and `add_site`, the only
+/// change to the user's data, re-encoded with nothing but a blocklist's id
+/// and one bare host. The service judges it, and refuses it during a strict
+/// session (ADR-0043). Every other request, including `upsert_blocklist`,
+/// `get_extension_status` and any a later version of the protocol adds, is
+/// refused.
 fn is_allowed(request: &Request) -> bool {
     matches!(
         request,
         Request::GetState
+            | Request::ListBlocklists { .. }
             | Request::GetBlocklist { .. }
+            | Request::AddSite { .. }
             | Request::Subscribe
             | Request::ReportExtension { .. }
     )
@@ -145,7 +151,9 @@ mod tests {
         let expected = encode(&envelope("r-1", Message::Request(Request::GetState))).unwrap();
         assert_eq!(from_browser(body), FromBrowser::Forward(expected));
         for payload in [
+            r#"{"type":"list_blocklists","page":{"offset":0,"limit":100}}"#,
             r#"{"type":"get_blocklist","id":"work"}"#,
+            r#"{"type":"add_site","blocklist_id":"work","site":"news.example"}"#,
             r#"{"type":"subscribe"}"#,
             r#"{"type":"report_extension","site_access":false}"#,
         ] {
