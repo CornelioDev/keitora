@@ -9,7 +9,7 @@ The cases follow the "Bypass attempt | Defense | Phase" table of the [threat mod
 - Before a stable release, all of it, on the build that is released.
 - Before a beta, only the cases in the [smoke test's minimum](smoke-test.md#what-must-pass-before-the-beta), on the build that is released. The maintainer decided this on 2026-12-29.
 - After a change to enforcement, strict mode, the service's configuration, the data folder, the browser policies or the installer.
-- The [smoke test](smoke-test.md) on clean Windows 10 and Windows 11 virtual machines (T-6.6) reuses some of its cases.
+- The [smoke test](smoke-test.md) (T-6.6) reuses some of its cases.
 
 Record the results in the release's pull request or issue: the Windows version and build (`winver`), the browsers and their versions, then one line per case id, `pass`, `fail` or `skipped`, with what you saw when it isn't `pass`. A defended case that fails is a strict-mode issue ([CONTRIBUTING.md](../CONTRIBUTING.md), label `strict-mode`). A case that lets anyone but an administrator get past the privilege boundary is a security issue: report it privately ([SECURITY.md](../SECURITY.md)).
 

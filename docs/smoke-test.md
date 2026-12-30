@@ -1,6 +1,6 @@
 # Smoke test of a release
 
-A checklist a person runs by hand on clean Windows 11 and Windows 10 virtual machines, with the files of a release, before it is published (T-6.6). It covers what no automated test does: Windows' own warnings and dialogs, real browsers, restarts, and the steps the [user guide](user-guide.md) gives people. Ways out of a strict session are in [strict-mode-tests.md](strict-mode-tests.md), and its cases (`SM-xx`) are used here by link.
+A checklist a person runs by hand, with the files of a release, before it is published (T-6.6). The cases are written for a clean virtual machine with snapshots; the first beta is tested [on PCs in daily use](#what-must-pass-before-the-beta) instead. It covers what no automated test does: Windows' own warnings and dialogs, real browsers, restarts, and the steps the [user guide](user-guide.md) gives people. Ways out of a strict session are in [strict-mode-tests.md](strict-mode-tests.md), and its cases (`SM-xx`) are used here by link.
 
 Case ids never change: a new case takes the next free number. Results go in [#99](https://github.com/CornelioDev/keitora/issues/99) for the first beta, and in the release's pull request after that ([Results](#results)).
 
@@ -17,20 +17,39 @@ The times are estimates for one person, and nobody has measured them yet.
 
 ## What must pass before the beta
 
-**On Windows 11: blocks A and B, ST-13 to ST-19, and ST-21 to ST-24.** About 7 h 35 min, Setup and going back to snapshots included.
+The maintainer decided on 2026-12-30 to test on real PCs instead of clean virtual machines, without the cases that don't suit a PC in daily use.
 
-| Cases          | Why                                                                                                                                   |
-| -------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| A              | Everybody who tries the beta does this.                                                                                               |
-| B              | It is what Keitora promises.                                                                                                          |
-| ST-13 to ST-19 | Each has an open `security` issue, and the [release gate](workflow.md#release-gate) asks for it to be closed, or accepted in writing. |
-| ST-21 to ST-24 | The guide tells people to run commands that delete or move their data, and nobody has run them on a real installation.                |
+**On the maintainer's PC, with Windows 11, Edge and Brave:** ST-01 to ST-05, ST-08, ST-09, ST-06, ST-10, ST-11, ST-33, ST-17 and ST-07, in that order. About 4 h. [On a PC in daily use](#on-a-pc-in-daily-use) says what changes there.
 
-**On Windows 10, afterwards: ST-01 to ST-04, ST-06 to ST-09, ST-11, ST-13 and ST-15.** About 3 h 15 min, Setup included. These depend on Windows itself: its warnings, its **Settings**, how it starts services, Safe Mode, where it keeps `ProgramData`, and when it lets a standard user start a repair (ST-15). The rest is the same code, already seen on Windows 11.
+**On testers' PCs:** ST-02 to ST-04 and ST-07, by a short guide in Spanish that the maintainer sends them with the files, and then daily use. At least one PC should have Windows 10, and one should have Chrome. Testers get the files only after ST-02 to ST-04 pass on the maintainer's PC.
 
-A beta needs only this minimum. All the cases of [strict-mode-tests.md](strict-mode-tests.md#when-to-run-it) (ST-32) must pass before a stable release.
+**Not run for the beta:**
+
+| Cases          | What stays unproven on a real PC           | Issue         |
+| -------------- | ------------------------------------------ | ------------- |
+| ST-12          | Moving the clock doesn't end a session     | none          |
+| ST-13          | Safe Mode                                  | #297          |
+| ST-14          | Who can use the service's pipe             | #148 and #196 |
+| ST-15          | The installer's guard with a standard user | #314          |
+| ST-16          | An install folder outside Program Files    | #312          |
+| ST-19          | Chrome's "no extensions on this site"      | #261          |
+| ST-21 to ST-24 | The recovery steps of the user guide       | none          |
+
+The [release gate](workflow.md#release-gate) still applies: before the beta, each of those issues needs other proof, or the maintainer's written acceptance on it. ST-18 (#190) is covered in part by ST-02 on a PC that already has a `C:\ProgramData\Keitora` made by a user's program.
+
+All the cases of [strict-mode-tests.md](strict-mode-tests.md#when-to-run-it) (ST-32) must pass before a stable release.
 
 ## Setup
+
+### On a PC in daily use
+
+There are no snapshots, so the cases run one after another on the same installation, in the order given [above](#what-must-pass-before-the-beta). Skip the steps that take a snapshot or go back to one, and the accounts of ST-04.
+
+- **Save your work before each strict session.** Nobody can stop it, and some steps close the browser, restart the PC or sign you out.
+- **On a PC used to develop Keitora:** first remove the development extension from the browsers and run `pwsh installer/dev/register-nmh.ps1 -Unregister`, as that registration wins over the installed one. While Keitora is installed, its service holds `\\.\pipe\keitora`, which `just test` and `just e2e` need.
+- **If `C:\ProgramData\Keitora` already exists,** made by `--console` or another program, leave it there: in ST-02 the installer must set it aside as `Keitora.moved-` and say so in Event Viewer, as in ST-18.
+- **ST-09:** stop before its last step. ST-06 comes next and does the update.
+- **ST-07** comes last. Delete the data with the guide's command, but never use it on a `Keitora.moved-` folder.
 
 ### The virtual machine
 
@@ -522,16 +541,16 @@ Every `SM-xx` that no case above uses. About half a day. Its [table of sessions]
 ## When a case fails
 
 1. **Don't restart or go back yet.** Capture the screen, and note the time and the last step you did.
-2. Copy to the host the folder `C:\ProgramData\Keitora\logs` (elevated: `Copy-Item C:\ProgramData\Keitora\logs C:\KeitoraTest\logs -Recurse`; don't open it in File Explorer) and Keitora's last message in Event Viewer. The logs hold no blocklists.
+2. Copy the folder `C:\ProgramData\Keitora\logs` (elevated: `Copy-Item C:\ProgramData\Keitora\logs C:\KeitoraTest\logs -Recurse`; don't open it in File Explorer) and Keitora's last message in Event Viewer. The logs hold no blocklists.
 3. If the installer failed, repeat it, elevated, with a log: `msiexec /i <the MSI> /l*v C:\KeitoraTest\install.log`. That log and the captures can show account names and folders: take out anything private before you paste them.
-4. Shut down and take a snapshot named after the case, such as `fail-ST-06`.
+4. On a virtual machine, shut down and take a snapshot named after the case, such as `fail-ST-06`.
 5. Report it:
    - Something doesn't work, or the guide is wrong: [a bug](https://github.com/CornelioDev/keitora/issues/new?template=bug_report.yml).
    - A way out of a strict session: [a strict mode bypass](https://github.com/CornelioDev/keitora/issues/new?template=strict_mode_bypass.yml).
    - Somebody who isn't an administrator gets an administrator's power: [privately](https://github.com/CornelioDev/keitora/security/advisories/new), never in a public issue.
 6. Go on, or stop:
    - **ST-02 to ST-04:** stop, as nothing else can be trusted, unless only an icon is wrong.
-   - **Any other case of the minimum:** go on from the case's snapshot, to find everything in one round. The beta waits for the fix, and then ST-02 to ST-04, the failed case and the cases it touches are repeated with new files.
+   - **Any other case of the minimum:** go on, from the case's snapshot if there is one, to find everything in one round. The beta waits for the fix, and then ST-02 to ST-04, the failed case and the cases it touches are repeated with new files.
    - **Any other case:** write it down and go on. The maintainer decides whether the beta waits.
 
 ## Results
