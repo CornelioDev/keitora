@@ -106,7 +106,7 @@ The window and the tray always use the 32 px image, because Tauri takes the firs
 
 ## Alarms
 
-Settings offers four alarms: chime, bell, marimba and digital. `just sounds` makes them, as WAV files in `apps/desktop/src-tauri/sounds/`, from the notes in `scripts/build-sounds.mjs`. Edit the script, never those files, and commit both: `just test-scripts` fails if they differ. The sounds are original work, computed from sine waves with no recording or sample, so they are under the project's license ([ADR-0041](adr/0041-play-the-alarm-from-rust-with-synthesized-sounds.md)).
+Settings offers seven alarms: three alarm clocks (classic, which is the default, two-ring and soft), chime, bell, marimba and digital. `just sounds` makes them, as WAV files in `apps/desktop/src-tauri/sounds/`, from the notes in `scripts/build-sounds.mjs`. Edit the script, never those files, and commit both: `just test-scripts` fails if they differ. The sounds are original work, computed from sine waves with no recording or sample, so they are under the project's license ([ADR-0041](adr/0041-play-the-alarm-from-rust-with-synthesized-sounds.md)).
 
 Rust plays them, not the interface (`play_alarm`), so the window's Content Security Policy allows no media.
 
