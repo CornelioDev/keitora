@@ -56,6 +56,9 @@
 // The harness is for builds with debug assertions (T-2.9).
 #![cfg(debug_assertions)]
 
+#[path = "acceptance_fixtures/engine_watch.rs"]
+#[expect(dead_code, reason = "this file only counts the events")]
+mod engine_watch;
 #[path = "acceptance_t2_9/harness.rs"]
 #[expect(dead_code, reason = "this file uses part of the harness")]
 mod harness;
@@ -65,18 +68,18 @@ mod short_names;
 #[expect(dead_code, reason = "this file doesn't move the clock")]
 mod test_clock;
 
-use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, Once, PoisonError};
+use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
 use keitora_core::engine::{LockKind, PomodoroPreset};
 use keitora_core::model::{AppIdentifiers, Blocklist, Target};
-use keitora_ipc::{Event, HistoryRange, PageRequest, ProtocolError, Request, Response};
+use keitora_ipc::{HistoryRange, PageRequest, ProtocolError, Request, Response};
 use keitora_service::engine::{EventSink, ServiceEngine};
 use keitora_service::pipe::{ClientIdentity, PipeServer, RequestHandler};
 use keitora_service::store::Store;
 
+use self::engine_watch::{Published, keep_logs, logs};
 use self::harness::{Client, Dummy, Sandbox, block_on, dummy_name, file_name};
 use self::short_names::long_named_dummy;
 use self::test_clock::TestClock;
@@ -90,58 +93,6 @@ const WORK: &str = "work";
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
-
-/// Everything this test binary logged, at every level, by any thread. The
-/// tests look only for names of their own, so they can share it.
-static LOGS: Mutex<Vec<u8>> = Mutex::new(Vec::new());
-
-/// Writes to [`LOGS`].
-struct LogWriter;
-
-impl io::Write for LogWriter {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        LOGS.lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
-/// Sends every record of this binary to [`LOGS`], from before the first
-/// engine exists.
-fn keep_logs() {
-    static INSTALLED: Once = Once::new();
-    INSTALLED.call_once(|| {
-        tracing_subscriber::fmt()
-            .with_max_level(tracing::Level::TRACE)
-            .with_ansi(false)
-            .with_writer(|| LogWriter)
-            .init();
-    });
-}
-
-/// Keeps the events the engine publishes.
-#[derive(Debug, Default)]
-struct Published(Mutex<Vec<Event>>);
-
-impl Published {
-    fn count(&self) -> usize {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).len()
-    }
-}
-
-impl EventSink for Published {
-    fn publish(&self, event: Event) {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(event);
-    }
-}
 
 /// An engine on a fresh store in `sandbox` whose blocklist `WORK` has
 /// `targets`, and the events it publishes.
@@ -460,10 +411,7 @@ fn asking_logs_no_program_name_or_path() {
     assert_eq!(ask_as(&engine, None), error(ProtocolError::Internal));
 
     tracing::trace!("zq-t618-capture-check");
-    let logs = {
-        let logs = LOGS.lock().unwrap_or_else(PoisonError::into_inner);
-        String::from_utf8_lossy(&logs).into_owned()
-    };
+    let logs = logs();
     assert!(
         logs.contains("zq-t618-capture-check"),
         "the logs are captured"
