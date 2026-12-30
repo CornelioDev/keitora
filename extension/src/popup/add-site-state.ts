@@ -39,7 +39,7 @@ export type SiteResult =
   | "can_add"
   /** Only of an addition: the site is in the blocklist now. */
   | "added"
-  /** The blocklist already blocks the whole site. */
+  /** The blocklist's sites already cover it; an exception may keep it open. */
   | "already"
   /** An exception of the blocklist would keep the site open. */
   | "excepted"

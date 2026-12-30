@@ -201,9 +201,11 @@ pub enum Response {
         /// The blocklist.
         blocklist: ValidatedBlocklist,
     },
-    /// The answer to [`Request::AddSite`]: the blocklist blocks the site.
+    /// The answer to [`Request::AddSite`]: the blocklist's site targets cover
+    /// the site. If they already did, its exceptions weren't looked at, and one
+    /// may still keep the site open.
     SiteAdded {
-        /// Whether its site targets blocked the whole host before, so that
+        /// Whether its site targets covered the whole host before, so that
         /// nothing was added.
         already_blocked: bool,
     },

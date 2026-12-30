@@ -144,16 +144,16 @@
     "description": "Shown in the popup instead of the controls when the user has no blocklists."
   },
   "popupAddSiteListsUnavailable": {
-    "message": "Ahora mismo no se pueden leer tus listas de bloqueo. Cierra esta ventana y vuelve a intentarlo.",
-    "description": "Shown in the popup instead of the controls when the user's blocklists could not be read. 'This window' is the popup."
+    "message": "Ahora mismo no se pueden leer tus listas de bloqueo. Cierra este cuadro y vuelve a abrirlo.",
+    "description": "Shown in the popup instead of the controls when the user's blocklists could not be read. 'This box' is the popup, not the browser's window."
   },
   "popupAddSiteAdded": {
     "message": "Agregado. Las sesiones con esta lista lo bloquearán.",
     "description": "Shown in the popup once the site is in the chosen blocklist."
   },
   "popupAddSiteAlready": {
-    "message": "Esta lista ya bloquea este sitio.",
-    "description": "Shown in the popup when the chosen blocklist already blocks the site, so there is nothing to add."
+    "message": "Este sitio ya está en esta lista.",
+    "description": "Shown in the popup when the chosen blocklist already has the site, or a domain that covers it, so there is nothing to add. It does not say that the site is blocked: an exception of the list may still keep it open."
   },
   "popupAddSiteExcepted": {
     "message": "Esta lista tiene una excepción que permite este sitio. Quita primero la excepción en la app de Keitora.",
@@ -176,7 +176,7 @@
     "description": "Shown in the popup when Keitora cannot block an address like the site's, whatever the blocklist."
   },
   "popupAddSiteFailed": {
-    "message": "Ahora mismo no se puede agregar el sitio. Cierra esta ventana y vuelve a intentarlo.",
-    "description": "Shown in the popup when Keitora did not say whether the site can be added, or whether it was. 'This window' is the popup."
+    "message": "Ahora mismo no se puede agregar el sitio. Cierra este cuadro y vuelve a abrirlo.",
+    "description": "Shown in the popup when Keitora did not say whether the site can be added, or whether it was. 'This box' is the popup, not the browser's window."
   }
 }
