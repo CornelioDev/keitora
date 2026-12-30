@@ -143,6 +143,7 @@ export class ChromeFake {
   private reply: () => unknown = () => ({ type: BLOCK_STATE, state: null });
   private failure: string | null = null;
   private throwing = false;
+  private silent = false;
 
   constructor() {
     const runtime: RuntimeFake = {
@@ -188,6 +189,11 @@ export class ChromeFake {
   failWith(message = "Could not establish connection."): void {
     this.failure = message;
     this.throwing = false;
+  }
+
+  /** The worker never answers: the promise stays pending. */
+  neverAnswer(): void {
+    this.silent = true;
   }
 
   /** `chrome.runtime.sendMessage` throws as soon as it is called. */
@@ -247,6 +253,9 @@ export class ChromeFake {
     if (this.throwing) {
       throw new Error("chrome.runtime.sendMessage: extension context lost");
     }
+    if (this.silent) {
+      return callback === undefined ? new Promise(() => {}) : undefined;
+    }
     if (callback !== undefined) {
       void Promise.resolve().then(() => {
         if (this.failure !== null) {
@@ -269,14 +278,11 @@ export class ChromeFake {
 // A path, not `new URL("<relative>", import.meta.url)`: under jsdom, Vitest
 // transforms modules in Vite's client environment, whose asset plugin rewrites
 // that expression into a dev-server URL that `readFileSync` cannot open.
-const PAGE_HTML = join(
-  dirname(fileURLToPath(import.meta.url)),
-  "../../../src/block-page/index.html",
-);
+const SRC = join(dirname(fileURLToPath(import.meta.url)), "../../../src");
 
-/** The page's markup, as it ships. */
-export function readPageHtml(): string {
-  return readFileSync(PAGE_HTML, "utf-8");
+/** A page's markup, as it ships: the block page's unless another is named. */
+export function readPageHtml(page = "block-page/index.html"): string {
+  return readFileSync(join(SRC, page), "utf-8");
 }
 
 /** Options of {@link loadBlockPage}. */
@@ -295,24 +301,42 @@ export async function loadBlockPage(
   chrome: ChromeFake,
   options: LoadOptions = {},
 ): Promise<void> {
-  vi.stubGlobal("chrome", chrome.api);
-
   const blockedUrl =
     options.blockedUrl === undefined ? BLOCKED_URL : options.blockedUrl;
   const query =
     blockedUrl === null
       ? ""
       : `?url=${options.raw === true ? blockedUrl : encodeURIComponent(blockedUrl)}`;
-  window.history.replaceState(null, "", `/block-page/index.html${query}`);
+  await loadExtensionPage(
+    chrome,
+    "block-page/index.html",
+    query,
+    () => import("../../../src/block-page/block-page"),
+  );
+}
 
-  const parsed = new DOMParser().parseFromString(readPageHtml(), "text/html");
+/**
+ * Runs any page of the extension, given its path under src/ and how to import
+ * its script.
+ */
+export async function loadExtensionPage(
+  chrome: ChromeFake,
+  page: string,
+  query: string,
+  script: () => Promise<unknown>,
+): Promise<void> {
+  vi.stubGlobal("chrome", chrome.api);
+  window.history.replaceState(null, "", `/${page}${query}`);
+
+  const html = readPageHtml(page);
+  const parsed = new DOMParser().parseFromString(html, "text/html");
   document.replaceChild(
     document.importNode(parsed.documentElement, true),
     document.documentElement,
   );
 
   vi.resetModules();
-  await import("../../../src/block-page/block-page");
+  await script();
   document.dispatchEvent(new Event("DOMContentLoaded", { bubbles: true }));
   window.dispatchEvent(new Event("load"));
   await flush();
