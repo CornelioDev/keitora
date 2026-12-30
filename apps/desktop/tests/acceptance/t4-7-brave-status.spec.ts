@@ -2,15 +2,16 @@
 
 // Acceptance tests for T-4.7, desktop app part: Brave, which runs the
 // extension (it reads Chrome's native messaging hosts), is a third supported
-// browser (decision D7), so the Settings page and the sidebar show its
-// extension status as a third row, like Chrome's and Edge's (T-4.6). Test
-// depth: standard. The rows, statuses and their texts are T-4.6's, in
+// browser (decision D7), so the Settings page shows its extension status as a
+// third row, like Chrome's and Edge's (T-4.6), and the sidebar counts it in
+// its summary line, with a row of its own only without site access (T-6.14).
+// Test depth: standard. The rows, statuses and their texts are T-4.6's, in
 // support/t4-6-extension-status.ts.
 //
 //  - B1 the Settings page's browser extension section and the sidebar show
-//    a Brave row with its status, next to Chrome's and Edge's
+//    Brave's status: a row in Settings, and in the sidebar as above
 //      settings_and_the_sidebar_show_brave_s_extension_status
-//  - B2 `extension_status_changed` keeps Brave's row current, and the row
+//  - B2 `extension_status_changed` keeps Brave's row current, and it
 //    reads in Spanish with no missing translation
 //      a_change_of_brave_s_status_shows_in_spanish_with_no_missing_translation
 //
@@ -36,6 +37,7 @@ import {
 import { readableText, serveService, settle } from "./support/t3-4-timer";
 import {
   SECTION,
+  SUMMARY,
   expectRow,
   serveStatuses,
 } from "./support/t4-6-extension-status";
@@ -87,7 +89,7 @@ describe("Brave's extension status (T-4.7)", () => {
       expectRow(page, "edge", "active");
       const sidebar = sidebarOf(shell);
       expectRow(sidebar, "brave", "no_site_access");
-      expectRow(sidebar, "edge", "active");
+      expect(readableText(sidebar)).toMatch(SUMMARY.en.active(1));
     });
   });
 
@@ -101,7 +103,7 @@ describe("Brave's extension status (T-4.7)", () => {
     await settle();
     await eventually(() => {
       expectRow(mainArea(shell), "brave", "inactive", "es");
-      expectRow(sidebarOf(shell), "brave", "inactive", "es");
+      expect(readableText(sidebarOf(shell))).toMatch(SUMMARY.es.active(1));
     });
 
     // The user turns the extension on in Brave.
@@ -117,10 +119,9 @@ describe("Brave's extension status (T-4.7)", () => {
     await settle();
 
     await eventually(() => {
-      for (const root of [mainArea(shell), sidebarOf(shell)]) {
-        expectRow(root, "brave", "active", "es");
-        expectRow(root, "edge", "active", "es");
-      }
+      expectRow(mainArea(shell), "brave", "active", "es");
+      expectRow(mainArea(shell), "edge", "active", "es");
+      expect(readableText(sidebarOf(shell))).toMatch(SUMMARY.es.active(2));
     });
     const logged = [...warn.mock.calls, ...error.mock.calls].map((args) =>
       args.map(String).join(" "),

@@ -11,9 +11,10 @@
 //  - AC-1 a "Browser extension" section of the Settings page shows one row
 //    per browser, Chrome and Edge, each with its status
 //      the_settings_page_shows_each_browser_s_extension_status
-//  - AC-2 the sidebar's footer, under the service status, shows the same
-//    rows
-//      the_sidebar_shows_each_browser_s_extension_status
+//  - AC-2 the sidebar's footer, under the service status, shows the
+//    extension's status: one summary line, and a row for each browser
+//    without site access (T-6.14 replaced the row per browser)
+//      the_sidebar_sums_up_the_extension_in_one_line
 //  - AC-3 `extension_status_changed` keeps both current
 //      a_status_change_from_the_service_updates_both_places
 //  - AC-4 while the service can't be reached, each status reads unknown
@@ -26,6 +27,8 @@
 // - The statuses come from `get_extension_status`, which resolves with
 //   `[{ browser: "chrome" | "edge", status }]`, and from the service event
 //   `{ type: "extension_status_changed", browsers }`.
+// - Since T-6.14 the sidebar has rows only for browsers without site
+//   access, under one summary line (t6-14-sidebar.spec.ts).
 // - A row is an element whose text names one browser ("Chrome", "Edge",
 //   such as "Google Chrome" and "Microsoft Edge" in the mockup) and its
 //   status, and no other browser (Brave since T-4.7).
@@ -57,6 +60,7 @@ import {
 import { readableText, serveService, settle } from "./support/t3-4-timer";
 import {
   SECTION,
+  SUMMARY,
   expectRow,
   serveStatuses,
 } from "./support/t4-6-extension-status";
@@ -113,16 +117,14 @@ describe("each browser's extension status (T-4.6)", () => {
     });
   });
 
-  it("the_sidebar_shows_each_browser_s_extension_status", async () => {
+  it("the_sidebar_sums_up_the_extension_in_one_line", async () => {
     serveService();
     serveStatuses("inactive", "active");
     const shell = await mountShell();
     await settle();
 
     await eventually(() => {
-      const sidebar = sidebarOf(shell);
-      expectRow(sidebar, "chrome", "inactive");
-      expectRow(sidebar, "edge", "active");
+      expect(readableText(sidebarOf(shell))).toMatch(SUMMARY.en.active(1));
     });
   });
 
@@ -132,7 +134,7 @@ describe("each browser's extension status (T-4.6)", () => {
     const shell = await openSettings();
     await eventually(() => {
       expectRow(mainArea(shell), "chrome", "active");
-      expectRow(sidebarOf(shell), "chrome", "active");
+      expect(readableText(sidebarOf(shell))).toMatch(SUMMARY.en.active(2));
     });
 
     // The user withholds Chrome's site access; Edge's extension goes away.
@@ -149,8 +151,9 @@ describe("each browser's extension status (T-4.6)", () => {
     await eventually(() => {
       for (const root of [mainArea(shell), sidebarOf(shell)]) {
         expectRow(root, "chrome", "no_site_access");
-        expectRow(root, "edge", "inactive");
       }
+      expectRow(mainArea(shell), "edge", "inactive");
+      expect(readableText(sidebarOf(shell))).toMatch(SUMMARY.en.none);
     });
   });
 
@@ -169,10 +172,9 @@ describe("each browser's extension status (T-4.6)", () => {
     const shell = await openSettings();
 
     await eventually(() => {
-      for (const root of [mainArea(shell), sidebarOf(shell)]) {
-        expectRow(root, "chrome", "unknown");
-        expectRow(root, "edge", "unknown");
-      }
+      expectRow(mainArea(shell), "chrome", "unknown");
+      expectRow(mainArea(shell), "edge", "unknown");
+      expect(readableText(sidebarOf(shell))).toMatch(SUMMARY.en.unknown);
     });
   });
 
@@ -188,7 +190,7 @@ describe("each browser's extension status (T-4.6)", () => {
       expect(readableText(page)).toMatch(SECTION.es);
       expectRow(page, "chrome", "active", "es");
       expectRow(page, "edge", "no_site_access", "es");
-      expectRow(sidebarOf(shell), "chrome", "active", "es");
+      expect(readableText(sidebarOf(shell))).toMatch(SUMMARY.es.active(1));
     });
     const logged = [...warn.mock.calls, ...error.mock.calls].map((args) =>
       args.map(String).join(" "),
