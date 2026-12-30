@@ -25,6 +25,20 @@
     "message": "Este sitio está bloqueado",
     "description": "Main heading of the block page when the blocked address cannot be named, for example when it is not a web address."
   },
+  "blockPageHeadingUnblocked": {
+    "message": "$SITE$ ya no está bloqueado",
+    "description": "Main heading of the block page, and title of its tab, when nothing blocks the site any more. The page opens the site by itself then; this shows until it does, or when it can't.",
+    "placeholders": {
+      "site": {
+        "content": "$1",
+        "example": "youtube.com"
+      }
+    }
+  },
+  "blockPageHeadingUnblockedUnknownSite": {
+    "message": "Este sitio ya no está bloqueado",
+    "description": "Main heading of the block page, and title of its tab, when nothing blocks any more and the blocked address cannot be named."
+  },
   "blockPageExplanation": {
     "message": "Este sitio está bloqueado durante tu sesión de Keitora.",
     "description": "Sentence under the heading of the block page explaining why the site is blocked. It must stay true in every phase: a blocklist may lift the block during breaks or keep it, and the page does not know which, so it does not say when the site comes back."
@@ -80,6 +94,10 @@
   "blockPageIdle": {
     "message": "No hay ninguna sesión de Keitora en curso, así que este sitio no está bloqueado ahora. Vuelve atrás o ábrelo de nuevo.",
     "description": "Shown on the block page instead of the countdown when Keitora says no session is running, as when the page was opened from the history or the session ended after the site was blocked."
+  },
+  "blockPageBreak": {
+    "message": "Estás en un descanso, así que este sitio no está bloqueado ahora. Vuelve atrás o ábrelo de nuevo.",
+    "description": "Shown on the block page instead of the countdown when a session is running but its break does not block websites."
   },
   "blockPageUnreachable": {
     "message": "No se puede contactar con Keitora ahora mismo. El sitio sigue bloqueado hasta que se pueda.",

@@ -401,6 +401,59 @@ describe("RuleSync", () => {
     expect(updates).toHaveLength(1);
   });
 
+  it("says that nothing is blocked only once the removal is done", async () => {
+    const { dnr } = fakeDnr([3]);
+    let finishUpdate: () => void = () => undefined;
+    vi.mocked(dnr.updateDynamicRules).mockImplementationOnce(
+      () => new Promise((resolve) => (finishUpdate = resolve)),
+    );
+    const onEmpty = vi.fn();
+
+    new RuleSync(dnr, onEmpty).apply([]);
+    await flush();
+    expect(onEmpty).not.toHaveBeenCalled();
+
+    finishUpdate();
+    await flush();
+    expect(onEmpty).toHaveBeenCalledTimes(1);
+  });
+
+  it("says it each time there was nothing to remove, never after rules", async () => {
+    const { dnr } = fakeDnr();
+    const onEmpty = vi.fn();
+    const sync = new RuleSync(dnr, onEmpty);
+
+    sync.apply([]);
+    await flush();
+    sync.apply([]);
+    await flush();
+    expect(onEmpty).toHaveBeenCalledTimes(2);
+
+    sync.apply(a);
+    await flush();
+    expect(onEmpty).toHaveBeenCalledTimes(2);
+  });
+
+  it("says it after the try that works, and not once newer rules wait", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const { dnr } = fakeDnr([3]);
+    vi.mocked(dnr.updateDynamicRules).mockRejectedValueOnce(new Error("no"));
+    const onEmpty = vi.fn();
+    const sync = new RuleSync(dnr, onEmpty);
+
+    sync.apply([]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onEmpty).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(FIRST_RULE_RETRY_MS);
+    expect(onEmpty).toHaveBeenCalledTimes(1);
+
+    sync.apply([]);
+    sync.apply(a);
+    await vi.advanceTimersByTimeAsync(MAX_RULE_RETRY_MS);
+    expect(onEmpty).toHaveBeenCalledTimes(1);
+  });
+
   it("drops a rule set whose building failed, keeping the rules in place", async () => {
     const { dnr } = fakeDnr([3]);
 

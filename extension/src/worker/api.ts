@@ -30,6 +30,10 @@ export interface MessageSender {
   id?: string | undefined;
   /** The address of the page or frame that sent it. */
   url?: string | undefined;
+  /** The tab the sender is open in, absent for the worker itself. */
+  tab?: { id?: number | undefined } | undefined;
+  /** 0 for that tab's top frame, more for a frame inside it. */
+  frameId?: number | undefined;
 }
 
 /** A listener of `chrome.runtime.onMessage`. */

@@ -33,9 +33,18 @@ function blockPageFiles(): string[] {
   return names.map((name) => `block-page/${name}`);
 }
 
-/** The icons the manifest names, relative to src/. `just icons` draws them. */
+/**
+ * The names in `names` that `just icons` gives the icons it draws. Anything
+ * else that ends up in src/icons/, such as a file the system or an editor
+ * leaves there, does not ship (#337).
+ */
+export function iconNames(names: string[]): string[] {
+  return names.filter((name) => /^icon-\d+\.png$/.test(name));
+}
+
+/** The icons the manifest names, relative to src/. */
 function iconFiles(): string[] {
-  const names = readdirSync(new URL("icons/", srcDir));
+  const names = iconNames(readdirSync(new URL("icons/", srcDir)));
   return names.map((name) => `icons/${name}`);
 }
 

@@ -12,7 +12,11 @@ import { fileURLToPath } from "node:url";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { BLOCK_STATE, type BlockState } from "./block-state";
+import {
+  BLOCK_STATE,
+  type BlockState,
+  type NoStateReason,
+} from "./block-state";
 
 // Paths, not `new URL("<relative>", import.meta.url)`: under jsdom, Vite
 // rewrites that expression into a dev-server address `readFileSync` cannot
@@ -83,6 +87,11 @@ class FakeChrome {
     this.answer = () => Promise.resolve({ type: BLOCK_STATE, state });
   }
 
+  answerWithReason(reason: NoStateReason): void {
+    this.answer = () =>
+      Promise.resolve({ type: BLOCK_STATE, state: null, reason });
+  }
+
   /** Delivers a message to the page as Chrome would, from `sender`. */
   deliver(message: unknown, sender: unknown): void {
     for (const listener of this.listeners) {
@@ -107,6 +116,11 @@ async function loadPage(chrome: FakeChrome, search = BLOCKED): Promise<void> {
 
 function text(): string {
   return (document.body.textContent ?? "").replace(/\s+/g, " ").trim();
+}
+
+/** Puts the page in a frame, where it stays when nothing blocks. */
+function putInFrame(): void {
+  vi.stubGlobal("top", {});
 }
 
 /** Whether a part of the page is hidden; the page toggles the attribute. */
@@ -326,6 +340,89 @@ describe("the explanation", () => {
   });
 });
 
+describe("a page that stays when nothing blocks", () => {
+  const footer = () => document.getElementById("footer-text")?.textContent;
+
+  it.each(["idle", "break"] as const)(
+    "says blocked in neither its title nor its footer (%s)",
+    async (reason) => {
+      putInFrame();
+      chrome.answerWithReason(reason);
+      await loadPage(chrome);
+
+      expect(document.title).toBe(
+        "[[blockPageHeadingUnblocked:news.example.org]]",
+      );
+      expect(footer()).toBe("");
+    },
+  );
+
+  it("says blocked again when a session starts", async () => {
+    putInFrame();
+    chrome.answerWithReason("idle");
+    await loadPage(chrome);
+
+    chrome.deliver({ type: BLOCK_STATE, state: strictState() }, SERVICE_WORKER);
+
+    expect(document.title).toBe("[[blockPageTitle]]");
+    expect(footer()).toBe("[[blockPageFooter]]");
+    expect(text()).toContain("[[blockPageHeading:news.example.org]]");
+  });
+
+  it("keeps its title and footer while Keitora can't be reached", async () => {
+    chrome.answerWithReason("unreachable");
+    await loadPage(chrome);
+
+    expect(document.title).toBe("[[blockPageTitle]]");
+    expect(footer()).toBe("[[blockPageFooter]]");
+  });
+});
+
+describe("a push that says nothing blocks before the page's own answer", () => {
+  const EXACT = "https://news.example.org/a/b?c#d";
+  const IDLE = { type: BLOCK_STATE, state: null, reason: "idle" };
+  let answer: (message: unknown) => void;
+  let replace: ReturnType<typeof vi.fn>;
+
+  beforeEach(async () => {
+    chrome.answer = () =>
+      new Promise((resolve) => {
+        answer = resolve;
+      });
+    replace = vi.fn();
+    vi.stubGlobal("location", { search: BLOCKED, replace });
+    await loadPage(chrome);
+    chrome.deliver(IDLE, SERVICE_WORKER);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(replace).not.toHaveBeenCalled();
+  });
+
+  it("waits for the exact address", async () => {
+    answer({ type: BLOCK_STATE, state: strictState(), returnTo: EXACT });
+    await vi.advanceTimersByTimeAsync(5_000);
+
+    expect(replace.mock.calls).toEqual([[EXACT]]);
+  });
+
+  it("opens the home page when the answer takes too long", async () => {
+    await vi.advanceTimersByTimeAsync(500);
+    expect(replace.mock.calls).toEqual([["https://news.example.org/"]]);
+
+    answer({ ...IDLE, returnTo: EXACT });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(replace).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not leave if a session blocks again meanwhile", async () => {
+    chrome.deliver({ type: BLOCK_STATE, state: strictState() }, SERVICE_WORKER);
+    await vi.advanceTimersByTimeAsync(5_000);
+    answer({ ...IDLE, returnTo: EXACT });
+    await vi.advanceTimersByTimeAsync(5_000);
+
+    expect(replace).not.toHaveBeenCalled();
+  });
+});
+
 describe("the messages the page uses", () => {
   interface LocaleMessage {
     message: string;
@@ -354,11 +451,16 @@ describe("the messages the page uses", () => {
       null,
     ];
     const addresses = [BLOCKED, "", "?url=javascript%3Aalert(1)"];
+    putInFrame();
     for (const search of addresses) {
       for (const state of states) {
         chrome.answerWith(state);
         await loadPage(chrome, search);
         await vi.advanceTimersByTimeAsync(TICK);
+      }
+      for (const reason of ["idle", "break", "unreachable"] as const) {
+        chrome.answerWithReason(reason);
+        await loadPage(chrome, search);
       }
       chrome.answer = () => Promise.reject(new Error("no receiving end"));
       await loadPage(chrome, search);
@@ -374,7 +476,12 @@ describe("the messages the page uses", () => {
       "blockPageStrictUntil",
       "blockPageHeadingUnknownSite",
       "blockPageHeading",
+      "blockPageHeadingUnblocked",
+      "blockPageHeadingUnblockedUnknownSite",
       "blockPageNoData",
+      "blockPageIdle",
+      "blockPageBreak",
+      "blockPageUnreachable",
       "blockPagePhaseFocus",
       "blockPagePhaseShortBreak",
       "blockPagePhaseLongBreak",

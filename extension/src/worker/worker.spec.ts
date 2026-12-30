@@ -27,6 +27,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers();
+  vi.restoreAllMocks();
 });
 
 describe("a blocklist that cannot be read", () => {
@@ -97,6 +98,52 @@ describe("the host's other events", () => {
 
     expect(chrome.host.port.requests("get_blocklist")).toHaveLength(1);
     expectBlocked(chrome, "https://reddit.com/");
+  });
+});
+
+describe("what the block page hears when nothing blocks", () => {
+  beforeEach(async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    chrome.pageOpen = true;
+    chrome.host.state = sessionState({ blocklist_id: "work" });
+    chrome.host.serve(blocklist("work", ["reddit.com"]));
+    await launchWorker(chrome);
+  });
+
+  it("is the last message until the rules are gone", async () => {
+    chrome.dnr.failUpdates = 1;
+    const before = chrome.pushes.length;
+
+    chrome.host.setState(sessionState({ phase: "idle", blocklist_id: null }));
+    await elapse(0);
+
+    expect(chrome.pushes).toHaveLength(before);
+    expect(
+      (await chrome.ask({ type: "keitora:block-state" })).response,
+    ).toMatchObject({ state: { phase: "focus" } });
+  });
+
+  it("is nothing once a focus names a list still unread", async () => {
+    chrome.dnr.failUpdates = 1;
+    chrome.host.setState(sessionState({ phase: "idle", blocklist_id: null }));
+    await elapse(0);
+
+    chrome.host.ignoreBlocklist("other");
+    chrome.host.setState(sessionState({ blocklist_id: "other" }));
+    await elapse(10_000);
+
+    expect(chrome.pushes.at(-1)).toMatchObject({ state: { phase: "focus" } });
+  });
+
+  it("gives no reason for a focus that names no blocklist", async () => {
+    chrome.host.setState(sessionState({ blocklist_id: null }));
+    await elapse(0);
+
+    expectNotBlocked(chrome, "https://reddit.com/");
+    expect(chrome.pushes.at(-1)).toEqual({
+      type: "keitora:block-state",
+      state: null,
+    });
   });
 });
 

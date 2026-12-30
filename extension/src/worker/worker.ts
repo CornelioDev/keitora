@@ -28,7 +28,12 @@
 //   read when a `state_changed` came after the read was sent: that answer
 //   is older.
 // - It tells the block page why it shows no session, when it can (#252):
-//   the service says none is running, or the worker has no state from it.
+//   the service says none is running, its break does not block, or the worker
+//   has no state from it. The page opens the site again on the first two
+//   (T-6.13), so the worker says them only once the browser has removed the
+//   rules: a rule still there would send the tab straight back.
+
+import type { NoStateReason } from "../block-page/block-state";
 
 import type { PermissionQuery, WorkerApi } from "./api";
 import { BlockPageChannel, toBlockState } from "./block-page-channel";
@@ -91,6 +96,17 @@ function activeListId(state: ServiceState | null): string | null {
   return state.blocklistId;
 }
 
+/**
+ * Why a state that blocks nothing does not block; `null` for a focus with no
+ * blocklist, which the block page has no text for.
+ */
+function unblockedReason(state: ServiceState): NoStateReason | null {
+  if (state.phase === "idle") {
+    return "idle";
+  }
+  return state.phase === "focus" ? null : "break";
+}
+
 /** Follows the session and enforces it. */
 class Enforcer {
   private readonly connection: HostConnection;
@@ -118,10 +134,14 @@ class Enforcer {
 
   constructor(api: WorkerApi) {
     this.blockPageUrl = api.runtime.getURL(BLOCK_PAGE_PATH);
-    this.rules = new RuleSync(api.declarativeNetRequest);
+    this.rules = new RuleSync(api.declarativeNetRequest, () => {
+      this.rulesGone();
+    });
     this.isRegexSupported = regexChecker(api.declarativeNetRequest);
     this.navigation = new NavigationGuard(api, this.blockPageUrl);
-    this.page = new BlockPageChannel(api.runtime);
+    this.page = new BlockPageChannel(api.runtime, (tabId) =>
+      this.navigation.blockedAddress(tabId),
+    );
     this.permissions = api.permissions;
     this.connection = new HostConnection(api.runtime, {
       connected: () => {
@@ -321,28 +341,35 @@ class Enforcer {
 
   /**
    * Applies what is known to the rules, the navigation listener and the block
-   * page.
+   * page. When nothing blocks, the page is told later, by {@link rulesGone}.
    */
   private enforce(): void {
     const decision = this.decide();
+    if (decision.kind === "nothing") {
+      this.navigation.enforce(null);
+      this.rules.apply([]);
+      return;
+    }
     if (decision.kind === "block") {
       this.rules.apply(
         blockingRules(decision.list, this.blockPageUrl, this.isRegexSupported),
       );
       this.navigation.enforce(decision.list);
-    } else if (decision.kind === "nothing") {
-      this.rules.apply([]);
-      this.navigation.enforce(null);
     }
     const state = this.state;
     if (state !== null) {
-      const blocking =
-        decision.kind === "block" ||
-        (decision.kind === "unknown" && state.phase === "focus");
-      this.page.publish(
-        toBlockState(state, this.stateReadAt, blocking),
-        state.phase === "idle" ? "idle" : null,
-      );
+      const blocking = decision.kind === "block" || state.phase === "focus";
+      this.page.publish(toBlockState(state, this.stateReadAt, blocking));
+    }
+  }
+
+  /**
+   * The browser has no blocking rule left: tells the block page that nothing
+   * blocks, unless the state that came meanwhile may block again.
+   */
+  private rulesGone(): void {
+    if (this.state !== null && this.decide().kind === "nothing") {
+      this.page.publish(null, unblockedReason(this.state));
     }
   }
 }

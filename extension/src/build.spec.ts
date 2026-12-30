@@ -14,9 +14,29 @@ import { fileURLToPath } from "node:url";
 import { build } from "vite";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
+import { iconNames } from "../vite.config";
+
 import { manifestVersion } from "./manifest-version";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
+
+describe("iconNames", () => {
+  it("takes only the icons Keitora draws", () => {
+    expect(
+      iconNames([
+        "Thumbs.db",
+        "desktop.ini",
+        "icon-128.png",
+        "icon-128.png.bak",
+        "icon-16 (1).png",
+        "icon-16.png",
+        "icon-.png",
+        "icon-48.svg",
+        "my-icon-32.png",
+      ]),
+    ).toEqual(["icon-128.png", "icon-16.png"]);
+  });
+});
 
 // Builds with the real vite.config.ts, into a temporary directory so that the
 // test leaves dist/ alone.

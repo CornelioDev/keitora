@@ -9,13 +9,16 @@ import {
   MAX_HOST_LENGTH,
   MAX_REMAINING_MS,
   blockedHost,
+  blockedSite,
   formatClock,
   formatTimeOfDay,
   isFromServiceWorker,
   isStateMessage,
+  isUnblocked,
   parseReason,
   parseState,
   remainingAt,
+  returnAddress,
 } from "./block-state";
 
 const EXTENSION_ID = "keitoraunittestsxxxxxxxxxxxxxxxx";
@@ -298,7 +301,7 @@ describe("a paused state", () => {
 });
 
 describe("parseReason", () => {
-  it.each(["idle", "unreachable"] as const)("reads %s", (reason) => {
+  it.each(["idle", "break", "unreachable"] as const)("reads %s", (reason) => {
     expect(parseReason({ type: BLOCK_STATE, state: null, reason })).toBe(
       reason,
     );
@@ -306,11 +309,65 @@ describe("parseReason", () => {
 
   it.each([
     ["no reason", { type: BLOCK_STATE, state: null }],
-    ["another word", { reason: "zq" }],
-    ["a number", { reason: 1 }],
+    ["another word", { state: null, reason: "zq" }],
+    ["a number", { state: null, reason: 1 }],
+    ["a session", { state: state(), reason: "idle" }],
+    ["a state the page cannot read", { state: {}, reason: "idle" }],
+    ["no state", { reason: "idle" }],
     ["not an object", "idle"],
     ["null", null],
   ])("is null for %s", (_label, message) => {
     expect(parseReason(message)).toBe(null);
+  });
+});
+
+describe("isUnblocked", () => {
+  it.each([
+    ["idle", true],
+    ["break", true],
+    ["unreachable", false],
+    [null, false],
+  ] as const)("of %s is %s", (reason, unblocked) => {
+    expect(isUnblocked(reason)).toBe(unblocked);
+  });
+});
+
+describe("returnAddress", () => {
+  it.each(["https://a.example:8080/b?c=d#e", "http://a.example:8080/"])(
+    "takes %s, an address of the site",
+    (address) => {
+      expect(returnAddress(address, "a.example:8080")).toBe(address);
+    },
+  );
+
+  it.each<[string, unknown]>([
+    ["another host", "https://b.example:8080/"],
+    ["another port", "https://a.example/"],
+    ["user info", "https://me:pw@a.example:8080/"],
+    ["another scheme", "ftp://a.example:8080/"],
+    ["not an address", "a.example:8080"],
+    ["nothing", undefined],
+  ])("is null for %s", (_name, value) => {
+    expect(returnAddress(value, "a.example:8080")).toBeNull();
+  });
+
+  it("is null when the page's address names no site", () => {
+    expect(returnAddress("https://a.example/", null)).toBeNull();
+  });
+});
+
+describe("blockedSite", () => {
+  it("takes the scheme and the host, and nothing else", () => {
+    const search = `?url=${encodeURIComponent("http://me:pw@a.example:8080/b?c=d#e")}`;
+
+    expect(blockedSite(search)).toBe("http://a.example:8080/");
+  });
+
+  it.each([
+    ["no parameter at all", ""],
+    ["a scheme that is never blocked", "?url=javascript:alert(1)"],
+    ["a host too long for DNS", `?url=https://${"a.".repeat(130)}org/`],
+  ])("is null for %s", (_name, search) => {
+    expect(blockedSite(search)).toBeNull();
   });
 });
