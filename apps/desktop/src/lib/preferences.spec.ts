@@ -85,7 +85,13 @@ describe("readPreferences", () => {
     expect(
       readPreferences(storageWith({ "keitora.soundOnPhaseChange": "true" }))
         .alarm,
-    ).toBe("chime");
+    ).toBe("alarm_clock");
+  });
+
+  it("keeps a stored chime, the default before the alarm clocks", () => {
+    const storage = storageWith({ [PREFERENCE_KEYS.alarm]: "chime" });
+
+    expect(readPreferences(storage).alarm).toBe("chime");
   });
 
   it("ignores a storage that can't be used", () => {

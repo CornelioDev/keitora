@@ -157,12 +157,18 @@ export const tauriEvents = {
 
 /* Types */
 /**
- *  What sounds when a phase or a session ends, under its lowercase name in
+ *  What sounds when a phase or a session ends, under its `snake_case` name in
  *  JSON.
  */
 export type Alarm = 
 /**  No sound. */
 "none" | 
+/**  The ring of a wind-up alarm clock. */
+"alarm_clock" | 
+/**  The same clock, ringing twice. */
+"alarm_clock_double" | 
+/**  A slower clock with lower, softer bells. */
+"alarm_clock_soft" | 
 /**  Three soft notes, going up. */
 "chime" | 
 /**  One stroke of a bell. */

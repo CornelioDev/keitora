@@ -8,9 +8,9 @@
  * starts.
  *
  * What is stored is treated as untrusted: a missing, unknown or malformed
- * value means the default (System, off for strict mode, the chime for the
- * alarm), and a storage that can't be read or written is ignored rather than
- * stopping the app.
+ * value means the default (System, off for strict mode, the classic alarm
+ * clock for the alarm), and a storage that can't be read or written is
+ * ignored rather than stopping the app.
  */
 
 import { detectLocale, SUPPORTED_LOCALES, type Locale } from "@/i18n";
@@ -31,6 +31,9 @@ export type ThemePreference = (typeof THEME_PREFERENCES)[number];
 /** The alarms, in the order Settings offers them. */
 export const ALARMS = [
   "none",
+  "alarm_clock",
+  "alarm_clock_double",
+  "alarm_clock_soft",
   "chime",
   "bell",
   "marimba",
@@ -54,7 +57,7 @@ export const DEFAULT_PREFERENCES: Readonly<Preferences> = {
   language: "system",
   theme: "system",
   strictByDefault: false,
-  alarm: "chime",
+  alarm: "alarm_clock",
 };
 
 /** The `localStorage` key of each choice. */

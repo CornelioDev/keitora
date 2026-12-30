@@ -324,6 +324,9 @@
     },
     "alarms": {
       "none": "None",
+      "alarm_clock": "Classic alarm clock",
+      "alarm_clock_double": "Two-ring alarm clock",
+      "alarm_clock_soft": "Soft alarm clock",
       "chime": "Chime",
       "bell": "Bell",
       "marimba": "Marimba",

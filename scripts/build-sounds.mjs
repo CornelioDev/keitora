@@ -17,7 +17,7 @@ export const SOUNDS_FOLDER = fileURLToPath(
   new URL("../apps/desktop/src-tauri/sounds", import.meta.url),
 );
 
-/** Samples a second: enough for the highest partial below, about 5 kHz. */
+/** Samples a second: more than twice the highest partial below, about 8.5 kHz. */
 const RATE = 22_050;
 
 /** A partial that keeps its volume until the note ends. */
@@ -29,6 +29,35 @@ const STEADY = Infinity;
  * `fadeIn` and `fadeOut`, in seconds, are how each note starts and ends without a click.
  */
 const INSTRUMENTS = {
+  // A small steel bell: its partials are far apart and not multiples of one frequency. The
+  // pairs a little apart make it shimmer, the short ones on top are the hammer's strike, and
+  // the one below the bell's own note is the clock's case.
+  alarmBell: {
+    partials: [
+      [0.43, 0.22, 0.018],
+      [1, 1, 0.13],
+      [1.006, 0.45, 0.13],
+      [1.73, 0.18, 0.06],
+      [2.62, 0.6, 0.06],
+      [2.637, 0.25, 0.06],
+      [4.21, 0.4, 0.022],
+    ],
+    fadeIn: 0.0012,
+    fadeOut: 0.1,
+  },
+  // A bigger brass bell with a felt hammer: lower, with less on top and a rounder start.
+  softAlarmBell: {
+    partials: [
+      [0.5, 0.3, 0.05],
+      [1, 1, 0.16],
+      [1.005, 0.35, 0.16],
+      [1.73, 0.16, 0.08],
+      [2.62, 0.22, 0.05],
+      [4.21, 0.06, 0.02],
+    ],
+    fadeIn: 0.004,
+    fadeOut: 0.15,
+  },
   chime: {
     partials: [
       [1, 1, 0.55],
@@ -75,14 +104,63 @@ const INSTRUMENTS = {
   },
 };
 
-/** `frequency` in hertz, `start` and `length` in seconds. */
-const note = (frequency, start, length) => ({ frequency, start, length });
+/** `frequency` in hertz, `start` and `length` in seconds, `volume` relative to the other notes. */
+const note = (frequency, start, length, volume = 1) => ({ frequency, start, length, volume });
+
+/** Numbers from 0 to 1 that look random and are the same on every run (mulberry32). */
+function random(seed) {
+  let state = seed;
+  return () => {
+    state = (state + 0x6d2b79f5) | 0;
+    let mixed = Math.imul(state ^ (state >>> 15), state | 1);
+    mixed ^= mixed + Math.imul(mixed ^ (mixed >>> 7), mixed | 61);
+    return ((mixed ^ (mixed >>> 14)) >>> 0) / 2 ** 32;
+  };
+}
+
+/**
+ * A hammer that strikes `bells` (their frequencies) in turn, `rate` times a second, from
+ * `start` and for `seconds`, each strike ringing for `length`. As in a real clock, no two
+ * strikes are quite the same: exact repeats would sound like a buzzer.
+ */
+function ring({ bells, rate, start, seconds, length, seed }) {
+  const next = random(seed);
+  return Array.from({ length: Math.round(seconds * rate) }, (_, i) => {
+    const late = (next() * 0.06) / rate;
+    const volume = 0.85 + 0.15 * next();
+    return note(bells[i % bells.length], start + i / rate + late, length, volume);
+  });
+}
+
+/** The two bells and the hammer of the classic alarm clock. */
+const CLASSIC_CLOCK = { bells: [1900, 2020], rate: 22, length: 0.45 };
 
 /**
  * The alarms: `seconds` long, with their loudest sample at `peak` of the most a file can
  * hold. The beeps, which don't fade, sound louder than the rest at the same peak.
  */
 const SOUNDS = {
+  alarm_clock: {
+    seconds: 2.4,
+    peak: 0.6,
+    instrument: INSTRUMENTS.alarmBell,
+    notes: ring({ ...CLASSIC_CLOCK, start: 0, seconds: 1.95, seed: 1 }),
+  },
+  alarm_clock_double: {
+    seconds: 2.6,
+    peak: 0.6,
+    instrument: INSTRUMENTS.alarmBell,
+    notes: [
+      ...ring({ ...CLASSIC_CLOCK, start: 0, seconds: 0.82, seed: 1 }),
+      ...ring({ ...CLASSIC_CLOCK, start: 1.3, seconds: 0.82, seed: 2 }),
+    ],
+  },
+  alarm_clock_soft: {
+    seconds: 2.6,
+    peak: 0.6,
+    instrument: INSTRUMENTS.softAlarmBell,
+    notes: ring({ bells: [1080, 1150], rate: 15, length: 0.6, start: 0, seconds: 2, seed: 3 }),
+  },
   chime: {
     seconds: 2.2,
     peak: 0.6,
@@ -131,13 +209,14 @@ function smooth(position) {
 /** A sound's samples, from -1 to 1. */
 function render({ seconds, peak, instrument, notes }) {
   const samples = new Float64Array(Math.round(seconds * RATE));
-  for (const { frequency, start, length } of notes) {
+  for (const { frequency, start, length, volume: noteVolume } of notes) {
     const first = Math.round(start * RATE);
     const count = Math.min(Math.round(length * RATE), samples.length - first);
     for (let i = 0; i < count; i += 1) {
       const time = i / RATE;
       const left = (count - 1 - i) / RATE;
-      const volume = smooth(time / instrument.fadeIn) * smooth(left / instrument.fadeOut);
+      const volume =
+        noteVolume * smooth(time / instrument.fadeIn) * smooth(left / instrument.fadeOut);
       for (const [ratio, partialVolume, decay] of instrument.partials) {
         samples[first + i] +=
           volume *

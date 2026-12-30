@@ -14,15 +14,21 @@ use keitora_sys::sound;
 use serde::Deserialize;
 use specta::Type;
 
-/// What sounds when a phase or a session ends, under its lowercase name in
+/// What sounds when a phase or a session ends, under its `snake_case` name in
 /// JSON.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Type)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "snake_case")]
 pub enum Alarm {
     /// No sound.
     None,
-    /// Three soft notes, going up.
+    /// The ring of a wind-up alarm clock.
     #[default]
+    AlarmClock,
+    /// The same clock, ringing twice.
+    AlarmClockDouble,
+    /// A slower clock with lower, softer bells.
+    AlarmClockSoft,
+    /// Three soft notes, going up.
     Chime,
     /// One stroke of a bell.
     Bell,
@@ -34,8 +40,11 @@ pub enum Alarm {
 
 impl Alarm {
     /// Every alarm, in the order Settings offers them.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 8] = [
         Self::None,
+        Self::AlarmClock,
+        Self::AlarmClockDouble,
+        Self::AlarmClockSoft,
         Self::Chime,
         Self::Bell,
         Self::Marimba,
@@ -47,6 +56,9 @@ impl Alarm {
     pub fn wav(self) -> Option<&'static [u8]> {
         match self {
             Self::None => None,
+            Self::AlarmClock => Some(include_bytes!("../sounds/alarm_clock.wav")),
+            Self::AlarmClockDouble => Some(include_bytes!("../sounds/alarm_clock_double.wav")),
+            Self::AlarmClockSoft => Some(include_bytes!("../sounds/alarm_clock_soft.wav")),
             Self::Chime => Some(include_bytes!("../sounds/chime.wav")),
             Self::Bell => Some(include_bytes!("../sounds/bell.wav")),
             Self::Marimba => Some(include_bytes!("../sounds/marimba.wav")),

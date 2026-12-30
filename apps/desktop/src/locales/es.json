@@ -324,6 +324,9 @@
     },
     "alarms": {
       "none": "Ninguna",
+      "alarm_clock": "Despertador clásico",
+      "alarm_clock_double": "Despertador de dos toques",
+      "alarm_clock_soft": "Despertador suave",
       "chime": "Campanilla",
       "bell": "Campana",
       "marimba": "Marimba",

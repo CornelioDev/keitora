@@ -48,7 +48,7 @@ describe("useNotifications", () => {
         short_break_title: "Short break",
         app_blocked_body: "{app} was closed: it's blocked during this session.",
       }),
-      "chime",
+      "alarm_clock",
     );
     wrapper.unmount();
   });
@@ -61,7 +61,7 @@ describe("useNotifications", () => {
     await nextTick();
     expect(hoisted.setNotificationTexts).toHaveBeenLastCalledWith(
       expect.objectContaining({ short_break_title: "Descanso corto" }),
-      "chime",
+      "alarm_clock",
     );
 
     usePreferencesStore().setAlarm("none");
