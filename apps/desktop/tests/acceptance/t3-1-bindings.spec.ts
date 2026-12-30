@@ -12,9 +12,9 @@
 //
 //  - AC-11a the generated `commands` are exactly the protocol's requests but
 //    `Subscribe` and `ReportExtension` (ADR-0016's twelve, plus
-//    `list_installed_apps`, `get_history`, `get_block_events` and T-4.6's
-//    `get_extension_status`), plus the local commands, which
-//    send nothing to the service: `pickExecutable` → `pick_executable`
+//    `list_installed_apps`, `get_history`, `get_block_events`, T-4.6's
+//    `get_extension_status` and T-6.18's `list_apps_to_close`), plus the
+//    local commands, which send nothing to the service: `pickExecutable` → `pick_executable`
 //    (T-3.8: the native open-file dialog), `setTrayTexts` →
 //    `set_tray_texts` (T-3.11: the tray's texts in the interface's
 //    language), `setNotificationTexts` → `set_notification_texts`
@@ -24,7 +24,7 @@
 //    `set_launch_at_login` (T-3.13: whether Windows starts the app at
 //    login), and nothing else: no command takes a time, a clock, a pipe name
 //    or a raw frame. Amended in T-3.8, T-3.11, T-3.12, T-3.13 and
-//    T-6.15, which added the local commands, and in T-4.6.
+//    T-6.15, which added the local commands, and in T-4.6 and T-6.18.
 //      the_generated_commands_are_the_protocol_requests_and_the_local_commands
 //  - AC-11b each generated command invokes the snake_case Tauri command with
 //    the camelCase arguments of ADR-0016, in the request's field order
@@ -315,6 +315,7 @@ const PROTOCOL_COMMANDS: Record<string, string> = {
   getHistory: "get_history",
   getBlockEvents: "get_block_events",
   getExtensionStatus: "get_extension_status",
+  listAppsToClose: "list_apps_to_close",
 };
 
 /**
@@ -396,6 +397,11 @@ describe("generated bindings (T-3.1)", () => {
       ],
       ["getBlockEvents", () => commands.getBlockEvents(PAGE), { page: PAGE }],
       ["getExtensionStatus", () => commands.getExtensionStatus(), {}],
+      [
+        "listAppsToClose",
+        () => commands.listAppsToClose("work"),
+        { blocklistId: "work" },
+      ],
       ["pickExecutable", () => commands.pickExecutable(), {}],
       [
         "setTrayTexts",

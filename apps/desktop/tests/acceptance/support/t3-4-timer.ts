@@ -149,7 +149,9 @@ export interface ServiceSetup {
  * The history and the block events are empty (the idle Timer page shows
  * today's totals since T-3.10). Launch at login (T-3.13, a local command
  * that never reaches the service) reads off, and changing it succeeds. No
- * browser's extension is active (T-4.6's `get_extension_status`).
+ * browser's extension is active (T-4.6's `get_extension_status`), and no
+ * open app would be closed (T-6.18's `list_apps_to_close`), so Start starts
+ * at once.
  */
 export function serveService(setup: ServiceSetup = {}): void {
   const state = setup.state ?? IDLE_STATE;
@@ -159,6 +161,7 @@ export function serveService(setup: ServiceSetup = {}): void {
   tauri.on("getsettings", () => ({ default_preset: defaultPreset }));
   tauri.on("listblocklists", () => ({ items: lists, next_offset: null }));
   tauri.on("startsession", () => null);
+  tauri.on("listappstoclose", () => []);
   tauri.on("gethistory", () => ({ items: [], next_offset: null }));
   tauri.on("getblockevents", () => ({ items: [], next_offset: null }));
   tauri.on("getlaunchatlogin", () => false);
