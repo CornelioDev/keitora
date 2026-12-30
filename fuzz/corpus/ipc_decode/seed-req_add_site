@@ -1,0 +1,1 @@
+{"v":1,"id":"t-req-add-site","kind":"request","payload":{"type":"add_site","blocklist_id":"work","site":"news.example"}}
