@@ -53,7 +53,7 @@ These steps are for VirtualBox 7.2, with a local administrator `KeitoraAdmin`, t
 
 A release's two files are `keitora-<version>-x64.msi` and `keitora-extension-<version>.zip`. Before the release is published, they are the artifact `release` of a run of the [`Release` workflow](https://github.com/CornelioDev/keitora/actions/workflows/release.yml).
 
-For the first beta, use the manual run that [#99](https://github.com/CornelioDev/keitora/issues/99) names. It must be later than the last change to the programs, the installer or the extension, such as the new icons ([#336](https://github.com/CornelioDev/keitora/issues/336)): results of older files don't count. Its files have the version `0.0.0`, its artifact is kept for 90 days, and downloading it needs a GitHub account. It is a dry run, so part of the guide's [Download and check](user-guide.md#download-and-check) can't be done with it:
+For the first beta, use the manual run that [#99](https://github.com/CornelioDev/keitora/issues/99) names. It must be later than the last change to the programs, the installer or the extension, such as the block page that goes back by itself ([#339](https://github.com/CornelioDev/keitora/issues/339)): results of older files don't count. Its files have the version `0.0.0`, its artifact is kept for 90 days, and downloading it needs a GitHub account. It is a dry run, so part of the guide's [Download and check](user-guide.md#download-and-check) can't be done with it:
 
 | The guide's step                                       | With a dry run                                                                    |
 | ------------------------------------------------------ | --------------------------------------------------------------------------------- |
@@ -151,12 +151,14 @@ Expected: the ID is `mpjceoegilmbcicafjmmpcoohglmdpkb` in each, and each browser
 
 Proves that a session blocks a site and an app. 20 min. Leaves the snapshot `installed`.
 
-1. Follow [Your first session](user-guide.md#your-first-session), with `youtube.com` as the site, any installed app you can open, and a focus of 5 minutes.
-2. During it, open the site in the three browsers, then the app. Wait a minute with the browsers open. Try **Pause**, **Resume** and **Stop**.
-3. Prepare the strict cases: follow [Accounts](strict-mode-tests.md#accounts) and [The blocklist and the preset](strict-mode-tests.md#the-blocklist-and-the-preset) of strict-mode-tests.md.
-4. Shut down and take the snapshot `installed`.
+1. Follow [Your first session](user-guide.md#your-first-session), with `youtube.com` as the site, any installed app you can open, a focus of 3 minutes, a short break of 2 and 2 cycles. Before you start the session, open a video of the site in the three browsers and leave those tabs open.
+2. During the focus, look at the three tabs, then open the app. In a new tab, open `https://youtu.be/jNQXAC9IVRw`, a short link to the site.
+3. Wait for the break without touching the tabs, and look at them again.
+4. In the second focus, look at the tabs. Try **Pause** and **Resume**, then **Stop**, and look at them once more.
+5. Prepare the strict cases: follow [Accounts](strict-mode-tests.md#accounts) and [The blocklist and the preset](strict-mode-tests.md#the-blocklist-and-the-preset) of strict-mode-tests.md.
+6. Shut down and take the snapshot `installed`.
 
-Expected: each browser shows Keitora's page, which says that the site is blocked, and stays open. The app closes at once, and **Blocked attempts** counts it. **Stop** ends the session, and the site opens again.
+Expected: each browser shows Keitora's page, which says that the site is blocked, and stays open. The app closes at once, and **Blocked attempts** counts it. In the break, and again after **Stop**, each tab goes back by itself to the same video, and the short link's tab to the site's home page. The second focus blocks them again, and they stay blocked while the session is paused. **Stop** ends the session.
 
 ### ST-05 Open the same installer again, and reinstall
 
