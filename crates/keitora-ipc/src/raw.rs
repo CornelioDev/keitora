@@ -131,6 +131,11 @@ struct WithId {
 }
 
 #[derive(Deserialize)]
+struct ListAppsToClose {
+    blocklist_id: String,
+}
+
+#[derive(Deserialize)]
 struct UpsertBlocklist {
     blocklist: Blocklist,
 }
@@ -201,6 +206,12 @@ pub(crate) fn request(text: &str) -> Result<Request, ProtocolError> {
         "list_installed_apps" => Request::ListInstalledApps {
             page: page(&parse::<WithPage>(text)?.page)?,
         },
+        "list_apps_to_close" => Request::ListAppsToClose {
+            blocklist_id: blocklist_id(
+                parse::<ListAppsToClose>(text)?.blocklist_id,
+                "blocklist_id",
+            )?,
+        },
         "get_history" => {
             let raw: GetHistory = parse(text)?;
             Request::GetHistory {
@@ -239,6 +250,11 @@ struct WithBlocklist {
 struct Items<T> {
     items: Vec<T>,
     next_offset: Option<u32>,
+}
+
+#[derive(Deserialize)]
+struct AppsToClose {
+    names: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -315,6 +331,9 @@ pub(crate) fn response(text: &str) -> Result<Response, ProtocolError> {
                 next_offset: raw.next_offset,
             }
         }
+        "apps_to_close" => Response::AppsToClose {
+            names: parse::<AppsToClose>(text)?.names,
+        },
         "history" => {
             let raw: Items<HistoryEntry> = parse(text)?;
             Response::History {
