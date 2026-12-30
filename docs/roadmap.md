@@ -214,7 +214,7 @@ MVP phases: **F0 → F6**. Later: **F7 → F9**.
   - The extension can only add a site: it can't remove one, edit a blocklist in any other way, or change a session. The service checks the site and the blocklist, and refuses to change the blocklist that a strict session uses.
   - It is the first change to the user's data that the native messaging host lets the extension ask for, so it needs an ADR, an update of the [threat model](threat-model.md) and critical test depth.
   - Depends on: T-6.16.
-- [ ] **T-6.18** Warning before a session closes open apps.
+- [~] **T-6.18** Warning before a session closes open apps.
   - When the user starts a session whose blocklist blocks apps that are open, the app lists them and says that they will be closed without saving, and the user starts or cancels. With none open, the session starts as today.
   - It is a notice, not a rule: the service still closes blocked apps at once, and the warning never keeps a session from starting if the list of open apps can't be read.
 - [ ] **T-6.6** Smoke test on clean Windows 10 and Windows 11 VMs using a checklist.
