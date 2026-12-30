@@ -100,7 +100,7 @@ The desktop app, its tray, the MSI and the extension share one icon, with a draw
 | `keitora-icon-small.svg` | 24 and 32 px |
 | `keitora-icon-16.svg` | 16 px |
 
-`just icons` turns them into the files in `apps/desktop/src-tauri/icons/` and `extension/src/icons/`. Edit the drawings, never those files, and commit both.
+`just icons` turns them into the files in `apps/desktop/src-tauri/icons/` and `extension/src/icons/`. Edit the drawings, never those files, and commit both. The sidebar shows the drawings themselves, 32 px wide: `keitora-icon-small.svg`, or `keitora-icon.svg` on a display scaled to 125 % or more.
 
 The window and the tray always use the 32 px image, because Tauri takes the first one of `icon.ico`: where Windows needs 16 px there, it shrinks that one instead of using the 16 px drawing.
 
@@ -108,7 +108,7 @@ The window and the tray always use the 32 px image, because Tauri takes the firs
 
 - Default 960 × 640, minimum 780 × 560.
 - Custom title bar (`decorations: false`) with accessible window controls.
-- Fixed 220 px sidebar: Timer, Blocklists, History, Settings; service and extension status at the bottom.
+- Fixed 220 px sidebar: Timer, Blocklists, History, Settings; at the top, the app icon and the name; at the bottom, the service status and one line that counts the browsers where the extension is active, plus a line for each browser without site access.
 - Theme follows the OS, overridable in Settings.
 
 ## MVP screens

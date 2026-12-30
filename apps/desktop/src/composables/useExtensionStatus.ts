@@ -25,10 +25,7 @@ export interface ExtensionRow {
   status: ShownExtensionState;
 }
 
-/**
- * The message key, under `extension.status`, of each status, and the color
- * of the dot or badge that repeats it.
- */
+/** The message key, under `extension.status`, of each status. */
 export const EXTENSION_STATUS_KEY: Readonly<
   Record<ShownExtensionState, string>
 > = {
@@ -38,15 +35,18 @@ export const EXTENSION_STATUS_KEY: Readonly<
   unknown: "unknown",
 };
 
-/** The color of the dot before a status's text, as the service's dot. */
-export const EXTENSION_STATUS_DOT: Readonly<
-  Record<ShownExtensionState, string>
-> = {
-  active: "bg-break",
-  no_site_access: "bg-strict",
-  inactive: "bg-destructive",
-  unknown: "bg-muted-foreground",
-};
+/**
+ * In how many browsers the extension is active, for the sidebar's summary
+ * (T-6.14), or `undefined` while no browser's status is known.
+ */
+export function countActiveBrowsers(
+  rows: readonly ExtensionRow[],
+): number | undefined {
+  if (rows.every((row) => row.status === "unknown")) {
+    return undefined;
+  }
+  return rows.filter((row) => row.status === "active").length;
+}
 
 /**
  * Each supported browser's extension status (T-4.6), read with
