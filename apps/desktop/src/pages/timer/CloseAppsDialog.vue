@@ -11,9 +11,13 @@
   request, and closes the dialog once it succeeded. Cancel, which has the
   focus when it opens, and Escape close it; a click outside does nothing
   (the defaults of an alert dialog).
+
+  The dialog never outgrows the window: a list that doesn't fit scrolls
+  between the title and the buttons.
 -->
 <script setup lang="ts">
 import { TriangleAlertIcon } from "@lucide/vue";
+import { useId, useTemplateRef } from "vue";
 import { useI18n } from "vue-i18n";
 
 import {
@@ -27,6 +31,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
+import { useScrollTabStop } from "@/composables/useScrollTabStop";
 
 import AppsToClose from "./AppsToClose.vue";
 
@@ -49,6 +54,9 @@ const open = defineModel<boolean>("open", { required: true });
 
 const { t } = useI18n();
 
+const ids = { title: useId() };
+const scrollTabStop = useScrollTabStop(useTemplateRef("scroller"));
+
 function onConfirm(): void {
   if (!props.pending) emit("confirm");
 }
@@ -56,20 +64,30 @@ function onConfirm(): void {
 
 <template>
   <AlertDialog v-model:open="open">
-    <AlertDialogContent class="sm:max-w-md">
+    <AlertDialogContent
+      class="flex max-h-[calc(100dvh-2rem)] flex-col sm:max-w-md"
+    >
       <AlertDialogHeader>
         <AlertDialogMedia>
           <TriangleAlertIcon aria-hidden="true" />
         </AlertDialogMedia>
         <AlertDialogTitle class="text-lg font-semibold">
-          {{ t("timer.closeApps.title") }}
+          <span :id="ids.title">{{ t("timer.closeApps.title") }}</span>
         </AlertDialogTitle>
         <AlertDialogDescription class="text-pretty">
           {{ t("timer.closeApps.description") }}
         </AlertDialogDescription>
       </AlertDialogHeader>
 
-      <AppsToClose :names="names" />
+      <div
+        ref="scroller"
+        role="group"
+        :aria-labelledby="ids.title"
+        :tabindex="scrollTabStop"
+        class="-mx-4 overflow-y-auto px-4 focus-visible:outline-2 focus-visible:outline-ring focus-visible:-outline-offset-2"
+      >
+        <AppsToClose :names="names" />
+      </div>
 
       <p v-if="error !== null" role="alert" class="text-destructive text-sm">
         {{ error }}

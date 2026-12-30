@@ -2,9 +2,8 @@
 
 <!--
   The names of the open apps a session would close, in the two dialogs that
-  warn about them (CloseAppsDialog.vue and StrictConfirmDialog.vue). A long
-  list scrolls, so the dialog's buttons stay in the window; the webview lets
-  the keyboard reach a list that scrolls.
+  warn about them (CloseAppsDialog.vue and StrictConfirmDialog.vue). It never
+  scrolls on its own: the part of the dialog it is in does.
 -->
 <script setup lang="ts">
 defineProps<{
@@ -14,7 +13,7 @@ defineProps<{
 </script>
 
 <template>
-  <ul class="max-h-40 overflow-y-auto rounded-lg border px-4 py-2">
+  <ul class="rounded-lg border px-4 py-2">
     <li v-for="name in names" :key="name" class="py-1 font-medium break-words">
       {{ name }}
     </li>

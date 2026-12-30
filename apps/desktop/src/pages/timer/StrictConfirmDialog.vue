@@ -26,10 +26,14 @@
   the page sends the request, and closes the dialog once it succeeded.
   Cancel and Escape close it; a click outside does nothing (the default of
   an alert dialog).
+
+  The dialog never outgrows the window: the summary and the open apps
+  scroll if they don't fit, and the title, the acknowledgment and the
+  buttons always stay in view.
 -->
 <script setup lang="ts">
 import { LockIcon } from "@lucide/vue";
-import { computed, ref, useId, watch } from "vue";
+import { computed, ref, useId, useTemplateRef, watch } from "vue";
 import { useI18n } from "vue-i18n";
 
 import {
@@ -46,6 +50,7 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
 import { useAppsToClose } from "@/composables/useAppsToClose";
+import { useScrollTabStop } from "@/composables/useScrollTabStop";
 import { useSessionBlocklist } from "@/composables/useSessionBlocks";
 import { useTimeFormat } from "@/composables/useTimeFormat";
 import { sessionMinutes } from "@/lib/presets";
@@ -77,7 +82,12 @@ const open = defineModel<boolean>("open", { required: true });
 const { t } = useI18n();
 const { formatDuration, formatTimeOfDay, shownHour } = useTimeFormat();
 
-const ids = { acknowledge: useId(), acknowledgeLabel: useId() };
+const ids = {
+  title: useId(),
+  acknowledge: useId(),
+  acknowledgeLabel: useId(),
+};
+const scrollTabStop = useScrollTabStop(useTemplateRef("scroller"));
 const acknowledged = ref(false);
 
 // Every opening asks for the acknowledgment again, and so does any change
@@ -154,13 +164,15 @@ function onConfirm(): void {
 
 <template>
   <AlertDialog v-model:open="open">
-    <AlertDialogContent class="sm:max-w-lg">
+    <AlertDialogContent
+      class="flex max-h-[calc(100dvh-2rem)] flex-col sm:max-w-lg"
+    >
       <AlertDialogHeader>
         <AlertDialogMedia class="bg-strict/15 ring-strict/40 ring-1">
           <LockIcon class="text-strict" aria-hidden="true" />
         </AlertDialogMedia>
         <AlertDialogTitle class="text-lg font-semibold">
-          {{ t("timer.strictConfirm.title") }}
+          <span :id="ids.title">{{ t("timer.strictConfirm.title") }}</span>
         </AlertDialogTitle>
         <AlertDialogDescription class="text-pretty">
           {{ lockedText }}
@@ -168,7 +180,13 @@ function onConfirm(): void {
         </AlertDialogDescription>
       </AlertDialogHeader>
 
-      <div class="flex flex-col gap-2">
+      <div
+        ref="scroller"
+        role="group"
+        :aria-labelledby="ids.title"
+        :tabindex="scrollTabStop"
+        class="-mx-4 flex flex-col gap-2 overflow-y-auto px-4 focus-visible:outline-2 focus-visible:outline-ring focus-visible:-outline-offset-2"
+      >
         <dl class="grid grid-cols-2 gap-4 rounded-lg border p-4">
           <div class="flex flex-col gap-0.5">
             <dt class="text-muted-foreground text-sm">
