@@ -119,8 +119,8 @@ Rust plays them, not the interface (`play_alarm`), so the window's Content Secur
 
 ## MVP screens
 
-1. **Timer (idle)** — ring, preset, active blocklist, strict toggle, Start.
-2. **Strict confirmation** — `alert-dialog` with summary and end time.
+1. **Timer (idle)** — ring, preset, active blocklist, strict toggle, Start. If the session would close open apps, Start first opens an `alert-dialog` that names them and says that they close without saving; Cancel has the focus ([ADR-0042](adr/0042-warn-before-a-session-closes-open-apps.md)).
+2. **Strict confirmation** — `alert-dialog` with summary, end time and, if any, the open apps that would be closed.
 3. **Active session** — remaining time, phase, cycle, lock banner, disabled Stop with explanation, blocks this session.
 4. **Blocklists** — master/detail with Sites / Apps / Exceptions tabs.
 5. **Add application** — `command` search over installed and running apps.

@@ -132,7 +132,7 @@ If a session blocks only apps, Keitora leaves your browsers alone, unless one of
 
 ## Your first session
 
-**Save your work first.** Keitora closes a blocked app at once, and the app doesn't get to ask whether to save.
+**Save your work first.** Keitora closes a blocked app at once, and the app doesn't get to ask whether to save. If a session would close apps that are open, Keitora names them before it starts, and you can cancel. Don't count on it alone: if Keitora can't tell which apps are open, the session starts without the warning.
 
 1. In **Blocklists**, choose **New list**, give it a name and choose **Create list**.
 2. In **Sites**, type a site and choose **Add**. `youtube.com` blocks all of YouTube, and `youtube.com/shorts` only that part. Leave out `https://` and `www.`.
@@ -167,7 +167,7 @@ So, before you start one:
 - Check that it doesn't block anything you may need, such as your work, your calls or your bank.
 - Check the length. With several cycles, it can be hours.
 
-To start one, turn on **Strict mode** in **Timer** and choose **Start focus**. Read the summary, tick **I understand I won't be able to stop it early.** and choose **Start strict session**.
+To start one, turn on **Strict mode** in **Timer** and choose **Start focus**. Read the summary, which names the open apps it would close, tick **I understand I won't be able to stop it early.** and choose **Start strict session**.
 
 For a little more help against the temptation, **Settings** → **Block Task Manager in strict sessions** also closes Task Manager and similar tools. It applies from the next strict session.
 
