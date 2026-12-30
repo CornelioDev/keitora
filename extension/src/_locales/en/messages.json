@@ -1,7 +1,7 @@
 {
   "extensionName": {
     "message": "Keitora",
-    "description": "Name of the extension, shown in the browser's extension list. The product name is not translated."
+    "description": "Name of the extension, shown in the browser's extension list, as the tooltip of its icon and in its popup. The product name is not translated."
   },
   "extensionDescription": {
     "message": "Blocks distracting websites during your Keitora focus sessions.",
@@ -45,23 +45,23 @@
   },
   "blockPageRemaining": {
     "message": "remaining",
-    "description": "Label next to the countdown on the block page, as in '14:32 remaining'."
+    "description": "Label next to the countdown on the block page and in the popup, as in '14:32 remaining'."
   },
   "blockPagePhaseFocus": {
     "message": "Focus",
-    "description": "Name of the focus phase, shown next to the countdown on the block page."
+    "description": "Name of the focus phase, shown next to the countdown on the block page and in the popup."
   },
   "blockPagePhaseShortBreak": {
     "message": "Short break",
-    "description": "Name of the short break phase, shown next to the countdown on the block page."
+    "description": "Name of the short break phase, shown next to the countdown on the block page and in the popup."
   },
   "blockPagePhaseLongBreak": {
     "message": "Long break",
-    "description": "Name of the long break phase, shown next to the countdown on the block page."
+    "description": "Name of the long break phase, shown next to the countdown on the block page and in the popup."
   },
   "blockPageCycle": {
     "message": "cycle $CYCLE$ of $CYCLES$",
-    "description": "Which cycle of the session is running, shown next to the countdown on the block page.",
+    "description": "Which cycle of the session is running, shown next to the countdown on the block page and in the popup.",
     "placeholders": {
       "cycle": {
         "content": "$1",
@@ -106,5 +106,21 @@
   "blockPageFooter": {
     "message": "Blocked by Keitora",
     "description": "Footer of the block page, saying which program blocked the site."
+  },
+  "popupPaused": {
+    "message": "Paused",
+    "description": "Shown in the popup of the extension's icon while the session is paused."
+  },
+  "popupConnecting": {
+    "message": "Connecting to Keitora…",
+    "description": "Shown in the popup of the extension's icon, for three seconds at most, until the extension knows whether a session is running."
+  },
+  "popupIdle": {
+    "message": "No session is running.",
+    "description": "Shown in the popup of the extension's icon when no Keitora session is running."
+  },
+  "popupUnreachable": {
+    "message": "Keitora cannot be reached right now. Any sites it was blocking stay blocked until it can.",
+    "description": "Shown in the popup of the extension's icon when the extension cannot reach Keitora (the Keitora app or its service is not installed or not running). The extension keeps the blocking rules it had, if any, until it hears from Keitora again."
   }
 }

@@ -147,6 +147,7 @@ Good to know:
 
 - Breaks unblock everything, unless you turn on **Keep blocking during breaks** in the blocklist.
 - When the session ends, or a break unblocks the site, a tab that shows the blocked page goes back by itself to the page it was on. It opens the site's home page instead if the extension no longer remembers that page, as when the browser was restarted or a link from another site redirected there.
+- The extension's icon shows the minutes left, and choosing it shows the phase, the cycle and the time. In Chrome, Edge and Brave, the icon may be inside the **Extensions** menu (a puzzle piece), where you can pin it to the toolbar. It only shows the session: you pause or stop it in the app.
 - Closing the window doesn't end the session. Keitora stays next to the clock, in the notification area. **Quit Keitora**, in that icon's menu, closes the app, and the session and the blocking still go on.
 - Time with the PC off or asleep normally doesn't count, so the session ends later.
 - **Blocked attempts** counts the apps and browsers that Keitora closed. Visits to blocked websites aren't counted yet.

@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   ChromeWorkerFake,
+  EXTENSION_ID,
   NOW,
   blocklist,
   elapse,
@@ -14,6 +15,7 @@ import {
   expectNotBlocked,
   launchWorker,
   sessionState,
+  settle,
 } from "../../tests/acceptance/support/t4-2-worker";
 
 import { FIRST_LIST_RETRY_MS } from "./worker";
@@ -159,5 +161,70 @@ describe("browser events", () => {
     }
 
     expect(chrome.host.ports).toHaveLength(1);
+  });
+});
+
+describe("a popup that asks every second", () => {
+  async function ask(): Promise<unknown> {
+    const sender = {
+      id: EXTENSION_ID,
+      url: `chrome-extension://${EXTENSION_ID}/popup/index.html`,
+    };
+    const message = { type: "keitora:session" };
+    return (await chrome.ask(message, sender)).response;
+  }
+
+  it("starts one attempt per question and leaves the backoff as it was", async () => {
+    chrome.host.failConnections = Number.POSITIVE_INFINITY;
+    await launchWorker(chrome);
+    await elapse(60_000);
+    const before = chrome.host.connectTimes.length;
+
+    for (let second = 0; second < 5; second += 1) {
+      await ask();
+      await elapse(1_000);
+    }
+    expect(chrome.host.connectTimes).toHaveLength(before + 5);
+
+    // With the popup closed, the next retry is five seconds after the last.
+    await elapse(3_999);
+    expect(chrome.host.connectTimes).toHaveLength(before + 5);
+    await elapse(1);
+    expect(chrome.host.connectTimes).toHaveLength(before + 6);
+  });
+
+  it("opens no second port while one is open", async () => {
+    chrome.host.stateReply = { kind: "silent" };
+    await launchWorker(chrome);
+
+    await ask();
+    await ask();
+
+    expect(chrome.host.connectTimes).toHaveLength(1);
+  });
+
+  it.each([
+    ["an error", { type: "error", error: { code: "internal" } }],
+    ["an invalid state", { type: "state", state: { phase: "nap" } }],
+  ])("hears unreachable after %s, then the last state", async (_, payload) => {
+    chrome.host.stateReply = { kind: "payload", payload };
+    await launchWorker(chrome);
+    expect(await ask()).toMatchObject({ status: "unreachable" });
+
+    chrome.host.setState(sessionState({ blocklist_id: null }));
+    await settle();
+    await elapse(60_000);
+
+    expect(await ask()).toMatchObject({ status: "session" });
+  });
+
+  it("hears unreachable once the first read has had no answer in 20 s", async () => {
+    chrome.host.stateReply = { kind: "silent" };
+    await launchWorker(chrome);
+
+    await elapse(19_999);
+    expect(await ask()).toMatchObject({ status: "connecting" });
+    await elapse(1);
+    expect(await ask()).toMatchObject({ status: "unreachable" });
   });
 });

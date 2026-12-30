@@ -34,7 +34,7 @@ This document explains how Keitora is put together and why. Decisions are record
 | `keitora-service` | Rust bin + lib | Windows service, persistence, process monitor, pipe server, browser policies                                                                                                        | `keitora-core`, `keitora-ipc`, `keitora-sys`, `windows-service`, `rusqlite`, `tokio`, `tracing`  |
 | `keitora-nmh`     | Rust bin + lib | Native messaging host: stdin/stdout ⇄ pipe. Its library, `keitora_nmh_lib`, holds the browser's framing and the routing, which build without Windows so the fuzz targets reach them | `keitora-ipc`; in the binary only, `keitora-sys` when it needs a Win32 call, and `tokio`         |
 | `apps/desktop`    | Tauri app      | UI; `src-tauri` forwards commands to the pipe and events to the frontend                                                                                                            | `keitora-core`, `keitora-ipc`, `tauri`, `tauri-specta`; `keitora-sys` when it needs a Win32 call |
-| `extension`       | TS             | Applies site rules with `declarativeNetRequest`, shows the block page                                                                                                               | —                                                                                                |
+| `extension`       | TS             | Applies site rules with `declarativeNetRequest`, shows the block page and the session's time                                                                                        | —                                                                                                |
 
 Dependencies only point downwards in this table. `keitora-core` never depends on anything platform-specific, which keeps it testable and reusable on Android and iOS later (via `uniffi`).
 
@@ -78,6 +78,15 @@ A local port can be reached by any process and needs its own authentication. A n
 The host trusts the extension no more than the service does. It connects once, checks who serves the pipe with the desktop app's rule ([ADR-0021](adr/0021-desktop-ipc-client-server-identity-and-generated-bindings.md)), and forwards only `get_state`, `get_blocklist`, `subscribe` and `report_extension`, each decoded and re-encoded by `keitora-ipc`; it answers every other request with `not_permitted`. The service's frames reach the browser unchanged, except those over the browser's 1 MiB limit: a response becomes `frame_too_large` under its id, and an event is dropped.
 
 The extension's service worker (T-4.2) reads the session and its blocklist through the host and redirects the blocklist's sites to the block page with persistent `declarativeNetRequest` rules, one shared by every domain. It fails closed: a failed or missing answer, or a lost host, keeps the rules in place until a valid state says nothing blocks ([ADR-0027](adr/0027-extension-service-worker-rules-and-block-state.md)). It also reads the state again every 30 seconds and ignores an answer older than the last `state_changed` it received.
+
+### Timer in the extension
+
+The worker shows the session on the extension's icon and in its popup (T-6.16). Neither needs a browser permission or a new request to the service.
+
+- **Badge.** The minutes left in the phase, rounded up and at least 1 while the session runs. It stands still while the session is paused, and it is empty when none is running, when the port to the host is lost and when the worker starts. The worker counts between states with one timer, set for the next change of minute.
+- **Popup.** It asks the worker `{ type: "keitora:session" }` when it opens and every second, and gets `{ type, status, session? }`: `connecting` (only until the worker first knows), `unreachable`, `idle` or `session`. The worker answers only the extension's own pages, and nothing they send reaches the host. The popup only reads: it reads each answer field by field, has no controls, and says that Keitora can't be reached after three seconds without an answer that tells something. If no port is open, its question makes the worker connect at once instead of waiting for the retry.
+
+Both say what the worker hears now, not what the rules do: with the host lost they show no session, while the blocking rules stay.
 
 ### Extension heartbeat
 

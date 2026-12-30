@@ -779,6 +779,13 @@ export interface PermissionsChange {
 
 /** The `chrome` APIs the service worker is given. */
 export class ChromeWorkerFake {
+  /**
+   * The text on the toolbar icon (T-6.16). The browser keeps it after the
+   * worker that set it is gone, so a test can leave one before launching.
+   */
+  badge = "";
+  /** Whether `action.setBadgeText` rejects. */
+  badgeFails = false;
   readonly host: NativeHostFake;
   readonly dnr: DnrFake;
   /** The host access the user grants now; all of it unless a test changes it. */
@@ -844,6 +851,11 @@ export class ChromeWorkerFake {
       onInstalled: EventFake<(details: unknown) => void>;
     };
     declarativeNetRequest: DnrFake["api"];
+    action: {
+      setBadgeText(details: { text: string }): Promise<void>;
+      setBadgeBackgroundColor(details: unknown): Promise<void>;
+      setBadgeTextColor(details: unknown): Promise<void>;
+    };
     webNavigation: {
       onBeforeNavigate: NavigationEventFake;
       onCommitted: NavigationEventFake;
@@ -901,6 +913,22 @@ export class ChromeWorkerFake {
         onInstalled: this.onInstalled,
       },
       declarativeNetRequest: this.dnr.api,
+      action: {
+        setBadgeText: (details) => {
+          if (this.badgeFails) {
+            return Promise.reject(new Error("setBadgeText failed"));
+          }
+          // The badge of every tab: one set for a single tab would leave
+          // the others with the old text.
+          if (Object.keys(details).join() !== "text") {
+            throw new Error(`setBadgeText ${JSON.stringify(details)}`);
+          }
+          this.badge = details.text;
+          return Promise.resolve();
+        },
+        setBadgeBackgroundColor: () => Promise.resolve(),
+        setBadgeTextColor: () => Promise.resolve(),
+      },
       webNavigation: {
         onBeforeNavigate: this.onBeforeNavigate,
         onCommitted: this.onCommitted,

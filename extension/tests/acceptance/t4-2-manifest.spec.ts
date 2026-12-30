@@ -59,6 +59,7 @@ describe("the manifest of the service worker", () => {
 
   it("declares_no_other_capability", () => {
     expect(Object.keys(manifest).sort()).toEqual([
+      "action",
       "background",
       "content_security_policy",
       "default_locale",

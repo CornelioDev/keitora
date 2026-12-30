@@ -33,7 +33,7 @@
 | `PhaseBadge.vue` | `Badge` with one variant per phase |
 | `TargetRow.vue` | Row for a site or app: icon, pattern/executable, kind, remove action |
 | `StrictLockBanner.vue` | `Card` + lock icon |
-| Block page | Plain HTML/CSS in the extension, same tokens |
+| Block page and popup | Plain HTML/CSS in the extension, same tokens |
 
 ### Frontend layout (`apps/desktop/src`)
 
@@ -128,6 +128,7 @@ Rust plays them, not the interface (`play_alarm`), so the window's Content Secur
 7. **Settings** — durations, cycles, behavior, browsers, service status.
 8. **Block page** (extension) — blocked site, remaining time.
 9. **Tray menu** — remaining time and quick actions.
+10. **Popup** (extension, T-6.16) — phase, cycle, remaining time and whether the session is paused, or that there is no session or Keitora can't be reached; it only reads. The icon's badge has the minutes left, in dark text on `--primary` in a focus, `--break` in a break and the dark theme's `--muted-foreground` while paused. No mockup.
 
 ### Mockup images
 
