@@ -36,10 +36,12 @@ describe("usePreferencesStore", () => {
     store.setLanguage("es");
     store.setTheme("dark");
     store.setStrictByDefault(true);
+    store.setAlarm("marimba");
 
     expect(localStorage.getItem(PREFERENCE_KEYS.language)).toBe("es");
     expect(localStorage.getItem(PREFERENCE_KEYS.theme)).toBe("dark");
     expect(localStorage.getItem(PREFERENCE_KEYS.strictByDefault)).toBe("true");
+    expect(localStorage.getItem(PREFERENCE_KEYS.alarm)).toBe("marimba");
   });
 });
 

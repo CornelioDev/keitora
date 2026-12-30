@@ -16,11 +16,11 @@
   Behavior: launch at login is Windows' own setting, read and changed
   through Rust (useLaunchAtLogin) and kept nowhere in the app; a failed
   change is announced and the switch shows what Windows has again. The
-  sound on phase change, strict mode by default, the language and the
-  theme stay in the app (src/stores/preferences.ts) and apply at
-  once; nothing is sent to the service. The sound reaches Rust's
-  notifications through useNotifications. Strict by default only turns the Timer page's strict switch on:
-  a strict start is still confirmed there.
+  alarm, strict mode by default, the language and the theme stay in the app
+  (src/stores/preferences.ts) and apply at once; nothing is sent to the
+  service. The alarm reaches Rust, which plays it, through useNotifications,
+  and the button next to it plays it now. Strict by default only turns the
+  Timer page's strict switch on: a strict start is still confirmed there.
 
   Browser extension: one row per supported browser with its extension's
   status (useExtensionStatus, T-4.6), and what happens to a browser
@@ -40,7 +40,7 @@
   list is placed outside the window.
 -->
 <script setup lang="ts">
-import { GlobeIcon } from "@lucide/vue";
+import { GlobeIcon, PlayIcon } from "@lucide/vue";
 import { useForm } from "vee-validate";
 import { computed, ref, useId, watch } from "vue";
 import { useI18n } from "vue-i18n";
@@ -79,6 +79,8 @@ import { useSettings } from "@/composables/useSettings";
 import { errorCode } from "@/composables/useStartSession";
 import { preferredLanguages } from "@/i18n";
 import {
+  ALARMS,
+  isAlarm,
   isLanguagePreference,
   isThemePreference,
   LANGUAGE_PREFERENCES,
@@ -91,6 +93,7 @@ import {
   wholeNumber,
   type PresetField,
 } from "@/lib/presets";
+import { playAlarm } from "@/services/ipc";
 import type { PomodoroPreset } from "@/services/types";
 import { usePreferencesStore } from "@/stores/preferences";
 
@@ -113,8 +116,8 @@ const {
 const ids = {
   launchAtLoginLabel: useId(),
   launchAtLoginDescription: useId(),
-  soundLabel: useId(),
-  soundDescription: useId(),
+  alarmLabel: useId(),
+  alarmDescription: useId(),
   strictLabel: useId(),
   strictDescription: useId(),
   languageLabel: useId(),
@@ -291,9 +294,16 @@ function onLaunchAtLogin(value: boolean): void {
   void setLaunchAtLogin(value);
 }
 
-/** Turns the notifications' sound on or off (useNotifications sends it). */
-function onSoundOnPhaseChange(value: boolean): void {
-  preferences.setSoundOnPhaseChange(value);
+/** Keeps an alarm choice (useNotifications gives it to Rust). */
+function onAlarmChosen(value: unknown): void {
+  if (isAlarm(value)) preferences.setAlarm(value);
+}
+
+/** Plays the chosen alarm now. */
+function onPlayAlarm(): void {
+  playAlarm(preferences.alarm).catch(() => {
+    // Nothing else depends on it, and the button can be pressed again.
+  });
 }
 
 /** Turns strict mode by default on or off; the Timer page follows it. */
@@ -448,24 +458,6 @@ function onThemeChosen(value: unknown): void {
 
             <div class="flex items-start justify-between gap-4">
               <div class="flex min-w-0 flex-col gap-1">
-                <p :id="ids.soundLabel" class="font-medium">
-                  {{ t("settings.behavior.soundOnPhaseChange") }}
-                </p>
-                <p :id="ids.soundDescription" class="text-muted-foreground">
-                  {{ t("settings.behavior.soundOnPhaseChangeDescription") }}
-                </p>
-              </div>
-              <Switch
-                :model-value="preferences.soundOnPhaseChange"
-                :aria-labelledby="ids.soundLabel"
-                :aria-describedby="ids.soundDescription"
-                class="mt-0.5"
-                @update:model-value="onSoundOnPhaseChange"
-              />
-            </div>
-
-            <div class="flex items-start justify-between gap-4">
-              <div class="flex min-w-0 flex-col gap-1">
                 <p :id="ids.strictLabel" class="font-medium">
                   {{ t("settings.behavior.strictByDefault") }}
                 </p>
@@ -480,6 +472,51 @@ function onThemeChosen(value: unknown): void {
                 class="mt-0.5"
                 @update:model-value="onStrictByDefault"
               />
+            </div>
+
+            <div class="flex flex-col gap-2">
+              <Label :id="ids.alarmLabel" as="span">
+                {{ t("settings.behavior.alarm") }}
+              </Label>
+              <div class="flex items-center gap-2">
+                <Select
+                  :model-value="preferences.alarm"
+                  @update:model-value="onAlarmChosen"
+                >
+                  <SelectTrigger
+                    :aria-labelledby="ids.alarmLabel"
+                    :aria-describedby="ids.alarmDescription"
+                    class="min-w-0 flex-1 data-[size=default]:h-10"
+                  >
+                    <!-- SelectValue is required: see "Select triggers" above. -->
+                    <SelectValue>
+                      {{ t(`settings.alarms.${preferences.alarm}`) }}
+                    </SelectValue>
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem
+                      v-for="choice in ALARMS"
+                      :key="choice"
+                      :value="choice"
+                    >
+                      {{ t(`settings.alarms.${choice}`) }}
+                    </SelectItem>
+                  </SelectContent>
+                </Select>
+                <Button
+                  variant="outline"
+                  size="icon"
+                  class="size-10"
+                  :aria-label="t('settings.behavior.playAlarm')"
+                  :disabled="preferences.alarm === 'none'"
+                  @click="onPlayAlarm"
+                >
+                  <PlayIcon aria-hidden="true" />
+                </Button>
+              </div>
+              <p :id="ids.alarmDescription" class="text-muted-foreground">
+                {{ t("settings.behavior.alarmDescription") }}
+              </p>
             </div>
 
             <div class="flex flex-col gap-2">

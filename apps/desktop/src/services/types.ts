@@ -16,6 +16,7 @@
 // the codes the client itself rejects with.
 
 export type {
+  Alarm,
   AppIdentifiers,
   BlockEvent,
   BlocklistSummary,

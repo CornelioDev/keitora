@@ -80,14 +80,19 @@ export const commands = {
 	 */
 	setTrayTexts: (texts: TrayTexts, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_tray_texts", { texts }, options),
 	/**
-	 * Takes the notifications' texts in the interface's language, and whether
-	 * phase and completion notices play a sound. Sends nothing to the service.
+	 * Takes the notifications' texts in the interface's language, and the alarm
+	 * of phase and completion notices. Sends nothing to the service.
 	 * 
 	 * Every text is checked first (see `NotificationTexts`), and texts that
 	 * fail are refused with the protocol's `validation` error, leaving the
-	 * texts and the sound in use as they were.
+	 * texts and the alarm in use as they were.
 	 */
-	setNotificationTexts: (texts: NotificationTexts, sound: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_notification_texts", { texts, sound }, options),
+	setNotificationTexts: (texts: NotificationTexts, alarm: Alarm, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_notification_texts", { texts, alarm }, options),
+	/**
+	 * Plays `alarm`, so that the user can hear it in Settings. Sends nothing to
+	 * the service, and doesn't fail if the alarm can't be played.
+	 */
+	playAlarm: (alarm: Alarm, options?: InvokeOptions) => __TAURI_INVOKE<void>("play_alarm", { alarm }, options),
 	/**
 	 * Resolves with whether Windows starts the app at login, read from Windows
 	 * on every call. Sends nothing to the service.
@@ -151,6 +156,22 @@ export const tauriEvents = {
 };
 
 /* Types */
+/**
+ *  What sounds when a phase or a session ends, under its lowercase name in
+ *  JSON.
+ */
+export type Alarm = 
+/**  No sound. */
+"none" | 
+/**  Three soft notes, going up. */
+"chime" | 
+/**  One stroke of a bell. */
+"bell" | 
+/**  Four short wooden notes. */
+"marimba" | 
+/**  Two pairs of beeps. */
+"digital";
+
 /**
  *  How an application is recognized on each platform; at least one is set,
  *  and one that isn't is left out.

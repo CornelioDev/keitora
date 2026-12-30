@@ -38,7 +38,7 @@ afterEach(() => {
 });
 
 describe("useNotifications", () => {
-  it("sends the texts with {app} kept for Rust, and the sound on by default", () => {
+  it("sends the texts with {app} kept for Rust, and the default alarm", () => {
     hoisted.setNotificationTexts.mockReset().mockResolvedValue(undefined);
     const { wrapper } = mountWithNotifications("en");
 
@@ -48,12 +48,12 @@ describe("useNotifications", () => {
         short_break_title: "Short break",
         app_blocked_body: "{app} was closed: it's blocked during this session.",
       }),
-      true,
+      "chime",
     );
     wrapper.unmount();
   });
 
-  it("sends them again when the language or the sound changes", async () => {
+  it("sends them again when the language or the alarm changes", async () => {
     hoisted.setNotificationTexts.mockReset().mockResolvedValue(undefined);
     const { wrapper, i18n } = mountWithNotifications("en");
 
@@ -61,15 +61,15 @@ describe("useNotifications", () => {
     await nextTick();
     expect(hoisted.setNotificationTexts).toHaveBeenLastCalledWith(
       expect.objectContaining({ short_break_title: "Descanso corto" }),
-      true,
+      "chime",
     );
 
-    usePreferencesStore().setSoundOnPhaseChange(false);
+    usePreferencesStore().setAlarm("none");
     await nextTick();
     expect(hoisted.setNotificationTexts).toHaveBeenCalledTimes(3);
     expect(hoisted.setNotificationTexts).toHaveBeenLastCalledWith(
       expect.objectContaining({ short_break_title: "Descanso corto" }),
-      false,
+      "none",
     );
     wrapper.unmount();
   });

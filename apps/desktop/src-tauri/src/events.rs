@@ -117,6 +117,9 @@ async fn subscribe<R: Runtime>(app: &AppHandle<R>, config: &ClientConfig) -> boo
                         tray::state_changed(app, state.clone());
                     }
                     if let Some(notice) = notify::notice_for(app, event) {
+                        // On its own, so that it sounds even if Windows
+                        // doesn't show the notification.
+                        notice.alarm.play();
                         notify::show(app, notice);
                     }
                     // Emitting fails only if the app is gone, and then

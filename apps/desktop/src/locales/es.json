@@ -316,10 +316,18 @@
       "launchAtLoginReadError": "Keitora no pudo leer este ajuste de Windows.",
       "strictByDefault": "Modo estricto por defecto",
       "strictByDefaultDescription": "El temporizador empieza con el modo estricto activado. Aun así confirmas cada sesión estricta antes de que empiece.",
-      "soundOnPhaseChange": "Sonido al cambiar de fase",
-      "soundOnPhaseChangeDescription": "La notificación de una nueva fase, o de una sesión completada, reproduce el sonido de notificación de Windows.",
+      "alarm": "Alarma",
+      "alarmDescription": "Suena al terminar una fase o una sesión, aunque Windows no muestre la notificación.",
+      "playAlarm": "Probar la alarma",
       "language": "Idioma",
       "theme": "Tema"
+    },
+    "alarms": {
+      "none": "Ninguna",
+      "chime": "Campanilla",
+      "bell": "Campana",
+      "marimba": "Marimba",
+      "digital": "Digital"
     },
     "languages": {
       "system": "Sistema",
