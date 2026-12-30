@@ -196,7 +196,7 @@ MVP phases: **F0 → F6**. Later: **F7 → F9**.
   - The page doesn't say that a site is blocked when it isn't: during a break it said that it still was, and with no session its heading did.
   - Also the extension's build copies only Keitora's own icon files (#337).
   - Depends on: T-6.12. Found by the first run of T-6.6 (2026-12-29); approved by the maintainer the same day, and run before T-6.6 goes on.
-- [ ] **T-6.14** Sidebar: Keitora's own logo, and one line for the browsers.
+- [~] **T-6.14** Sidebar: Keitora's own logo, and one line for the browsers.
   - The sidebar shows Keitora's icon from `docs/assets/brand/` instead of a generic padlock.
   - One line sums up the extension in every browser, such as "Extension active in 2 browsers", instead of one line per browser. A browser without site access still stands out, and each browser's status stays in **Settings**.
   - Depends on: T-6.12.
