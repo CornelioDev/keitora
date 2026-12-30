@@ -201,7 +201,7 @@ MVP phases: **F0 → F6**. Later: **F7 → F9**.
   - One line sums up the extension in every browser, such as "Extension active in 2 browsers", instead of one line per browser. A browser without site access still stands out, and each browser's status stays in **Settings**.
   - Depends on: T-6.12.
   - T-6.14 to T-6.18 come from the maintainer's daily use of the app; approved on 2026-12-30 and run before T-6.6 ends, because they change what it tests.
-- [ ] **T-6.15** Alarm: a sound of Keitora's own when a phase or the session ends, chosen by the user.
+- [~] **T-6.15** Alarm: a sound of Keitora's own when a phase or the session ends, chosen by the user.
   - **Settings** offers several sounds, each of which can be played there, and none. It replaces the **Sound on phase change** switch, which only plays Windows' notification sound.
   - It plays with the window hidden in the tray, and doesn't depend on Windows showing the notification.
   - The sounds ship with the app, and their licenses allow it.
