@@ -21,9 +21,11 @@
 //!   - `a_message_split_across_several_writes_is_read_whole`
 //!   - `several_messages_in_one_write_are_each_handled_in_order`
 //! - **AC2 Browser to service: decoded, allowlisted, re-encoded.** Each
-//!   message is decoded with keitora-ipc; only `get_state`, `get_blocklist`
-//!   and `subscribe` are forwarded, re-encoded by keitora-ipc as one pipe
-//!   frame, so nothing the extension sends can add a line. Every other
+//!   message is decoded with keitora-ipc; only `get_state`, `get_blocklist`,
+//!   `subscribe` and, since T-6.17, `list_blocklists` are forwarded,
+//!   re-encoded by keitora-ipc as one pipe frame, so nothing the extension
+//!   sends can add a line (`report_extension` and `add_site`, which the
+//!   fixture doesn't have, are in T-4.6's and T-6.17's tests). Every other
 //!   request never reaches the service and is answered by the host with an
 //!   error response under the request's id, code `not_permitted`. A message
 //!   that fails to decode gets the decoder's error response (with its id if
@@ -175,7 +177,7 @@ use self::native::{
 };
 
 /// The requests the host forwards; every other is refused.
-const ALLOWED: [&str; 3] = ["get_state", "get_blocklist", "subscribe"];
+const ALLOWED: [&str; 4] = ["get_state", "list_blocklists", "get_blocklist", "subscribe"];
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -394,6 +396,8 @@ fn allowed_requests_are_forwarded_re_encoded_as_one_frame_each() {
         let expected_type = match payload_type(&frame).as_str() {
             "get_state" => "state",
             "get_blocklist" => "blocklist",
+            // What the fake service answers it (`default_answer`).
+            "list_blocklists" => "ok",
             _ => "subscribed",
         };
         assert_eq!(answer["payload"]["type"], expected_type, "{name}: {answer}");
@@ -438,7 +442,6 @@ fn every_other_request_is_answered_not_permitted_and_never_reaches_the_service()
         "pause_session",
         "resume_session",
         "skip_break",
-        "list_blocklists",
         "upsert_blocklist",
         "delete_blocklist",
     ] {
