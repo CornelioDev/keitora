@@ -81,19 +81,23 @@ export const MAX_REMAINING_MS = 24 * 60 * 60 * 1000;
 /** The longest host name DNS allows, which the URL parser does not enforce. */
 export const MAX_HOST_LENGTH = 253;
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+/** Whether `value` is an object whose fields can be read. */
+export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 
-function isPhase(value: unknown): value is Phase {
+/** Whether `value` names a phase of a session. */
+export function isPhase(value: unknown): value is Phase {
   return value === "focus" || value === "short_break" || value === "long_break";
 }
 
-function isFiniteNumber(value: unknown): value is number {
+/** Whether `value` is a number a page can compute with. */
+export function isFiniteNumber(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value);
 }
 
-function isCount(value: unknown): value is number {
+/** Whether `value` is a cycle, or a number of cycles, that a page may show. */
+export function isCount(value: unknown): value is number {
   return (
     isFiniteNumber(value) &&
     Number.isInteger(value) &&
@@ -124,7 +128,8 @@ export function isStateMessage(
  * sender whose state the page believes. `extensionId` is
  * `chrome.runtime.id`. A sender with a `tab` is a page of the extension open
  * in a tab or in a frame, such as another block page, possibly framed by a
- * hostile site; a sender with another `id` is another extension.
+ * hostile site; a sender with another `id` is another extension. The popup
+ * has no `tab` either, but no site can frame it and it never sends a state.
  */
 export function isFromServiceWorker(
   sender: unknown,
@@ -270,7 +275,10 @@ export function blockedSite(search: string): string | null {
  * discounts the time since then and keeps counting on its own; while the
  * session is paused, the time left stands still.
  */
-export function remainingAt(state: BlockState, now: number): number {
+export function remainingAt(
+  state: Pick<BlockState, "remainingMs" | "asOf" | "paused">,
+  now: number,
+): number {
   if (state.paused) {
     return state.remainingMs;
   }

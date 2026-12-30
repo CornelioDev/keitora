@@ -33,6 +33,7 @@ import {
 } from "../block-page/block-state";
 
 import type { MessageSender, WorkerApi } from "./api";
+import { isOwnPage } from "./own-page";
 import type { ServiceState } from "./protocol";
 
 /** The message of the contract, as the worker answers and pushes it. */
@@ -109,7 +110,7 @@ export class BlockPageChannel {
     private readonly blockedAddress: (tabId: number) => string | undefined,
   ) {
     runtime.onMessage.addListener((message, sender, sendResponse) => {
-      if (isRead(message) && this.isOwnPage(sender)) {
+      if (isRead(message) && isOwnPage(sender, this.runtime)) {
         const returnTo = this.returnToFor(sender);
         sendResponse(
           returnTo === null ? this.message() : { ...this.message(), returnTo },
@@ -149,17 +150,5 @@ export class BlockPageChannel {
     // The address starts with the extension's own origin, so it parses.
     const { search } = new URL(sender.url ?? this.runtime.getURL(""));
     return returnAddress(this.blockedAddress(tabId), blockedHost(search));
-  }
-
-  /**
-   * Whether a sender is a page of this extension: its id, and an address in
-   * the extension's own origin, which a content script would not have.
-   */
-  private isOwnPage(sender: MessageSender): boolean {
-    return (
-      sender.id === this.runtime.id &&
-      typeof sender.url === "string" &&
-      sender.url.startsWith(this.runtime.getURL(""))
-    );
   }
 }
