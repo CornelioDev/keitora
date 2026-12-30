@@ -12,7 +12,14 @@
   nothing here can start one.
 
   Start sends `start_session` with the chosen blocklist and preset and no
-  lock. With strict mode on, it sends nothing: a strict session can't be
+  lock. First it asks the service which open apps that session would close
+  at once: if there are any, it opens a warning that names them
+  (timer/CloseAppsDialog.vue), and only confirming there starts the
+  session it was about. The answer has 2 seconds: without one, the session
+  starts, as the warning is a notice, not a rule (T-6.18, ADR-0042). If a
+  session started or the choices changed meanwhile, nothing is sent.
+
+  With strict mode on, Start sends nothing: a strict session can't be
   undone, so Start opens its confirmation (timer/StrictConfirmDialog.vue),
   and only confirming there sends the request, with the
   `until_timer_ends` lock. Nothing sent carries a time; the wall clock is
@@ -50,6 +57,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
+import { useAppsToClose } from "@/composables/useAppsToClose";
 import { useBlocklistChoice } from "@/composables/useBlocklistChoice";
 import { useEngineState } from "@/composables/useEngineState";
 import {
@@ -58,11 +66,16 @@ import {
 } from "@/composables/usePresetChoice";
 import { useStartSession } from "@/composables/useStartSession";
 import { useTimeFormat } from "@/composables/useTimeFormat";
-import { estimatedEnd, sessionMinutes } from "@/lib/presets";
-import type { LockKind, PomodoroPreset } from "@/services/types";
+import { estimatedEnd, samePreset, sessionMinutes } from "@/lib/presets";
+import type {
+  LockKind,
+  PomodoroPreset,
+  StartSessionRequest,
+} from "@/services/types";
 import { useUiStore } from "@/stores/ui";
 
 import ActiveSession from "./timer/ActiveSession.vue";
+import CloseAppsDialog from "./timer/CloseAppsDialog.vue";
 import StrictConfirmDialog from "./timer/StrictConfirmDialog.vue";
 import TodayTotals from "./timer/TodayTotals.vue";
 
@@ -87,6 +100,12 @@ const {
   select: selectBlocklist,
 } = useBlocklistChoice();
 const { start, pending: starting, error: startErrorCode } = useStartSession();
+const {
+  names: appsToClose,
+  asking: askingApps,
+  ask: askAppsToClose,
+  stop: stopAskingApps,
+} = useAppsToClose();
 const { formatDuration, formatTimeOfDay, shownHour } = useTimeFormat();
 
 /** Ids that tie the labels and explanations to their controls. */
@@ -185,6 +204,7 @@ const canStart = computed(
     view.value === "idle" &&
     presetsReady.value &&
     blocklistStatus.value === "ready" &&
+    !askingApps.value &&
     !starting.value,
 );
 
@@ -200,12 +220,15 @@ const startError = computed<string | null>(() => {
     : t("timer.startErrors.other");
 });
 
-/** Sends `start_session` with the chosen blocklist and preset. */
-async function startWith(lock: LockKind): Promise<void> {
+/** What a session is started with, but its lock. */
+type SessionChoice = Omit<StartSessionRequest, "lock">;
+
+/** The blocklist and preset chosen now, if a session can start with them. */
+function currentChoice(): SessionChoice | null {
   const blocklist = selectedBlocklist.value;
-  if (!canStart.value || blocklist === undefined) return;
+  if (!canStart.value || blocklist === undefined) return null;
   const chosen = preset.value;
-  await start({
+  return {
     blocklist_id: blocklist.id,
     // Exactly the four fields of a preset.
     preset: {
@@ -214,49 +237,92 @@ async function startWith(lock: LockKind): Promise<void> {
       long_break_min: chosen.long_break_min,
       cycles: chosen.cycles,
     },
-    lock,
-  });
+  };
 }
 
-/** Whether the strict confirmation is open. */
-const confirming = ref(false);
-/** Whether a start was tried since the confirmation opened. */
-const confirmTried = ref(false);
+/** Sends `start_session` with `choice`, unless a session runs. */
+async function startWith(choice: SessionChoice, lock: LockKind): Promise<void> {
+  if (view.value === "idle") await start({ ...choice, lock });
+}
 
-// A session that starts some other way (the tray, say) closes the
-// confirmation, so it doesn't come back when the session ends.
+/** The dialog that is open: the strict confirmation or the apps' warning. */
+const openDialog = ref<"strict" | "apps" | null>(null);
+/** Whether a start was tried since the dialog opened. */
+const dialogTried = ref(false);
+/** What the apps' warning is about, and starts once confirmed. */
+const warnedChoice = ref<SessionChoice | null>(null);
+
+function show(dialog: "strict" | "apps"): void {
+  dialogTried.value = false;
+  openDialog.value = dialog;
+}
+
+/** Follows a dialog that the user closes. */
+function onDialogOpen(open: boolean): void {
+  if (!open) openDialog.value = null;
+}
+
+// A session that starts some other way (the tray, say) closes the dialog,
+// or drops the question about the open apps, so that nothing opens or
+// starts when the session ends.
 watch(view, (value) => {
-  if (value !== "idle") confirming.value = false;
+  if (value === "idle") return;
+  openDialog.value = null;
+  stopAskingApps();
 });
 
-/** The start error, once a start from the confirmation failed. */
-const confirmError = computed(() =>
-  confirmTried.value ? startError.value : null,
+/** The start error, once a start from the open dialog failed. */
+const dialogError = computed(() =>
+  dialogTried.value ? startError.value : null,
 );
 
 /**
- * The start error the page shows: none while the open confirmation shows
- * it, so that it is announced once (one `role="alert"`).
+ * The start error the page shows: none while the open dialog shows it, so
+ * that it is announced once (one `role="alert"`).
  */
 const pageStartError = computed(() =>
-  confirming.value && confirmError.value !== null ? null : startError.value,
+  openDialog.value !== null && dialogError.value !== null
+    ? null
+    : startError.value,
 );
 
-function onStart(): void {
-  if (!canStart.value) return;
-  if (ui.strictRequested) {
-    confirmTried.value = false;
-    confirming.value = true;
-    return;
-  }
-  void startWith({ kind: "none" });
+/** Whether Start would still start `choice`, without strict mode. */
+function isStillChosen(choice: SessionChoice): boolean {
+  const now = currentChoice();
+  return (
+    now !== null &&
+    now.blocklist_id === choice.blocklist_id &&
+    samePreset(now.preset, choice.preset) &&
+    !ui.strictRequested
+  );
 }
 
-async function onConfirmStrict(): Promise<void> {
-  if (!canStart.value) return;
-  confirmTried.value = true;
-  await startWith({ kind: "until_timer_ends" });
-  if (startErrorCode.value === null) confirming.value = false;
+async function onStart(): Promise<void> {
+  const choice = currentChoice();
+  if (choice === null) return;
+  if (ui.strictRequested) {
+    show("strict");
+    return;
+  }
+  const answered = await askAppsToClose(choice.blocklist_id);
+  if (!answered || !isStillChosen(choice)) return;
+  if (appsToClose.value.length > 0) {
+    warnedChoice.value = choice;
+    show("apps");
+    return;
+  }
+  await startWith(choice, { kind: "none" });
+}
+
+/** Starts `choice` from the open dialog, and closes it if it started. */
+async function startFromDialog(
+  choice: SessionChoice | null,
+  lock: LockKind,
+): Promise<void> {
+  if (choice === null || starting.value) return;
+  dialogTried.value = true;
+  await startWith(choice, lock);
+  if (startErrorCode.value === null) openDialog.value = null;
 }
 </script>
 
@@ -485,13 +551,24 @@ async function onConfirmStrict(): Promise<void> {
 
       <StrictConfirmDialog
         v-if="selectedBlocklist !== undefined"
-        v-model:open="confirming"
+        :open="openDialog === 'strict'"
         :blocklist="selectedBlocklist"
         :preset="preset"
         :ends-at="endsAt"
         :pending="starting"
-        :error="confirmError"
-        @confirm="onConfirmStrict"
+        :error="dialogError"
+        @update:open="onDialogOpen"
+        @confirm="
+          startFromDialog(currentChoice(), { kind: 'until_timer_ends' })
+        "
+      />
+      <CloseAppsDialog
+        :open="openDialog === 'apps'"
+        :names="appsToClose"
+        :pending="starting"
+        :error="dialogError"
+        @update:open="onDialogOpen"
+        @confirm="startFromDialog(warnedChoice, { kind: 'none' })"
       />
     </div>
 

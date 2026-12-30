@@ -61,6 +61,12 @@
       "serviceUnavailable": "The Keitora service isn't running, so the session didn't start.",
       "other": "The session couldn't be started. Try again."
     },
+    "closeApps": {
+      "title": "These apps will be closed",
+      "description": "Keitora closes them without saving as soon as the session starts. If you have unsaved work in them, save it first.",
+      "cancel": "Cancel",
+      "confirm": "Start and close them"
+    },
     "strictConfirm": {
       "title": "Start a strict session?",
       "locked": "During this cycle you won't be able to stop, pause or edit the list “{blocklist}”. | During these {n} cycles you won't be able to stop, pause or edit the list “{blocklist}”.",
@@ -73,6 +79,7 @@
       "blocks": "{sites} · {apps}",
       "sites": "{n} site | {n} sites",
       "apps": "{n} app | {n} apps",
+      "openApps": "These apps are open and will be closed without saving:",
       "acknowledge": "I understand I won't be able to stop it early.",
       "cancel": "Cancel",
       "confirm": "Start strict session"

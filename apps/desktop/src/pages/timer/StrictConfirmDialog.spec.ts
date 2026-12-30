@@ -2,15 +2,17 @@
 
 import { QueryClient, VueQueryPlugin } from "@tanstack/vue-query";
 import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createAppI18n } from "@/i18n";
 
 import StrictConfirmDialog from "./StrictConfirmDialog.vue";
 
+const hoisted = vi.hoisted(() => ({ listAppsToClose: vi.fn() }));
 vi.mock("@/services/ipc", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/services/ipc")>()),
   getBlocklist: () => Promise.reject({ code: "internal" }),
+  listAppsToClose: hoisted.listAppsToClose,
   onServiceEvent: () => Promise.resolve(() => {}),
 }));
 
@@ -23,6 +25,10 @@ const CLASSIC = {
 const WORK = { id: "work", name: "Work", color: "#3366ff" };
 
 let wrapper: VueWrapper | undefined;
+
+beforeEach(() => {
+  hoisted.listAppsToClose.mockReset().mockResolvedValue([]);
+});
 
 afterEach(() => {
   wrapper?.unmount();
@@ -89,6 +95,28 @@ describe("StrictConfirmDialog", () => {
     await settle();
 
     expect(checkbox().getAttribute("aria-checked")).toBe("true");
+  });
+
+  it("asks which open apps close once per opening, and for another blocklist", async () => {
+    hoisted.listAppsToClose.mockResolvedValue(["Zoom"]);
+    const dialog = await openAcknowledged();
+    expect(document.body.textContent).toContain("Zoom");
+    await dialog.setProps({ endsAt: new Date(2026, 11, 14, 14, 11) });
+    await settle();
+    expect(hoisted.listAppsToClose.mock.calls).toEqual([["work"]]);
+
+    hoisted.listAppsToClose.mockResolvedValue([]);
+    await dialog.setProps({ blocklist: { ...WORK, id: "social" } });
+    await settle();
+    expect(document.body.textContent).not.toContain("Zoom");
+    await dialog.setProps({ open: false });
+    await dialog.setProps({ open: true });
+    await settle();
+    expect(hoisted.listAppsToClose.mock.calls).toEqual([
+      ["work"],
+      ["social"],
+      ["social"],
+    ]);
   });
 
   it("stops pointing the confirm button at the acknowledgment once checked", async () => {
