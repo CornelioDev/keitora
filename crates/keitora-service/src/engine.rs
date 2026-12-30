@@ -152,11 +152,12 @@ use keitora_core::engine::{
     Engine, EngineError, LockKind, LockReason as CoreLockReason, Phase as CorePhase,
     PomodoroPreset, Status,
 };
-use keitora_core::model::Blocklist;
+use keitora_core::model::{Blocklist, MAX_TARGETS, SitePattern, Target};
+use keitora_core::site::SiteMatcher;
 use keitora_ipc::{
     BlockEvent as IpcBlockEvent, BlocklistSummary, Event, HistoryEntry, HistoryRange, Outcome,
     PageRequest, ProtocolError, Request, Response, SessionState, Settings as IpcSettings,
-    TargetKind as IpcTargetKind, ValidatedBlocklist, ValidationKind,
+    TargetKind as IpcTargetKind, ValidatedBlocklist, ValidationKind, check_bare_host,
 };
 
 use crate::apps;
@@ -1047,7 +1048,59 @@ impl ServiceEngine {
             .engine
             .can_edit_blocklist(&*self.clock)
             .map_err(strict_locked)?;
-        let blocklist = blocklist.into_blocklist();
+        self.replace_blocklist(state, blocklist.into_blocklist())?;
+        Ok(Response::Ok)
+    }
+
+    /// `AddSite`: adds `site` to the blocklist `id` as one more site target
+    /// (ADR-0043). The caller holds the engine's lock from the read to the
+    /// write, so no other change is lost.
+    ///
+    /// It adds nothing if the blocklist's site targets already block the
+    /// whole host, whatever its exceptions say, or if an exception would
+    /// keep the host's home page open all the same.
+    fn add_site(
+        &self,
+        state: &mut State,
+        id: &str,
+        site: SitePattern,
+    ) -> Result<Response, ProtocolError> {
+        state
+            .engine
+            .can_edit_blocklist(&*self.clock)
+            .map_err(strict_locked)?;
+        check_bare_host(&site).map_err(site_refused)?;
+        let mut blocklist = stored_blocklist(state, id)?;
+        let home = format!("http://{}/", site.as_str());
+
+        let exceptions = std::mem::take(&mut blocklist.exceptions);
+        if SiteMatcher::new(&blocklist).is_blocked(&home) {
+            return Ok(Response::SiteAdded {
+                already_blocked: true,
+            });
+        }
+        blocklist.exceptions = exceptions;
+        blocklist.targets.push(Target::Site { pattern: site });
+        if !SiteMatcher::new(&blocklist).is_blocked(&home) {
+            return Err(site_refused(ValidationKind::Invalid));
+        }
+        if blocklist.targets.len() > MAX_TARGETS {
+            return Err(site_refused(ValidationKind::TooMany));
+        }
+        self.replace_blocklist(state, blocklist)?;
+        Ok(Response::SiteAdded {
+            already_blocked: false,
+        })
+    }
+
+    /// Stores `blocklist`, gives it to the running session if it is the
+    /// session's, and publishes the change. The caller has checked that no
+    /// strict session runs. If it can't be stored, nothing changes.
+    fn replace_blocklist(
+        &self,
+        state: &mut State,
+        blocklist: Blocklist,
+    ) -> Result<(), ProtocolError> {
         state
             .store
             .put_blocklist(&blocklist)
@@ -1057,12 +1110,12 @@ impl ServiceEngine {
             && session.blocklist_id.as_deref() == Some(id.as_str())
         {
             // Only an unlocked session gets here: a strict one refused the
-            // edit above. Enforcement picks up the new targets.
+            // edit. Enforcement picks up the new targets.
             session.blocklist = Some(Arc::new(blocklist));
             self.publish_enforcement(state);
         }
         self.events.publish(Event::BlocklistChanged { id });
-        Ok(Response::Ok)
+        Ok(())
     }
 
     /// `DeleteBlocklist`.
@@ -1169,6 +1222,9 @@ impl RequestHandler for ServiceEngine {
                 Request::ListBlocklists { page } => list_blocklists(state, page),
                 Request::GetBlocklist { id } => get_blocklist(state, &id),
                 Request::UpsertBlocklist { blocklist } => self.upsert_blocklist(state, blocklist),
+                Request::AddSite { blocklist_id, site } => {
+                    self.add_site(state, &blocklist_id, site)
+                }
                 Request::DeleteBlocklist { id } => self.delete_blocklist(state, id),
                 Request::GetSettings => state
                     .store
@@ -1488,6 +1544,14 @@ fn upsert_error(error: StoreError) -> ProtocolError {
     }
 }
 
+/// The refusal of the site of an `AddSite`.
+fn site_refused(kind: ValidationKind) -> ProtocolError {
+    ProtocolError::Validation {
+        field: "site".to_owned(),
+        kind,
+    }
+}
+
 /// The refusal of a strict session.
 fn strict_locked(reason: CoreLockReason) -> ProtocolError {
     ProtocolError::StrictSessionLocked {
@@ -1662,10 +1726,8 @@ fn outcome_name(outcome: Outcome) -> &'static str {
 mod tests {
     use std::path::PathBuf;
 
-    use keitora_core::engine::LockKind;
-    use keitora_core::model::{Blocklist, SitePattern, Target};
-
     use super::*;
+    use keitora_core::engine::LockKind;
 
     /// Every event published, in order.
     #[derive(Debug, Default)]
@@ -2248,6 +2310,46 @@ mod tests {
             Response::Ok
         );
         assert_eq!(enforced(&h), None, "a deleted blocklist blocks nothing");
+    }
+
+    #[test]
+    fn a_site_the_store_cant_write_is_added_nowhere() {
+        let h = harness("add-site-store-held");
+        h.start(PomodoroPreset::default(), LockKind::None);
+        h.events.take();
+        let list = || h.engine.lock().store.blocklist("work").expect("reads");
+        let (stored, enforced) = (list(), h.engine.enforcement());
+        let add = || {
+            h.engine.handle(Request::AddSite {
+                blocklist_id: "work".to_owned(),
+                site: SitePattern::new("news.example"),
+            })
+        };
+        // Another connection holds the write lock: the write fails once
+        // SQLite's busy timeout runs out, and reads still work.
+        let lock = rusqlite::Connection::open(h.dir.join(crate::store::DB_FILE_NAME))
+            .expect("opens the file directly");
+        lock.execute_batch("BEGIN IMMEDIATE")
+            .expect("takes the lock");
+
+        assert_eq!(
+            add(),
+            Response::Error {
+                error: ProtocolError::Internal
+            }
+        );
+
+        lock.execute_batch("ROLLBACK").expect("releases the lock");
+        assert_eq!(list(), stored);
+        assert!(Arc::ptr_eq(&enforced, &h.engine.enforcement()));
+        assert_eq!(h.events.take(), Vec::new());
+        assert_eq!(
+            add(),
+            Response::SiteAdded {
+                already_blocked: false
+            },
+            "nothing is left of the failed try"
+        );
     }
 
     #[test]
