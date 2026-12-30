@@ -12,20 +12,21 @@
 //!   the app starts (`events`). Every request is checked with `keitora-ipc`'s
 //!   decoder before it is sent, and everything read from the pipe is decoded
 //!   by it before it reaches the interface.
-//! - It also registers five local commands, which send nothing to the
+//! - It also registers six local commands, which send nothing to the
 //!   service: `pick_executable`, the native open-file dialog behind
 //!   "Browse for .exe…" (`picker`), `set_tray_texts`, the tray's texts in
 //!   the interface's language, `set_notification_texts`, the
-//!   notifications' texts and the "Sound on phase change" switch, and
-//!   `get_launch_at_login` and `set_launch_at_login`, the "Launch at login"
-//!   switch.
+//!   notifications' texts and the alarm, `play_alarm`, which plays one in
+//!   Settings, and `get_launch_at_login` and `set_launch_at_login`, the
+//!   "Launch at login" switch.
 //! - The tray icon (`tray`) shows the phase and the time left, and has a
 //!   menu to open the window, stop a session that has no lock ([`tray_view`]
 //!   says when) and quit the app ([`handle_tray_action`]). Closing the
 //!   window hides it; only "Quit Keitora" ends the app, never the session.
 //! - Windows notifications (`notify`, through `tauri-plugin-notification`)
 //!   tell of a new phase, a completed session and a closed program;
-//!   [`Notifier`] decides when.
+//!   [`Notifier`] decides when. The first two come with the chosen
+//!   [`Alarm`](alarm::Alarm), which Rust plays itself (`alarm`).
 //! - Launch at login (`autostart`) is read from and written to Windows by a
 //!   [`LaunchAtLogin`] backend, the app's being [`UserRunEntry`]; a launch at
 //!   login passes [`LAUNCH_AT_LOGIN_ARG`] and starts hidden in the tray
@@ -44,6 +45,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod alarm;
 mod autostart;
 mod client;
 mod commands;
@@ -216,6 +218,7 @@ fn bindings_builder<R: Runtime>() -> tauri_specta::Builder<R> {
             picker::pick_executable::<R>,
             tray::set_tray_texts,
             notify::set_notification_texts,
+            alarm::play_alarm,
             autostart::get_launch_at_login,
             autostart::set_launch_at_login,
         ])

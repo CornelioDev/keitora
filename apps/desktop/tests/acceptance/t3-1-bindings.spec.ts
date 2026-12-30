@@ -18,12 +18,13 @@
 //    (T-3.8: the native open-file dialog), `setTrayTexts` →
 //    `set_tray_texts` (T-3.11: the tray's texts in the interface's
 //    language), `setNotificationTexts` → `set_notification_texts`
-//    (T-3.12: the notifications' texts and the sound switch), and
+//    (T-3.12: the notifications' texts, and since T-6.15 the alarm),
+//    `playAlarm` → `play_alarm` (T-6.15: plays an alarm in Settings), and
 //    `getLaunchAtLogin` → `get_launch_at_login` and `setLaunchAtLogin` →
 //    `set_launch_at_login` (T-3.13: whether Windows starts the app at
 //    login), and nothing else: no command takes a time, a clock, a pipe name
-//    or a raw frame. Amended in T-3.8, T-3.11, T-3.12 and T-3.13, which
-//    added the local commands, and in T-4.6.
+//    or a raw frame. Amended in T-3.8, T-3.11, T-3.12, T-3.13 and
+//    T-6.15, which added the local commands, and in T-4.6.
 //      the_generated_commands_are_the_protocol_requests_and_the_local_commands
 //  - AC-11b each generated command invokes the snake_case Tauri command with
 //    the camelCase arguments of ADR-0016, in the request's field order
@@ -169,7 +170,7 @@ const NOTIFICATION_TEXTS = {
   app_blocked_body: "{app} was closed: it's blocked during this session.",
 } satisfies Arg<"setNotificationTexts", 0>;
 
-const SOUND = false satisfies Arg<"setNotificationTexts", 1>;
+const ALARM = "bell" satisfies Arg<"setNotificationTexts", 1>;
 
 /** Launch at login (T-3.13), as the Settings switch sends it. */
 const LAUNCH_AT_LOGIN = true satisfies Arg<"setLaunchAtLogin", 0>;
@@ -319,16 +320,17 @@ const PROTOCOL_COMMANDS: Record<string, string> = {
 /**
  * The app's own commands, which never reach the service: T-3.8's "Browse
  * for .exe…", which opens the native open-file dialog, T-3.11's
- * `set_tray_texts`, which gives the tray its texts, and T-3.12's
+ * `set_tray_texts`, which gives the tray its texts, T-3.12's
  * `set_notification_texts`, which gives the notifications their texts and
- * the sound switch, and T-3.13's `get_launch_at_login` and
- * `set_launch_at_login`, which read and change whether Windows starts the
- * app at login.
+ * the alarm, T-6.15's `play_alarm`, which plays an alarm in Settings, and
+ * T-3.13's `get_launch_at_login` and `set_launch_at_login`, which read and
+ * change whether Windows starts the app at login.
  */
 const LOCAL_COMMANDS: Record<string, string> = {
   pickExecutable: "pick_executable",
   setTrayTexts: "set_tray_texts",
   setNotificationTexts: "set_notification_texts",
+  playAlarm: "play_alarm",
   getLaunchAtLogin: "get_launch_at_login",
   setLaunchAtLogin: "set_launch_at_login",
 };
@@ -348,7 +350,7 @@ describe("generated bindings (T-3.1)", () => {
   it("the_generated_commands_are_the_protocol_requests_and_the_local_commands", () => {
     expect(
       Object.keys(commands).sort(),
-      "one command per request of the protocol but Subscribe and ReportExtension, plus pickExecutable, setTrayTexts, setNotificationTexts, getLaunchAtLogin and setLaunchAtLogin, and no other",
+      "one command per request of the protocol but Subscribe and ReportExtension, plus pickExecutable, setTrayTexts, setNotificationTexts, playAlarm, getLaunchAtLogin and setLaunchAtLogin, and no other",
     ).toEqual(Object.keys(COMMANDS).sort());
   });
 
@@ -402,9 +404,10 @@ describe("generated bindings (T-3.1)", () => {
       ],
       [
         "setNotificationTexts",
-        () => commands.setNotificationTexts(NOTIFICATION_TEXTS, SOUND),
-        { texts: NOTIFICATION_TEXTS, sound: SOUND },
+        () => commands.setNotificationTexts(NOTIFICATION_TEXTS, ALARM),
+        { texts: NOTIFICATION_TEXTS, alarm: ALARM },
       ],
+      ["playAlarm", () => commands.playAlarm(ALARM), { alarm: ALARM }],
       ["getLaunchAtLogin", () => commands.getLaunchAtLogin(), {}],
       [
         "setLaunchAtLogin",

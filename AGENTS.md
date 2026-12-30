@@ -102,7 +102,7 @@ pnpm tauri dev
 pnpm lint && pnpm typecheck && pnpm test && pnpm build
 
 # Tests of the Node.js scripts
-node --test scripts/check-acceptance-tests.spec.mjs scripts/check-npm-audit.spec.mjs scripts/check-npm-licenses.spec.mjs scripts/check-unit-test-layout.spec.mjs scripts/build-msi.spec.mjs scripts/clippy-config.spec.mjs scripts/run-on-staged.spec.mjs
+node --test scripts/check-acceptance-tests.spec.mjs scripts/check-npm-audit.spec.mjs scripts/check-npm-licenses.spec.mjs scripts/check-unit-test-layout.spec.mjs scripts/build-msi.spec.mjs scripts/build-sounds.spec.mjs scripts/clippy-config.spec.mjs scripts/run-on-staged.spec.mjs
 
 # Run the service without installing it (development); its files go to %LOCALAPPDATA%\Keitora-dev
 cargo run -p keitora-service -- --console
@@ -115,6 +115,8 @@ cargo run -p keitora-service -- --console
 `just msi` is not part of `just check` either: it builds `target/msi/keitora-<version>-x64.msi` from release programs, and needs the .NET SDK of `installer/global.json` and the extension's ids in `KEITORA_CHROME_EXTENSION_ID` and `KEITORA_EDGE_EXTENSION_ID` (32 letters from `a` to `p`; made-up ones do for a test). CI also installs and uninstalls it; never do that on a computer you want to keep ([CONTRIBUTING.md](CONTRIBUTING.md#building-the-msi)). `just beta` builds the beta's `target/extension/keitora-extension-<version>.zip`, to load unpacked, and an MSI that allows only that extension, by the committed id of `extension/beta-key.json` ([CONTRIBUTING.md](CONTRIBUTING.md#building-the-beta)).
 
 `just icons` is not part of `just check` either: after a change to the drawings in `docs/assets/brand/`, it draws the icons of the desktop app and the extension again, which are committed ([docs/ui-stack.md](docs/ui-stack.md#app-icon)).
+
+`just sounds` is not part of `just check` either: after a change to `scripts/build-sounds.mjs`, it makes the desktop app's alarms again, which are committed ([docs/ui-stack.md](docs/ui-stack.md#alarms)).
 
 `just coverage` is separate from `just check`, because it needs [`cargo-llvm-cov`](https://github.com/taiki-e/cargo-llvm-cov) (`cargo install cargo-llvm-cov --locked`). It fails if line coverage of `keitora-core` or `keitora-ipc`, each on its own, is below 90 %, and reports the desktop app's and the extension's coverage with no minimum (`pnpm test:coverage` in each package).
 

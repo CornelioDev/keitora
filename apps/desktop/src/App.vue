@@ -6,7 +6,7 @@
   and production builds render the same shell; development builds only add
   a route to the component gallery (src/router/index.ts). It also gives the
   tray icon its texts in the app's language (useTray), and the
-  notifications theirs, with the sound choice (useNotifications).
+  notifications theirs, with the alarm (useNotifications).
 -->
 <script setup lang="ts">
 import AppShell from "./components/layout/AppShell.vue";

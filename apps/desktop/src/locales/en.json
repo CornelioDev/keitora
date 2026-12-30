@@ -316,10 +316,21 @@
       "launchAtLoginReadError": "Keitora couldn't read this setting from Windows.",
       "strictByDefault": "Strict mode by default",
       "strictByDefaultDescription": "The Timer page starts with strict mode on. You still confirm each strict session before it starts.",
-      "soundOnPhaseChange": "Sound on phase change",
-      "soundOnPhaseChangeDescription": "The notification of a new phase, or of a completed session, plays Windows' notification sound.",
+      "alarm": "Alarm",
+      "alarmDescription": "Sounds when a phase or a session ends, even if Windows doesn't show the notification.",
+      "playAlarm": "Play the alarm",
       "language": "Language",
       "theme": "Theme"
+    },
+    "alarms": {
+      "none": "None",
+      "alarm_clock": "Classic alarm clock",
+      "alarm_clock_double": "Two-ring alarm clock",
+      "alarm_clock_soft": "Soft alarm clock",
+      "chime": "Chime",
+      "bell": "Bell",
+      "marimba": "Marimba",
+      "digital": "Digital"
     },
     "languages": {
       "system": "System",

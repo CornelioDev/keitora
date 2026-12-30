@@ -16,10 +16,10 @@ import { usePreferencesStore } from "@/stores/preferences";
 const PLACEHOLDERS = { app: "{app}" } as const;
 
 /**
- * Gives the notifications their texts in the app's language, and the
- * "Sound on phase change" choice: once when the calling component is set
- * up, and again whenever the language or the choice changes. Call it once,
- * from the root component's `setup()`.
+ * Gives the notifications their texts in the app's language, and the alarm
+ * chosen in Settings: once when the calling component is set up, and again
+ * whenever the language or the alarm changes. Call it once, from the root
+ * component's `setup()`.
  *
  * The notifications are shown by Rust, which has no translations
  * (src-tauri/src/notify.rs). If it refuses the texts, it keeps the ones it
@@ -27,7 +27,7 @@ const PLACEHOLDERS = { app: "{app}" } as const;
  */
 export function useNotifications(): WatchHandle {
   const { t, locale } = useI18n();
-  const { soundOnPhaseChange } = storeToRefs(usePreferencesStore());
+  const { alarm } = storeToRefs(usePreferencesStore());
 
   function texts(): NotificationTexts {
     return {
@@ -45,10 +45,10 @@ export function useNotifications(): WatchHandle {
   }
 
   return watch(
-    [locale, soundOnPhaseChange],
-    ([, sound]) => {
-      setNotificationTexts(texts(), sound).catch(() => {
-        // Rust keeps its previous texts; nothing else depends on them.
+    [locale, alarm],
+    ([, chosen]) => {
+      setNotificationTexts(texts(), chosen).catch(() => {
+        // Rust keeps its previous texts and alarm; nothing else depends on them.
       });
     },
     { immediate: true },
