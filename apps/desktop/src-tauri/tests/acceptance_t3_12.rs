@@ -2,7 +2,7 @@
 
 //! Acceptance tests for T-3.12, Rust part: native notifications. Test depth:
 //! critical (a new plugin and a new local Tauri command). The frontend half,
-//! the "Sound on phase change" switch and the texts the interface sends, is
+//! the texts the interface sends, is in
 //! `apps/desktop/tests/acceptance/t3-12-notifications.spec.ts`; the new
 //! command's binding is in the amended `t3-1-bindings.spec.ts`, T-3.1's
 //! `committed_bindings_are_what_the_rust_code_generates` keeps the committed
@@ -17,6 +17,11 @@
 //! toast through the plugin's Rust API; the interface only sends the texts,
 //! in its language, and the sound switch, through one local command,
 //! `set_notification_texts`, which sends nothing to the service.
+//!
+//! Amended in T-6.15: the alarm the user chose ([`Alarm`]) replaces the
+//! switch, so `alarm` takes the place of `sound` in the command, in
+//! [`Notifier::set_texts`] and in [`Notice`]. When it notifies, and with
+//! which texts, is unchanged. The alarms are in `acceptance_t6_15.rs`.
 //!
 //! # Criteria covered
 //!
@@ -46,13 +51,12 @@
 //!   template `set_notification_texts` accepted, and the start of the name
 //!   is still in it.
 //!   - `a_very_long_program_name_still_gives_a_bounded_body`
-//! - **NT-5** Sound: phase-change and session-complete notices ask for
-//!   Windows' default notification sound only when the switch is on;
-//!   app-blocked notices are always silent.
-//!   - `phase_and_completion_notices_follow_the_sound_switch_and_blocks_are_silent`
+//! - **NT-5** Sound: phase-change and session-complete notices carry the
+//!   alarm the user chose, or none; app-blocked notices are always silent.
+//!   - `phase_and_completion_notices_carry_the_chosen_alarm_and_blocks_are_silent`
 //! - **NT-6** Before any texts arrive, nothing notifies.
 //!   - `nothing_notifies_before_the_interface_sends_its_texts`
-//! - **NT-7** `set_notification_texts` (args `texts` and `sound`) takes the
+//! - **NT-7** `set_notification_texts` (args `texts` and `alarm`) takes the
 //!   interface's texts, resolves with `null` and needs no service (it sends
 //!   nothing to it), and the app's notices use them. It refuses bad texts
 //!   with the protocol's `validation` error, `{ "code": "validation",
@@ -62,14 +66,14 @@
 //!   for an `app_blocked_body` without `{app}` exactly once
 //!   (case-sensitive), checked after the text's other checks, as
 //!   `set_tray_texts` does; a text missing, not a string or unknown, and a
-//!   `sound` missing or not a boolean, are refused too. A refusal leaves the
-//!   texts and the sound in use as they were; the same holds for
+//!   `alarm` missing or unknown, are refused too. A refusal leaves the
+//!   texts and the alarm in use as they were; the same holds for
 //!   [`Notifier::set_texts`].
 //!   - `set_notification_texts_gives_the_app_s_notices_their_texts_without_a_service`
 //!   - `set_notification_texts_refuses_blank_long_or_control_texts_and_keeps_the_old_ones`
 //!   - `set_notification_texts_refuses_an_app_blocked_body_without_one_app_placeholder`
 //!   - `set_notification_texts_refuses_missing_mistyped_or_unknown_fields`
-//!   - `a_refused_set_texts_keeps_the_notifier_s_texts_and_sound`
+//!   - `a_refused_set_texts_keeps_the_notifier_s_texts_and_alarm`
 //! - **NT-8** `configure` registers `tauri-plugin-notification`, through
 //!   which the notices are shown.
 //!   - `configure_registers_the_notification_plugin`
@@ -91,8 +95,8 @@
 //! pub struct Notice {
 //!     pub title: String,
 //!     pub body: String,
-//!     /// Whether it plays Windows' default notification sound.
-//!     pub sound: bool,
+//!     /// The alarm that sounds with it; the toast itself is silent.
+//!     pub alarm: alarm::Alarm,
 //! }
 //!
 //! /// Decides which of the service's events notify. No OS calls.
@@ -102,8 +106,8 @@
 //! impl Notifier {
 //!     pub fn new() -> Self;
 //!     /// Checks `texts` as `set_notification_texts` does; on success uses
-//!     /// them and `sound` from now on, on failure keeps both as they were.
-//!     pub fn set_texts(&mut self, texts: NotificationTexts, sound: bool)
+//!     /// them and `alarm` from now on, on failure keeps both as they were.
+//!     pub fn set_texts(&mut self, texts: NotificationTexts, alarm: alarm::Alarm)
 //!         -> Result<(), keitora_ipc::ProtocolError>;
 //!     /// The notice for `event`, received at `at`, if it gets one.
 //!     pub fn observe(&mut self, event: &keitora_ipc::Event,
@@ -121,9 +125,9 @@
 //! ```
 //!
 //! and the Tauri command `set_notification_texts`, arguments `texts` (a
-//! `NotificationTexts`) and `sound` (a boolean), resolving with `null`,
+//! `NotificationTexts`) and `alarm` (an [`Alarm`]), resolving with `null`,
 //! registered by `configure` and listed in the bindings
-//! (`commands.setNotificationTexts(texts, sound)`). It is an app command,
+//! (`commands.setNotificationTexts(texts, alarm)`). It is an app command,
 //! so the capability stays as it is.
 //!
 //! # How they run
@@ -136,7 +140,7 @@
 //!
 //! Not covered here, left to the orchestrator's check of the real app and to
 //! review: that the event subscription feeds the app's notifier and shows
-//! its notices as Windows toasts with the default sound; that the memory of
+//! its notices as Windows toasts; that the memory of
 //! recently blocked programs stays bounded (it isn't observable from
 //! outside).
 
@@ -150,6 +154,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::{Duration, Instant};
 
 use keitora_core::engine::{LockKind, PomodoroPreset};
+use keitora_desktop_lib::alarm::Alarm;
 use keitora_desktop_lib::{Notice, NotificationTexts, Notifier, notice_for};
 use keitora_ipc::{
     BlockEvent, Event, Outcome, Phase, ProtocolError, SessionState, TargetKind, ValidationKind,
@@ -226,11 +231,11 @@ fn with(texts: &Value, field: &str, text: &str) -> Value {
     changed
 }
 
-/// A notifier with the English texts and the sound `sound`.
-fn notifier(sound: bool) -> Notifier {
+/// A notifier with the English texts and the alarm `alarm`.
+fn notifier(alarm: Alarm) -> Notifier {
     let mut notifier = Notifier::new();
     notifier
-        .set_texts(texts(en_texts()), sound)
+        .set_texts(texts(en_texts()), alarm)
         .expect("the English texts are accepted");
     notifier
 }
@@ -278,11 +283,11 @@ fn blocked(kind: TargetKind, target: &str) -> Event {
     }
 }
 
-fn notice(title: &str, body: &str, sound: bool) -> Notice {
+fn notice(title: &str, body: &str, alarm: Alarm) -> Notice {
     Notice {
         title: title.to_owned(),
         body: body.to_owned(),
-        sound,
+        alarm,
     }
 }
 
@@ -300,35 +305,39 @@ fn validation(error: ProtocolError) -> (String, ValidationKind) {
 
 #[test]
 fn entering_a_break_or_going_back_to_focus_notifies_with_that_phase_s_texts() {
-    let mut n = notifier(true);
+    let mut n = notifier(Alarm::Bell);
     let t = Instant::now();
     assert_eq!(n.observe(&changed(Phase::Focus), t), None, "the baseline");
 
     assert_eq!(
         n.observe(&changed(Phase::ShortBreak), t),
-        Some(notice("Short break", "Step away for a few minutes.", true)),
+        Some(notice(
+            "Short break",
+            "Step away for a few minutes.",
+            Alarm::Bell
+        )),
         "focus → short break"
     );
     assert_eq!(
         n.observe(&changed(Phase::Focus), t),
-        Some(notice("Time to focus", "Your break is over.", true)),
+        Some(notice("Time to focus", "Your break is over.", Alarm::Bell)),
         "short break → focus"
     );
     assert_eq!(
         n.observe(&changed(Phase::LongBreak), t),
-        Some(notice("Long break", "Take a longer rest.", true)),
+        Some(notice("Long break", "Take a longer rest.", Alarm::Bell)),
         "focus → long break"
     );
     assert_eq!(
         n.observe(&changed(Phase::Focus), t),
-        Some(notice("Time to focus", "Your break is over.", true)),
+        Some(notice("Time to focus", "Your break is over.", Alarm::Bell)),
         "long break → focus"
     );
 }
 
 #[test]
 fn the_first_state_and_the_first_after_a_reconnection_only_set_the_baseline() {
-    let mut n = notifier(true);
+    let mut n = notifier(Alarm::Bell);
     let t = Instant::now();
     assert_eq!(
         n.observe(&changed(Phase::ShortBreak), t),
@@ -354,7 +363,7 @@ fn the_first_state_and_the_first_after_a_reconnection_only_set_the_baseline() {
 
 #[test]
 fn a_start_a_pause_a_resume_or_a_stop_notifies_nothing() {
-    let mut n = notifier(true);
+    let mut n = notifier(Alarm::Bell);
     let t = Instant::now();
     assert_eq!(n.observe(&changed(Phase::Idle), t), None, "the baseline");
     assert_eq!(
@@ -389,14 +398,14 @@ fn a_start_a_pause_a_resume_or_a_stop_notifies_nothing() {
 
 #[test]
 fn a_completed_session_notifies_and_a_stopped_one_does_not() {
-    let mut n = notifier(true);
+    let mut n = notifier(Alarm::Bell);
     let t = Instant::now();
     assert_eq!(
         n.observe(&ended(Outcome::Completed), t),
         Some(notice(
             "Session complete",
             "Well done: every phase ran to its end.",
-            true
+            Alarm::Bell
         ))
     );
     assert_eq!(n.observe(&ended(Outcome::Stopped), t), None);
@@ -408,14 +417,14 @@ fn a_completed_session_notifies_and_a_stopped_one_does_not() {
 
 #[test]
 fn a_blocked_app_notifies_with_its_name_and_a_blocked_site_does_not() {
-    let mut n = notifier(true);
+    let mut n = notifier(Alarm::Bell);
     let t = Instant::now();
     assert_eq!(
         n.observe(&blocked(TargetKind::App, "steam.exe"), t),
         Some(notice(
             "App blocked",
             "steam.exe was closed: it's blocked during this session.",
-            false
+            Alarm::None
         ))
     );
     assert_eq!(
@@ -427,7 +436,7 @@ fn a_blocked_app_notifies_with_its_name_and_a_blocked_site_does_not() {
 
 #[test]
 fn a_program_blocked_again_within_30_seconds_notifies_only_once() {
-    let mut n = notifier(true);
+    let mut n = notifier(Alarm::Bell);
     let t0 = Instant::now();
     assert!(
         n.observe(&blocked(TargetKind::App, "steam.exe"), t0)
@@ -474,7 +483,7 @@ fn a_very_long_program_name_still_gives_a_bounded_body() {
             let mut n = Notifier::new();
             if n.set_texts(
                 texts(with(&en_texts(), "app_blocked_body", &template)),
-                true,
+                Alarm::Bell,
             )
             .is_err()
             {
@@ -517,23 +526,27 @@ fn a_very_long_program_name_still_gives_a_bounded_body() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn phase_and_completion_notices_follow_the_sound_switch_and_blocks_are_silent() {
-    for sound in [true, false] {
-        let mut n = notifier(sound);
+fn phase_and_completion_notices_carry_the_chosen_alarm_and_blocks_are_silent() {
+    for alarm in [Alarm::Bell, Alarm::None] {
+        let mut n = notifier(alarm);
         let t = Instant::now();
         assert_eq!(n.observe(&changed(Phase::Focus), t), None, "the baseline");
         let phase = n
             .observe(&changed(Phase::ShortBreak), t)
             .expect("a phase notice");
-        assert_eq!(phase.sound, sound, "a phase change, switch {sound}");
+        assert_eq!(phase.alarm, alarm, "a phase change");
         let done = n
             .observe(&ended(Outcome::Completed), t)
             .expect("a completion notice");
-        assert_eq!(done.sound, sound, "a completed session, switch {sound}");
+        assert_eq!(done.alarm, alarm, "a completed session");
         let app = n
             .observe(&blocked(TargetKind::App, "steam.exe"), t)
             .expect("a block notice");
-        assert!(!app.sound, "a blocked app is always silent, switch {sound}");
+        assert_eq!(
+            app.alarm,
+            Alarm::None,
+            "a blocked app is always silent, with the alarm {alarm:?}"
+        );
     }
 }
 
@@ -561,10 +574,10 @@ fn completion(app: &MockApp) -> Option<Notice> {
     notice_for(app.handle(), &ended(Outcome::Completed))
 }
 
-fn set_texts(app: &MockApp, texts: Value, sound: Value) -> Result<Value, Value> {
+fn set_texts(app: &MockApp, texts: Value, alarm: Value) -> Result<Value, Value> {
     app.invoke(
         "set_notification_texts",
-        json!({ "texts": texts, "sound": sound }),
+        json!({ "texts": texts, "alarm": alarm }),
     )
 }
 
@@ -598,7 +611,7 @@ fn set_notification_texts_gives_the_app_s_notices_their_texts_without_a_service(
     assert_eq!(completion(&app), None, "no notice before the texts arrive");
 
     assert_eq!(
-        set_texts(&app, en_texts(), json!(true)),
+        set_texts(&app, en_texts(), json!("bell")),
         Ok(Value::Null),
         "accepted with no service running: nothing is sent to it"
     );
@@ -607,21 +620,21 @@ fn set_notification_texts_gives_the_app_s_notices_their_texts_without_a_service(
         Some(notice(
             "Session complete",
             "Well done: every phase ran to its end.",
-            true
+            Alarm::Bell
         ))
     );
 
     assert_eq!(
-        set_texts(&app, es_texts(), json!(false)),
+        set_texts(&app, es_texts(), json!("none")),
         Ok(Value::Null),
-        "sent again when the language or the switch changes"
+        "sent again when the language or the alarm changes"
     );
     assert_eq!(
         completion(&app),
         Some(notice(
             "Sesión completada",
             "Bien hecho: todas las fases llegaron a su fin.",
-            false
+            Alarm::None
         ))
     );
 }
@@ -629,7 +642,7 @@ fn set_notification_texts_gives_the_app_s_notices_their_texts_without_a_service(
 #[test]
 fn set_notification_texts_refuses_blank_long_or_control_texts_and_keeps_the_old_ones() {
     let app = MockApp::without_service("texts-refused");
-    assert_eq!(set_texts(&app, en_texts(), json!(true)), Ok(Value::Null));
+    assert_eq!(set_texts(&app, en_texts(), json!("bell")), Ok(Value::Null));
     let kept = completion(&app);
     assert!(kept.is_some());
 
@@ -661,7 +674,7 @@ fn set_notification_texts_refuses_blank_long_or_control_texts_and_keeps_the_old_
             }
             let what = format!("`{field}` set to {text:?}");
             assert_refused(
-                set_texts(&app, with(&es_texts(), field, &text), json!(false)),
+                set_texts(&app, with(&es_texts(), field, &text), json!("none")),
                 field,
                 kind,
                 &what,
@@ -669,7 +682,7 @@ fn set_notification_texts_refuses_blank_long_or_control_texts_and_keeps_the_old_
             assert_eq!(
                 completion(&app),
                 kept,
-                "{what}: refused, so the English texts and the sound stay"
+                "{what}: refused, so the English texts and the alarm stay"
             );
         }
     }
@@ -678,7 +691,7 @@ fn set_notification_texts_refuses_blank_long_or_control_texts_and_keeps_the_old_
 #[test]
 fn set_notification_texts_refuses_an_app_blocked_body_without_one_app_placeholder() {
     let app = MockApp::without_service("texts-placeholder");
-    assert_eq!(set_texts(&app, en_texts(), json!(true)), Ok(Value::Null));
+    assert_eq!(set_texts(&app, en_texts(), json!("bell")), Ok(Value::Null));
     let kept = completion(&app);
     for text in [
         "The program was closed.",
@@ -691,7 +704,7 @@ fn set_notification_texts_refuses_an_app_blocked_body_without_one_app_placeholde
             set_texts(
                 &app,
                 with(&es_texts(), "app_blocked_body", text),
-                json!(false),
+                json!("none"),
             ),
             "app_blocked_body",
             "invalid",
@@ -704,7 +717,7 @@ fn set_notification_texts_refuses_an_app_blocked_body_without_one_app_placeholde
 #[test]
 fn set_notification_texts_refuses_missing_mistyped_or_unknown_fields() {
     let app = MockApp::without_service("texts-shape");
-    assert_eq!(set_texts(&app, en_texts(), json!(true)), Ok(Value::Null));
+    assert_eq!(set_texts(&app, en_texts(), json!("bell")), Ok(Value::Null));
     let kept = completion(&app);
 
     for field in TEXT_FIELDS {
@@ -714,46 +727,46 @@ fn set_notification_texts_refuses_missing_mistyped_or_unknown_fields() {
             .expect("the texts are an object")
             .remove(field);
         assert!(
-            set_texts(&app, missing, json!(false)).is_err(),
+            set_texts(&app, missing, json!("none")).is_err(),
             "texts without `{field}` are refused"
         );
         let mut mistyped = es_texts();
         mistyped[field] = json!(42);
         assert!(
-            set_texts(&app, mistyped, json!(false)).is_err(),
+            set_texts(&app, mistyped, json!("none")).is_err(),
             "a `{field}` that isn't a string is refused"
         );
     }
     let mut unknown = es_texts();
     unknown["extra"] = json!("text");
     assert!(
-        set_texts(&app, unknown, json!(false)).is_err(),
+        set_texts(&app, unknown, json!("none")).is_err(),
         "an unknown text is refused"
     );
-    for sound in [json!("false"), json!(0), json!(null)] {
+    for alarm in [json!("Bell"), json!("siren"), json!(true), json!(null)] {
         assert!(
-            set_texts(&app, es_texts(), sound.clone()).is_err(),
-            "a sound of {sound} isn't a boolean"
+            set_texts(&app, es_texts(), alarm.clone()).is_err(),
+            "{alarm} isn't an alarm"
         );
     }
     assert!(
         app.invoke("set_notification_texts", json!({ "texts": es_texts() }))
             .is_err(),
-        "a call without the sound is refused"
+        "a call without the alarm is refused"
     );
     assert!(
-        app.invoke("set_notification_texts", json!({ "sound": false }))
+        app.invoke("set_notification_texts", json!({ "alarm": "none" }))
             .is_err(),
         "a call without the texts is refused"
     );
-    assert_eq!(completion(&app), kept, "the old texts and sound stay");
+    assert_eq!(completion(&app), kept, "the old texts and alarm stay");
 }
 
 #[test]
-fn a_refused_set_texts_keeps_the_notifier_s_texts_and_sound() {
-    let mut n = notifier(true);
+fn a_refused_set_texts_keeps_the_notifier_s_texts_and_alarm() {
+    let mut n = notifier(Alarm::Bell);
     let refused = n
-        .set_texts(texts(with(&es_texts(), "focus_title", " ")), false)
+        .set_texts(texts(with(&es_texts(), "focus_title", " ")), Alarm::None)
         .expect_err("a blank title is refused");
     let (field, kind) = validation(refused);
     assert!(
@@ -768,9 +781,9 @@ fn a_refused_set_texts_keeps_the_notifier_s_texts_and_sound() {
         Some(notice(
             "Session complete",
             "Well done: every phase ran to its end.",
-            true
+            Alarm::Bell
         )),
-        "the English texts and the sound stay"
+        "the English texts and the alarm stay"
     );
 }
 
