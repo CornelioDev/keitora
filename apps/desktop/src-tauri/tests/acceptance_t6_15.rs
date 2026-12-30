@@ -9,10 +9,14 @@
 //!
 //! ```text
 //! pub mod alarm {
-//!     /// serde (and so the bindings): "none", "chime", "bell", "marimba",
-//!     /// "digital".
+//!     /// serde (and so the bindings): "none", "alarm_clock",
+//!     /// "alarm_clock_double", "alarm_clock_soft", "chime", "bell",
+//!     /// "marimba", "digital".
 //!     #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Type)]
-//!     pub enum Alarm { None, #[default] Chime, Bell, Marimba, Digital }
+//!     pub enum Alarm {
+//!         None, #[default] AlarmClock, AlarmClockDouble, AlarmClockSoft,
+//!         Chime, Bell, Marimba, Digital,
+//!     }
 //!     impl Alarm {
 //!         /// Every alarm, in the order above (an array or a slice).
 //!         pub const ALL: …;
@@ -27,9 +31,9 @@
 //!
 //! # Criteria covered
 //!
-//! - **AL-1** Settings offers several sounds, and none; "chime" is the
-//!   default, and any other name is refused:
-//!   - `the_alarms_are_none_and_four_sounds_and_chime_is_the_default`
+//! - **AL-1** Settings offers several sounds, and none; the classic alarm
+//!   clock is the default, and any other name is refused:
+//!   - `the_alarms_are_none_and_seven_sounds_and_the_classic_clock_is_the_default`
 //!   - `an_unknown_alarm_name_is_refused`
 //! - **AL-2** The sounds ship with the app: every alarm but `none` embeds a
 //!   complete PCM WAV that can be heard, of 0.3 to 5 seconds, unlike the
@@ -68,8 +72,11 @@ use mock_app::MockApp;
 use serde_json::{Value, json};
 
 /// The alarms' names in JSON, in the order of `Alarm::ALL`.
-const NAMES: [(&str, Alarm); 5] = [
+const NAMES: [(&str, Alarm); 8] = [
     ("none", Alarm::None),
+    ("alarm_clock", Alarm::AlarmClock),
+    ("alarm_clock_double", Alarm::AlarmClockDouble),
+    ("alarm_clock_soft", Alarm::AlarmClockSoft),
     ("chime", Alarm::Chime),
     ("bell", Alarm::Bell),
     ("marimba", Alarm::Marimba),
@@ -203,10 +210,10 @@ fn read_wav(bytes: &[u8]) -> Wav {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn the_alarms_are_none_and_four_sounds_and_chime_is_the_default() {
+fn the_alarms_are_none_and_seven_sounds_and_the_classic_clock_is_the_default() {
     let all: Vec<Alarm> = Alarm::ALL.to_vec();
     assert_eq!(all, NAMES.map(|(_, alarm)| alarm));
-    assert_eq!(Alarm::default(), Alarm::Chime);
+    assert_eq!(Alarm::default(), Alarm::AlarmClock);
     for (name, alarm) in NAMES {
         let read: Alarm = serde_json::from_value(json!(name)).expect("the name of an alarm");
         assert_eq!(read, alarm, "{name}");

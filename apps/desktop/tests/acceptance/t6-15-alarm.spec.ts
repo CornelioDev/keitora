@@ -8,7 +8,7 @@
 //
 //  - AC-1 Settings offers several sounds and none, instead of the "Sound on
 //    phase change" switch, in English and Spanish
-//      the_alarm_select_offers_none_and_four_sounds_and_replaces_the_switch
+//      the_alarm_select_offers_none_and_seven_sounds_and_replaces_the_switch
 //      the_alarm_reads_in_spanish
 //  - AC-2 the one chosen applies at once, and is kept in the app
 //      choosing_an_alarm_applies_at_once_and_is_kept_in_the_app
@@ -21,9 +21,13 @@
 // Contract (QA's choices; the rest is the developer's):
 //
 // - A select (role `combobox`) labeled "Alarm" (es: "Alarma"), whose options
-//   are "None", "Chime", "Bell", "Marimba" and "Digital" (es: "Ninguna",
+//   are "None", "Classic alarm clock", "Two-ring alarm clock", "Soft alarm
+//   clock", "Chime", "Bell", "Marimba" and "Digital" (es: "Ninguna",
+//   "Despertador clásico", "Despertador de dos toques", "Despertador suave",
 //   "Campanilla", "Campana", "Marimba", "Digital"), in that order, and a
-//   button whose name starts with "Play" (es: "Probar").
+//   button whose name starts with "Play" (es: "Probar"). Their ids are
+//   `none`, `alarm_clock` (the default), `alarm_clock_double`,
+//   `alarm_clock_soft`, `chime`, `bell`, `marimba` and `digital`.
 // - The choice goes to Rust as `alarm` in `set_notification_texts`, and is
 //   stored under the `localStorage` key `keitora.alarm`. The button calls
 //   `play_alarm` with `{ alarm }`.
@@ -121,12 +125,17 @@ function lastAlarm(): unknown {
 }
 
 describe("alarm (T-6.15)", () => {
-  it("the_alarm_select_offers_none_and_four_sounds_and_replaces_the_switch", async () => {
+  it("the_alarm_select_offers_none_and_seven_sounds_and_replaces_the_switch", async () => {
     const shell = await openSettings();
 
-    expect(valueOf(alarmSelect(shell)), "the default").toBe("Chime");
+    expect(valueOf(alarmSelect(shell)), "the default").toBe(
+      "Classic alarm clock",
+    );
     expect(await optionTexts(alarmSelect(shell))).toEqual([
       "None",
+      "Classic alarm clock",
+      "Two-ring alarm clock",
+      "Soft alarm clock",
       "Chime",
       "Bell",
       "Marimba",
@@ -141,9 +150,12 @@ describe("alarm (T-6.15)", () => {
   it("the_alarm_reads_in_spanish", async () => {
     const shell = await openSettings("es");
 
-    expect(valueOf(alarmSelect(shell, "es"))).toBe("Campanilla");
+    expect(valueOf(alarmSelect(shell, "es"))).toBe("Despertador clásico");
     expect(await optionTexts(alarmSelect(shell, "es"))).toEqual([
       "Ninguna",
+      "Despertador clásico",
+      "Despertador de dos toques",
+      "Despertador suave",
       "Campanilla",
       "Campana",
       "Marimba",
@@ -174,9 +186,32 @@ describe("alarm (T-6.15)", () => {
 
   it.each([
     ["the alarm chosen", { [ALARM_KEY]: "marimba" }, "marimba", "Marimba"],
-    ["an unknown alarm", { [ALARM_KEY]: "siren" }, "chime", "Chime"],
+    [
+      "the two-ring clock chosen",
+      { [ALARM_KEY]: "alarm_clock_double" },
+      "alarm_clock_double",
+      "Two-ring alarm clock",
+    ],
+    [
+      "the soft clock chosen",
+      { [ALARM_KEY]: "alarm_clock_soft" },
+      "alarm_clock_soft",
+      "Soft alarm clock",
+    ],
+    ["the chime chosen", { [ALARM_KEY]: "chime" }, "chime", "Chime"],
+    [
+      "an unknown alarm",
+      { [ALARM_KEY]: "siren" },
+      "alarm_clock",
+      "Classic alarm clock",
+    ],
     ["the old switch, off", { [OLD_KEY]: "false" }, "none", "None"],
-    ["the old switch, on", { [OLD_KEY]: "true" }, "chime", "Chime"],
+    [
+      "the old switch, on",
+      { [OLD_KEY]: "true" },
+      "alarm_clock",
+      "Classic alarm clock",
+    ],
     [
       "an alarm chosen after turning the old switch off",
       { [OLD_KEY]: "false", [ALARM_KEY]: "bell" },
@@ -206,7 +241,7 @@ describe("alarm (T-6.15)", () => {
     expect(isDisabled(playButton(shell))).toBe(false);
     playButton(shell).click();
     await settle();
-    expect(tauri.argsOf("playalarm")).toEqual([{ alarm: "chime" }]);
+    expect(tauri.argsOf("playalarm")).toEqual([{ alarm: "alarm_clock" }]);
 
     await choose(alarmSelect(shell), /^digital$/i);
     const before = tauri.count("playalarm");

@@ -11,7 +11,7 @@
 // (t3-1-permissions.spec.ts: no `notification:*` permission).
 //
 //  - NS-1 on startup, the app sends the notifications' texts in its
-//    language, with `{app}` kept for Rust, and the alarm "chime" by default
+//    language, with `{app}` kept for Rust, and the alarm "alarm_clock" by default
 //      the_app_sends_the_notification_texts_in_english_with_the_default_alarm_when_it_starts
 //  - NS-2 when the language changes, it sends them again in the new language
 //      the_app_sends_the_notification_texts_again_in_spanish_when_the_language_changes
@@ -173,7 +173,7 @@ describe("notifications (T-3.12)", () => {
 
     const first = await nextSent(0, "set_notification_texts on startup");
     expectTexts(first.texts, "en");
-    expect(first.alarm, "the default alarm").toBe("chime");
+    expect(first.alarm, "the default alarm").toBe("alarm_clock");
   });
 
   it("the_app_sends_the_notification_texts_again_in_spanish_when_the_language_changes", async () => {
@@ -192,7 +192,7 @@ describe("notifications (T-3.12)", () => {
       "set_notification_texts again after the language changed",
     );
     expectTexts(again.texts, "es");
-    expect(again.alarm, "the alarm hasn't changed").toBe("chime");
+    expect(again.alarm, "the alarm hasn't changed").toBe("alarm_clock");
   });
 
   it("the_app_keeps_working_when_the_notification_texts_are_refused", async () => {
