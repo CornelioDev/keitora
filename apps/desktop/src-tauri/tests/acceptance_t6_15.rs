@@ -182,8 +182,10 @@ fn read_wav(bytes: &[u8]) -> Wav {
             .max()
             .and_then(|peak| peak.checked_mul(256))
     } else {
-        data.chunks_exact(2)
-            .map(|sample| u32::from(i16::from_le_bytes(bytes_at(sample, 0)).unsigned_abs()))
+        data.as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&sample| u32::from(i16::from_le_bytes(sample).unsigned_abs()))
             .max()
     };
     Wav {
@@ -202,7 +204,7 @@ fn read_wav(bytes: &[u8]) -> Wav {
 
 #[test]
 fn the_alarms_are_none_and_four_sounds_and_chime_is_the_default() {
-    let all: Vec<Alarm> = Alarm::ALL.iter().copied().collect();
+    let all: Vec<Alarm> = Alarm::ALL.to_vec();
     assert_eq!(all, NAMES.map(|(_, alarm)| alarm));
     assert_eq!(Alarm::default(), Alarm::Chime);
     for (name, alarm) in NAMES {
