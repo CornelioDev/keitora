@@ -212,6 +212,7 @@ fn bindings_builder<R: Runtime>() -> tauri_specta::Builder<R> {
             commands::get_settings,
             commands::update_settings,
             commands::list_installed_apps,
+            commands::list_apps_to_close,
             commands::get_history,
             commands::get_block_events,
             commands::get_extension_status,

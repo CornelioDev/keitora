@@ -46,6 +46,11 @@ export const commands = {
 	updateSettings: (settings: Settings_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<null>("update_settings", { settings }, options),
 	/** One page of the applications the picker offers. */
 	listInstalledApps: (page: PageRequest, options?: InvokeOptions) => __TAURI_INVOKE<Page_Serialize<InstalledApp_Serialize>>("list_installed_apps", { page }, options),
+	/**
+	 * The names of the open programs a session with the blocklist would close
+	 * at once, to warn the user before it starts. Asking closes nothing.
+	 */
+	listAppsToClose: (blocklistId: string, options?: InvokeOptions) => __TAURI_INVOKE<string[]>("list_apps_to_close", { blocklistId }, options),
 	/** One page of the finished sessions in `range`, newest first. */
 	getHistory: (range: HistoryRange, page: PageRequest, options?: InvokeOptions) => __TAURI_INVOKE<Page_Serialize<HistoryEntry>>("get_history", { range, page }, options),
 	/** One page of the sites and applications that were blocked, newest first. */
