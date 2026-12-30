@@ -15,7 +15,7 @@
 //! right type but outside its range is [`ProtocolError::Validation`].
 
 use keitora_core::engine::{LockKind, PomodoroPreset, PresetField};
-use keitora_core::model::Blocklist;
+use keitora_core::model::{Blocklist, SitePattern};
 use serde::Deserialize;
 
 use crate::error::{LockReason, ProtocolError, ValidationKind};
@@ -23,7 +23,7 @@ use crate::message::{Event, Request, Response};
 use crate::types::{
     BlockEvent, BlocklistSummary, BrowserStatus, HistoryEntry, HistoryRange, InstalledApp,
     MAX_STOP_TEXT_BYTES, Outcome, PageRequest, SessionState, Settings, ValidatedBlocklist,
-    check_blocklist_id,
+    check_bare_host, check_blocklist_id,
 };
 
 /// Reads `text` as a `T`; any failure is `Malformed`, and the parser's message
@@ -141,6 +141,12 @@ struct UpsertBlocklist {
 }
 
 #[derive(Deserialize)]
+struct AddSite {
+    blocklist_id: String,
+    site: SitePattern,
+}
+
+#[derive(Deserialize)]
 struct UpdateSettings {
     settings: RawSettings,
 }
@@ -196,6 +202,15 @@ pub(crate) fn request(text: &str) -> Result<Request, ProtocolError> {
         "upsert_blocklist" => Request::UpsertBlocklist {
             blocklist: blocklist(parse::<UpsertBlocklist>(text)?.blocklist)?,
         },
+        "add_site" => {
+            let raw: AddSite = parse(text)?;
+            let blocklist_id = blocklist_id(raw.blocklist_id, "blocklist_id")?;
+            check_bare_host(&raw.site).map_err(|kind| ProtocolError::validation("site", kind))?;
+            Request::AddSite {
+                blocklist_id,
+                site: raw.site,
+            }
+        }
         "delete_blocklist" => Request::DeleteBlocklist {
             id: blocklist_id(parse::<WithId>(text)?.id, "id")?,
         },
@@ -244,6 +259,11 @@ struct WithSettings {
 #[derive(Deserialize)]
 struct WithBlocklist {
     blocklist: Blocklist,
+}
+
+#[derive(Deserialize)]
+struct SiteAdded {
+    already_blocked: bool,
 }
 
 #[derive(Deserialize)]
@@ -320,6 +340,9 @@ pub(crate) fn response(text: &str) -> Result<Response, ProtocolError> {
         }
         "blocklist" => Response::Blocklist {
             blocklist: blocklist(parse::<WithBlocklist>(text)?.blocklist)?,
+        },
+        "site_added" => Response::SiteAdded {
+            already_blocked: parse::<SiteAdded>(text)?.already_blocked,
         },
         "settings" => Response::Settings {
             settings: settings(&parse::<WithSettings>(text)?.settings)?,

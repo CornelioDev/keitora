@@ -54,7 +54,7 @@ pub use message::{Envelope, Event, Message, PROTOCOL_VERSION, Request, Response}
 pub use types::{
     BlockEvent, BlocklistSummary, Browser, BrowserStatus, ExtensionState, HistoryEntry,
     HistoryRange, InstalledApp, MAX_PAGE_LIMIT, MAX_STOP_TEXT_BYTES, MessageId, Outcome,
-    PageRequest, Phase, SessionState, Settings, TargetKind, ValidatedBlocklist,
+    PageRequest, Phase, SessionState, Settings, TargetKind, ValidatedBlocklist, check_bare_host,
 };
 
 #[cfg(test)]
