@@ -9,6 +9,13 @@
   --background: #fafaf9;
   --foreground: #18181b;
   --muted-foreground: #71717a;
+  --card: #ffffff;
+  --border: #e4e4e7;
+  --primary: #e5484d;
+  --radius: 0.75rem;
+
+  /* Text on --primary, dark in both themes (docs/ui-stack.md). */
+  --primary-foreground: #18181b;
 
   color-scheme: light dark;
 }
@@ -18,6 +25,9 @@
     --background: #0c0c0e;
     --foreground: #f4f4f5;
     --muted-foreground: #a1a1aa;
+    --card: #16161a;
+    --border: #27272a;
+    --primary: #f2555a;
   }
 }
 
@@ -100,4 +110,70 @@ h1 {
 
 .message {
   margin: 0;
+}
+
+.add-site {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  width: 100%;
+  margin-top: 0.5rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--border);
+}
+
+h2 {
+  margin: 0;
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+/* A host can be up to 253 characters long, with nowhere to break it. */
+.site {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.controls {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+label {
+  color: var(--muted-foreground);
+  text-align: start;
+}
+
+/* 36 px high: WCAG 2.2 AA asks for 24 px at least. */
+select,
+button {
+  width: 100%;
+  min-height: 2.25rem;
+  padding: 0.25rem 0.75rem;
+  border: 1px solid var(--muted-foreground);
+  /* The desktop app's radius for controls, --radius minus 4 px. */
+  border-radius: calc(var(--radius) - 0.25rem);
+  background: var(--card);
+  color: var(--foreground);
+  font: inherit;
+}
+
+button {
+  border-color: transparent;
+  background: var(--primary);
+  color: var(--primary-foreground);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+select:focus-visible,
+button:focus-visible {
+  outline: 2px solid var(--foreground);
+  outline-offset: 2px;
 }

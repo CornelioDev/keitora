@@ -2,8 +2,8 @@
 
 // The `keitora:session` contract between the popup and the service worker
 // (T-6.16). The popup asks with `{ type: "keitora:session" }` and the worker
-// answers `{ type, status, session? }`; the worker never pushes it. The popup
-// asks for nothing else, so nothing here can change a session.
+// answers `{ type, status, session? }`; the worker never pushes it. Nothing
+// here can change a session.
 //
 // The popup treats the answer as untrusted, like the block page its state
 // (src/block-page/block-state.ts): it reads it field by field.
