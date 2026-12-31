@@ -18,6 +18,21 @@ describe("siteOf", () => {
     );
   });
 
+  it("keeps www. before a category under a country code", () => {
+    const shared =
+      "edu.au gouv.fr go.jp gub.uy mil.br net.au nom.br or.at govt.nz gv.at";
+
+    for (const domain of shared.split(" ")) {
+      expect(siteOf(`https://www.${domain}/`, BLOCK_PAGE)).toBe(
+        `www.${domain}`,
+      );
+    }
+  });
+
+  it("drops www. before a short name that is no category", () => {
+    expect(siteOf("https://www.bbc.uk/", BLOCK_PAGE)).toBe("bbc.uk");
+  });
+
   it("names no site for a host that DNS couldn't hold or that has no name", () => {
     const long = `${"a.".repeat(130)}example`;
 

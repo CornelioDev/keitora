@@ -90,7 +90,7 @@ Both say what the worker hears now, not what the rules do: with the host lost th
 
 ### Adding a site from the extension
 
-Below the session, the popup offers to add the site of the active tab to a blocklist (T-6.17, [ADR-0043](adr/0043-add-a-site-from-the-extension.md)). It takes the host from `chrome.tabs.query`, without the port, trailing dots or a leading `www.`; on the block page, it is the blocked site. It needs no new browser permission.
+Below the session, the popup offers to add the site of the active tab to a blocklist (T-6.17, [ADR-0043](adr/0043-add-a-site-from-the-extension.md)). It takes the host from `chrome.tabs.query`, without the port, trailing dots or a leading `www.`; the `www.` stays before a domain others have their sites under, such as `www.gov.uk`. On the block page, it is the blocked site. It needs no new browser permission.
 
 - **Messages.** `{ type: "keitora:blocklists" }` gets `{ type, lists }`, every list's id and name, or `null` if any page of them can't be read. `{ type: "keitora:check-site", blocklistId, site }` and `{ type: "keitora:add-site", blocklistId, site }` get `{ type, result }`: `can_add` (a check) or `added` (an addition), `already`, `excepted`, `full`, `strict`, `not_found`, `invalid` or `failed`.
 - **Who may ask.** Only the popup, by its exact path. The block page, which any site can frame, gets no answer and causes no request.
