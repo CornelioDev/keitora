@@ -17,6 +17,8 @@
 //    and once a day, with no identifier, cookie or referrer
 //      answering_yes_asks_github_at_once_with_nothing_about_the_user
 //      it_asks_again_on_each_start_and_once_a_day
+//      a_failed_check_is_retried_with_a_growing_delay_until_one_succeeds
+//      turning_the_check_off_cancels_a_pending_retry
 //  - U4 a newer version, pre-releases included, is named, saying to update
 //    both the app and the extension
 //      the_notice_names_the_newest_newer_version
@@ -101,7 +103,8 @@ const SETTINGS_PAGE = NAV_ITEMS[3];
 const KEY = "keitora.updateCheck";
 const RELEASES_API =
   "https://api.github.com/repos/CornelioDev/keitora/releases";
-const HOUR = 60 * 60 * 1000;
+const MINUTE = 60 * 1000;
+const HOUR = 60 * MINUTE;
 
 const TEXTS = {
   en: {
@@ -395,6 +398,80 @@ describe("the request (T-6.20)", () => {
 
     await restart();
     expect(fetchSpy, "when the app starts").toHaveBeenCalledTimes(4);
+  });
+});
+
+describe("a failed check (T-6.20)", () => {
+  beforeEach(() => {
+    useFakeClock();
+    localStorage.setItem(KEY, "on");
+  });
+
+  it.each([
+    ["no connection", null, 0],
+    ["an error status", [], 503],
+    ["an unexpected answer", "<html>Sign in to the Wi-Fi</html>", 200],
+  ])(
+    "a_failed_check_is_retried_with_a_growing_delay_until_one_succeeds: %s",
+    async (_, body, status) => {
+      const fail = () => {
+        if (body === null) {
+          fetchSpy.mockRejectedValue(new TypeError("Failed to fetch"));
+        } else {
+          answer(body, status);
+        }
+      };
+      fail();
+      await start();
+      let requests = 1;
+      expect(fetchSpy).toHaveBeenCalledTimes(requests);
+
+      // Where the clock is, past the last request.
+      let past = 0;
+      /** The next request comes `minutes` after the last one, not before. */
+      const nextAfter = async (minutes: number): Promise<void> => {
+        await passTime((minutes - 1) * MINUTE - past);
+        expect(fetchSpy, `not before ${minutes} min`).toHaveBeenCalledTimes(
+          requests,
+        );
+        await passTime(2 * MINUTE);
+        requests += 1;
+        past = MINUTE;
+        expect(fetchSpy, `after ${minutes} min`).toHaveBeenCalledTimes(
+          requests,
+        );
+      };
+
+      // Doubling from 5 minutes, and never more than a day.
+      for (const minutes of [5, 10, 20, 40, 80, 160, 320, 640, 1280]) {
+        await nextAfter(minutes);
+      }
+      await nextAfter(24 * 60);
+      expect(notice(), "failures show nothing").toHaveLength(0);
+      expect(document.querySelector('[role="alert"]')).toBeNull();
+
+      answer([release("v0.2.0")]);
+      await nextAfter(24 * 60);
+      expect(notice()).toHaveLength(1);
+
+      // A success goes back to once a day, and the delays start over.
+      fail();
+      await nextAfter(24 * 60);
+      await nextAfter(5);
+    },
+  );
+
+  it("turning_the_check_off_cancels_a_pending_retry", async () => {
+    fetchSpy.mockRejectedValue(new TypeError("Failed to fetch"));
+    const shell = await start();
+    await goTo(shell, SETTINGS_PAGE);
+    await quiet();
+
+    settingSwitch(shell).click();
+    await quiet();
+    await passTime(72 * HOUR);
+
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
   });
 });
 

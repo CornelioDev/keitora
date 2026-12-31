@@ -32,8 +32,8 @@
 //      tauri_is_not_exposed_as_a_global_and_keeps_its_csp_hashes
 //
 // Amended in T-6.20 (opt-in notice of new versions): the webview asks GitHub
-// for the published releases, so `connect-src` gains `https://api.github.com`
-// and nothing else, and reads the app's version with
+// for the published releases, so `connect-src` gains the address of the
+// releases list, path included, and nothing else, and reads the app's version with
 // `core:app:allow-version`, the one permission added.
 //      the_app_may_read_its_version_and_nothing_else_of_the_app_plugin
 
@@ -68,7 +68,8 @@ const EVENT_PERMISSIONS = [
 const APP_PERMISSIONS = ["core:app:allow-version"];
 
 /** T-6.20: the one destination on the network, for `connect-src` only. */
-const GITHUB_API = "https://api.github.com";
+const GITHUB_RELEASES =
+  "https://api.github.com/repos/CornelioDev/keitora/releases";
 
 /** The IPC commands of T-3.1 (one per request of the protocol). */
 const COMMANDS = [
@@ -252,8 +253,8 @@ describe("Tauri permissions and CSP (T-3.1)", () => {
     expect(directives.get("default-src")).toEqual(["'self'"]);
     expect(
       [...(directives.get("connect-src") ?? [])].sort(),
-      "connections go to Tauri's IPC and GitHub's API, nowhere else",
-    ).toEqual(["'self'", "http://ipc.localhost", GITHUB_API, "ipc:"]);
+      "connections go to Tauri's IPC and the releases list, nowhere else",
+    ).toEqual(["'self'", "http://ipc.localhost", GITHUB_RELEASES, "ipc:"]);
     expect(directives.get("object-src")).toEqual(["'none'"]);
     expect(directives.get("base-uri")).toEqual(["'none'"]);
     expect(directives.get("form-action")).toEqual(["'none'"]);
@@ -273,7 +274,7 @@ describe("Tauri permissions and CSP (T-3.1)", () => {
         expect(
           /^(https?|wss?):(\/\/)?/i.test(source) &&
             source !== "http://ipc.localhost" &&
-            !(name === "connect-src" && source === GITHUB_API),
+            !(name === "connect-src" && source === GITHUB_RELEASES),
           `${name} ${source}: the app loads nothing else from the network`,
         ).toBe(false);
       }
