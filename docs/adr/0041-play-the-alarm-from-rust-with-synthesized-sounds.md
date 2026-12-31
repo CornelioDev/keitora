@@ -11,7 +11,7 @@ T-6.15 asks for an alarm of Keitora's own, chosen among several and played on re
 
 ## Decision
 
-- **Rust plays the alarm.** The event subscription, which already shows the notifications, plays it when a phase or a completed session ends. It does so before it shows the notification, which is now always silent.
+- **Rust plays the alarm.** The event subscription, which already shows the notifications, plays it when a phase or a completed session ends. It asks for it before it shows the notification, which is now always silent.
 - **With `PlaySoundW`**, wrapped by `keitora_sys::sound::play`: from memory, without waiting for the end, and never with Windows' default sound instead. A new sound replaces the one playing. One that can't be played, such as with no audio device, is dropped without an error.
 - **The file's sizes are checked first.** `PlaySoundW` takes no length: it trusts the sizes written in the file and would read past its end. `play` refuses anything but a complete PCM WAV file, and takes a `&'static [u8]` because Windows goes on reading it after the call.
 - **The interface sends only a name**: `none`, `alarm_clock`, `alarm_clock_double`, `alarm_clock_soft`, `chime`, `bell`, `marimba` or `digital`, in `set_notification_texts` and in the new local command `play_alarm`. The capability and the Content Security Policy don't change.
