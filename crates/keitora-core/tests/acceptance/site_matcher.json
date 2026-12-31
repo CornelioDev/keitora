@@ -3,8 +3,9 @@
   "semantics": [
     "The input is a URL as a browser reports it, parsed as the WHATWG URL Standard says (JavaScript's URL, Rust's url crate). Input that doesn't parse, or whose scheme isn't http or https, is never blocked: it isn't a website.",
     "A URL is blocked when at least one target of kind \"site\" matches it and no exception matches it. Exceptions always take precedence, and on their own never block. Targets of other kinds are ignored.",
-    "Targets and exceptions are patterns with the same meaning: an optional \"*.\" prefix, a host, and an optional path that starts with \"/\". The host is a domain or an IP address; an IPv6 address is written in brackets, as in a URL ([::1]).",
+    "Targets and exceptions are patterns with the same meaning, except for a leading www. (below): an optional \"*.\" prefix, a host, and an optional path that starts with \"/\". The host is a domain or an IP address; an IPv6 address is written in brackets, as in a URL ([::1]).",
     "Domain: compared after IDNA processing (UTS #46, as WHATWG does for hosts), so letter case, Unicode or punycode (xn--) form and full-width characters make no difference. Every trailing dot of the URL's host is ignored (security review L-1), and so is one trailing dot of a pattern. A pattern covers its domain and every subdomain of it, by whole labels: reddit.com covers old.reddit.com, but not notreddit.com or reddit.com.evil.com (decided by the maintainer, 2026-11-03).",
+    "Leading www. of a target: a target whose host is \"www.\" and a name with at least one dot also covers that name exactly, with the target's path if it has one, and none of the name's other subdomains: www.reddit.com covers reddit.com, but not old.reddit.com. Only one \"www.\" is taken off: www.www.x.example covers www.x.example, not x.example; and www.example doesn't cover example. An exception is literal: www.reddit.com exempts www.reddit.com and its subdomains, never reddit.com (decided by the maintainer, 2026-12-31).",
     "Wildcard: *.reddit.com means the same as reddit.com; it covers the root domain too (decided by the maintainer, 2026-11-03).",
     "IP address: covers only itself, never subdomains, in any form WHATWG accepts (2130706433 and 0x7f.1 are 127.0.0.1). An IPv4-mapped IPv6 address (::ffff:127.0.0.1, also written ::ffff:7f00:1) is the same host as the IPv4 address, in URLs and in patterns (security review L-2).",
     "Path: the URL's path, after WHATWG resolves . and .. segments, must equal the pattern's path or continue it after a \"/\". Both are compared with percent-encoded unreserved characters (A-Z a-z 0-9 - . _ ~) decoded, and without regard to ASCII letter case. A trailing \"/\" in the pattern is ignored. The query and the fragment are never looked at. youtube.com/shorts covers /shorts, /shorts/ and /shorts/abc, not /shortsfoo.",
@@ -58,18 +59,314 @@
       "blocked": false
     },
     {
-      "name": "www_subdomain_does_not_block_the_bare_domain",
-      "note": "Follows from the subdomain rule: reddit.com is not a subdomain of www.reddit.com.",
+      "name": "www_target_blocks_the_bare_domain",
+      "note": "Decided by the maintainer on 2026-12-31: a target www.x also covers x itself, or leaving out the www. would get around it. Until then this case expected the opposite.",
       "targets": [{ "kind": "site", "pattern": "www.reddit.com" }],
       "exceptions": [],
       "url": "https://reddit.com/",
-      "blocked": false
+      "blocked": true
     },
     {
       "name": "www_subdomain_blocks_itself",
       "targets": [{ "kind": "site", "pattern": "www.reddit.com" }],
       "exceptions": [],
       "url": "https://www.reddit.com/r/rust",
+      "blocked": true
+    },
+    {
+      "name": "www_target_blocks_every_path_of_the_bare_domain",
+      "targets": [{ "kind": "site", "pattern": "www.reddit.com" }],
+      "exceptions": [],
+      "url": "https://reddit.com/r/rust?sort=new#top",
+      "blocked": true
+    },
+    {
+      "name": "www_target_still_blocks_its_own_subdomains",
+      "targets": [{ "kind": "site", "pattern": "www.reddit.com" }],
+      "exceptions": [],
+      "url": "https://a.www.reddit.com/",
+      "blocked": true
+    },
+    {
+      "name": "www_target_does_not_block_a_sibling_subdomain",
+      "note": "The bare domain is covered exactly, not with its subdomains.",
+      "targets": [{ "kind": "site", "pattern": "www.reddit.com" }],
+      "exceptions": [],
+      "url": "https://old.reddit.com/",
+      "blocked": false
+    },
+    {
+      "name": "www_target_does_not_block_a_nested_sibling_subdomain",
+      "targets": [{ "kind": "site", "pattern": "www.reddit.com" }],
+      "exceptions": [],
+      "url": "https://a.b.reddit.com/",
+      "blocked": false
+    },
+    {
+      "name": "www_target_does_not_block_a_longer_name_ending_in_the_bare_domain",
+      "targets": [{ "kind": "site", "pattern": "www.reddit.com" }],
+      "exceptions": [],
+      "url": "https://notreddit.com/",
+      "blocked": false
+    },
+    {
+      "name": "www_target_does_not_block_a_domain_the_bare_domain_is_a_prefix_of",
+      "targets": [{ "kind": "site", "pattern": "www.reddit.com" }],
+      "exceptions": [],
+      "url": "https://reddit.com.evil.com/",
+      "blocked": false
+    },
+    {
+      "name": "www_target_blocks_the_bare_domain_on_any_port",
+      "targets": [{ "kind": "site", "pattern": "www.reddit.com" }],
+      "exceptions": [],
+      "url": "http://reddit.com:8080/",
+      "blocked": true
+    },
+    {
+      "name": "www_target_blocks_the_bare_domain_behind_user_info",
+      "targets": [{ "kind": "site", "pattern": "www.reddit.com" }],
+      "exceptions": [],
+      "url": "https://old.reddit.com@reddit.com/",
+      "blocked": true
+    },
+    {
+      "name": "www_target_blocks_the_bare_domain_with_a_trailing_dot",
+      "targets": [{ "kind": "site", "pattern": "www.reddit.com" }],
+      "exceptions": [],
+      "url": "https://reddit.com./",
+      "blocked": true
+    },
+    {
+      "name": "www_target_with_a_trailing_dot_blocks_the_bare_domain",
+      "targets": [{ "kind": "site", "pattern": "www.reddit.com." }],
+      "exceptions": [],
+      "url": "https://reddit.com/",
+      "blocked": true
+    },
+    {
+      "name": "www_target_in_upper_case_blocks_the_bare_domain",
+      "targets": [{ "kind": "site", "pattern": "WWW.Reddit.COM" }],
+      "exceptions": [],
+      "url": "https://reddit.com/",
+      "blocked": true
+    },
+    {
+      "name": "www_target_with_a_unicode_name_blocks_the_bare_domain",
+      "targets": [{ "kind": "site", "pattern": "www.bücher.de" }],
+      "exceptions": [],
+      "url": "https://xn--bcher-kva.de/",
+      "blocked": true
+    },
+    {
+      "name": "www_target_blocks_a_bare_domain_of_three_labels",
+      "targets": [{ "kind": "site", "pattern": "www.reddit.com" }, { "kind": "site", "pattern": "www.bbc.co.uk" }],
+      "exceptions": [],
+      "url": "https://bbc.co.uk/",
+      "blocked": true
+    },
+    {
+      "name": "www_target_does_not_block_a_sibling_as_long_as_another_bare_domain",
+      "note": "old.reddit.com has as many labels as bbc.co.uk.",
+      "targets": [{ "kind": "site", "pattern": "www.reddit.com" }, { "kind": "site", "pattern": "www.bbc.co.uk" }],
+      "exceptions": [],
+      "url": "https://old.reddit.com/",
+      "blocked": false
+    },
+    {
+      "name": "www2_target_does_not_block_the_bare_domain",
+      "note": "Only the label www is special.",
+      "targets": [{ "kind": "site", "pattern": "www2.reddit.com" }],
+      "exceptions": [],
+      "url": "https://reddit.com/",
+      "blocked": false
+    },
+    {
+      "name": "double_www_target_blocks_the_name_with_one_www",
+      "note": "Only one www. is taken off.",
+      "targets": [{ "kind": "site", "pattern": "www.www.x.example" }],
+      "exceptions": [],
+      "url": "https://www.x.example/",
+      "blocked": true
+    },
+    {
+      "name": "double_www_target_does_not_block_the_bare_domain",
+      "note": "Only one www. is taken off.",
+      "targets": [{ "kind": "site", "pattern": "www.www.x.example" }],
+      "exceptions": [],
+      "url": "https://x.example/",
+      "blocked": false
+    },
+    {
+      "name": "www_target_before_a_single_label_does_not_block_that_label",
+      "note": "The rest must have a dot: www.com must not reach com.",
+      "targets": [{ "kind": "site", "pattern": "www.example" }],
+      "exceptions": [],
+      "url": "https://example/",
+      "blocked": false
+    },
+    {
+      "name": "www_target_before_a_single_label_blocks_itself",
+      "targets": [{ "kind": "site", "pattern": "www.example" }],
+      "exceptions": [],
+      "url": "https://www.example/",
+      "blocked": true
+    },
+    {
+      "name": "wildcard_www_target_blocks_the_bare_domain",
+      "note": "*.www.x means the same as www.x, as *.x means the same as x.",
+      "targets": [{ "kind": "site", "pattern": "*.www.reddit.com" }],
+      "exceptions": [],
+      "url": "https://reddit.com/",
+      "blocked": true
+    },
+    {
+      "name": "wildcard_www_target_does_not_block_a_sibling_subdomain",
+      "targets": [{ "kind": "site", "pattern": "*.www.reddit.com" }],
+      "exceptions": [],
+      "url": "https://old.reddit.com/",
+      "blocked": false
+    },
+    {
+      "name": "www_target_with_a_path_blocks_that_path_on_the_bare_domain",
+      "targets": [{ "kind": "site", "pattern": "www.youtube.com/shorts" }],
+      "exceptions": [],
+      "url": "https://youtube.com/shorts/abc",
+      "blocked": true
+    },
+    {
+      "name": "www_target_with_a_path_blocks_that_path_on_itself",
+      "targets": [{ "kind": "site", "pattern": "www.youtube.com/shorts" }],
+      "exceptions": [],
+      "url": "https://www.youtube.com/shorts/abc",
+      "blocked": true
+    },
+    {
+      "name": "www_target_with_a_path_does_not_block_another_path_of_the_bare_domain",
+      "targets": [{ "kind": "site", "pattern": "www.youtube.com/shorts" }],
+      "exceptions": [],
+      "url": "https://youtube.com/watch?v=abc",
+      "blocked": false
+    },
+    {
+      "name": "www_target_with_a_path_does_not_block_that_path_on_a_sibling_subdomain",
+      "targets": [{ "kind": "site", "pattern": "www.youtube.com/shorts" }],
+      "exceptions": [],
+      "url": "https://m.youtube.com/shorts/abc",
+      "blocked": false
+    },
+    {
+      "name": "www_target_with_a_path_blocks_a_lenient_reading_on_the_bare_domain",
+      "targets": [{ "kind": "site", "pattern": "www.youtube.com/shorts" }],
+      "exceptions": [],
+      "url": "https://youtube.com//shorts%2Fabc",
+      "blocked": true
+    },
+    {
+      "name": "www_target_with_a_path_does_not_block_a_lenient_reading_on_a_sibling_subdomain",
+      "targets": [{ "kind": "site", "pattern": "www.youtube.com/shorts" }],
+      "exceptions": [],
+      "url": "https://m.youtube.com//shorts%2Fabc",
+      "blocked": false
+    },
+    {
+      "name": "www_target_with_only_a_slash_blocks_the_whole_bare_domain",
+      "targets": [{ "kind": "site", "pattern": "www.reddit.com/" }],
+      "exceptions": [],
+      "url": "https://reddit.com/r/rust",
+      "blocked": true
+    },
+    {
+      "name": "www_target_next_to_a_path_target_blocks_the_whole_bare_domain",
+      "targets": [{ "kind": "site", "pattern": "www.reddit.com" }, { "kind": "site", "pattern": "reddit.com/r/rust" }],
+      "exceptions": [],
+      "url": "https://reddit.com/r/vue",
+      "blocked": true
+    },
+    {
+      "name": "path_target_next_to_a_www_target_still_blocks_its_path_on_subdomains",
+      "targets": [{ "kind": "site", "pattern": "www.reddit.com" }, { "kind": "site", "pattern": "reddit.com/r/rust" }],
+      "exceptions": [],
+      "url": "https://old.reddit.com/r/rust",
+      "blocked": true
+    },
+    {
+      "name": "path_target_next_to_a_www_target_does_not_block_the_rest_of_a_subdomain",
+      "targets": [{ "kind": "site", "pattern": "www.reddit.com" }, { "kind": "site", "pattern": "reddit.com/r/rust" }],
+      "exceptions": [],
+      "url": "https://old.reddit.com/r/vue",
+      "blocked": false
+    },
+    {
+      "name": "domain_target_next_to_its_www_target_still_blocks_every_subdomain",
+      "targets": [{ "kind": "site", "pattern": "www.reddit.com" }, { "kind": "site", "pattern": "reddit.com" }],
+      "exceptions": [],
+      "url": "https://old.reddit.com/",
+      "blocked": true
+    },
+    {
+      "name": "www_exception_exempts_itself",
+      "targets": [{ "kind": "site", "pattern": "reddit.com" }],
+      "exceptions": ["www.reddit.com"],
+      "url": "https://www.reddit.com/",
+      "blocked": false
+    },
+    {
+      "name": "www_exception_does_not_exempt_the_bare_domain",
+      "note": "Decided by the maintainer on 2026-12-31: exceptions are literal; only a target covers the bare domain.",
+      "targets": [{ "kind": "site", "pattern": "reddit.com" }],
+      "exceptions": ["www.reddit.com"],
+      "url": "https://reddit.com/",
+      "blocked": true
+    },
+    {
+      "name": "www_exception_exempts_the_same_www_target",
+      "targets": [{ "kind": "site", "pattern": "www.reddit.com" }],
+      "exceptions": ["www.reddit.com"],
+      "url": "https://www.reddit.com/",
+      "blocked": false
+    },
+    {
+      "name": "www_exception_does_not_exempt_the_bare_domain_of_the_same_www_target",
+      "note": "Decided by the maintainer on 2026-12-31: exceptions are literal; only a target covers the bare domain.",
+      "targets": [{ "kind": "site", "pattern": "www.reddit.com" }],
+      "exceptions": ["www.reddit.com"],
+      "url": "https://reddit.com/",
+      "blocked": true
+    },
+    {
+      "name": "www_exception_with_a_path_does_not_exempt_the_bare_domain",
+      "targets": [{ "kind": "site", "pattern": "www.reddit.com" }],
+      "exceptions": ["www.reddit.com/r/rust"],
+      "url": "https://reddit.com/r/rust",
+      "blocked": true
+    },
+    {
+      "name": "bare_domain_exception_exempts_the_bare_domain_of_a_www_target",
+      "targets": [{ "kind": "site", "pattern": "www.reddit.com" }],
+      "exceptions": ["reddit.com"],
+      "url": "https://reddit.com/",
+      "blocked": false
+    },
+    {
+      "name": "bare_domain_exception_exempts_a_www_target",
+      "targets": [{ "kind": "site", "pattern": "www.reddit.com" }],
+      "exceptions": ["reddit.com"],
+      "url": "https://www.reddit.com/",
+      "blocked": false
+    },
+    {
+      "name": "bare_domain_exception_with_a_path_exempts_that_path_of_a_www_target",
+      "targets": [{ "kind": "site", "pattern": "www.reddit.com" }],
+      "exceptions": ["reddit.com/r/rust"],
+      "url": "https://reddit.com/r/rust/new",
+      "blocked": false
+    },
+    {
+      "name": "bare_domain_exception_with_a_path_leaves_the_rest_of_a_www_target_blocked",
+      "targets": [{ "kind": "site", "pattern": "www.reddit.com" }],
+      "exceptions": ["reddit.com/r/rust"],
+      "url": "https://reddit.com/r/vue",
       "blocked": true
     },
     {
