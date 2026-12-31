@@ -10,17 +10,17 @@
 //!   whether it gets a [`Notice`]. It never calls the operating system, so it
 //!   is tested on its own.
 //! - **Its words.** Rust has no translations, so the interface sends every
-//!   text, and the "Sound on phase change" switch, with the local command
+//!   text, and the alarm chosen in Settings, with the local command
 //!   [`set_notification_texts`] when it starts, when its language changes and
-//!   when the switch changes. Until then nothing notifies.
+//!   when the alarm changes. Until then nothing notifies.
 //! - **How.** [`show`] hands a notice to `tauri-plugin-notification`'s Rust
 //!   API. The interface gets no `notification:*` permission, so it can't
 //!   show a toast of its own.
-//! - **Sound.** The plugin passes a sound name to `notify-rust`, which turns
-//!   it into a `tauri-winrt-notification` sound: the name `"Default"` is
-//!   `Sound::Default`, which writes no `<audio>` element in the toast's XML,
-//!   so Windows plays its default notification sound; no name is no sound,
-//!   which writes `<audio silent="true"/>`. Checked in notify-rust 4.19
+//! - **Sound.** A notice carries the alarm that goes with it
+//!   (`crate::alarm`), which the event subscription plays itself, so that it
+//!   sounds even if Windows doesn't show the toast. The toast is always
+//!   silent: with no sound name, `notify-rust` writes
+//!   `<audio silent="true"/>` in its XML. Checked in notify-rust 4.19
 //!   (`windows.rs`, `build_toast`) and tauri-winrt-notification 0.8
 //!   (`Toast::create_template`'s "audio" part).
 
@@ -36,6 +36,7 @@ use specta::Type;
 use tauri::{AppHandle, Manager as _, Runtime, State};
 use tauri_plugin_notification::NotificationExt as _;
 
+use crate::alarm::Alarm;
 use crate::client::Client;
 use crate::error::CommandError;
 use crate::tray::{check_text, is_invisible_format, refused};
@@ -69,10 +70,6 @@ const QUIET: Duration = Duration::from_secs(30);
 /// The most programs muted at once. A block of a new program while this
 /// many are muted shows nothing, which keeps the memory bounded.
 const MUTED_MAX: usize = 64;
-
-/// The sound name that asks for Windows' default notification sound (see
-/// the module's documentation).
-const DEFAULT_SOUND: &str = "Default";
 
 // A shortened name keeps at least its first 8 characters, each at most two
 // UTF-16 units, and the ellipsis.
@@ -201,8 +198,8 @@ pub struct Notice {
     pub title: String,
     /// Its text.
     pub body: String,
-    /// Whether it plays Windows' default notification sound.
-    pub sound: bool,
+    /// The alarm that sounds with it.
+    pub alarm: Alarm,
 }
 
 /// Decides which of the service's events notify. It calls nothing of the
@@ -224,8 +221,8 @@ pub struct Notice {
 pub struct Notifier {
     /// The texts the interface sent last, once checked.
     texts: Option<NotificationTexts>,
-    /// Whether phase and completion notices play a sound.
-    sound: bool,
+    /// The alarm of phase and completion notices.
+    alarm: Alarm,
     /// The phase of the latest state; `None` until one is seen.
     phase: Option<Phase>,
     /// Counts the calls to `forget_state`, so that the answer to a
@@ -243,21 +240,21 @@ impl Notifier {
     }
 
     /// Checks `texts` as `set_notification_texts` does; on success uses them
-    /// and `sound` from now on.
+    /// and `alarm` from now on.
     ///
     /// # Errors
     ///
     /// The protocol's `validation` error for the first text that fails (see
-    /// [`NotificationTexts`]); the texts and the sound in use stay as they
+    /// [`NotificationTexts`]); the texts and the alarm in use stay as they
     /// were.
     pub fn set_texts(
         &mut self,
         texts: NotificationTexts,
-        sound: bool,
+        alarm: Alarm,
     ) -> Result<(), ProtocolError> {
         texts.validate()?;
         self.texts = Some(texts);
-        self.sound = sound;
+        self.alarm = alarm;
         Ok(())
     }
 
@@ -280,7 +277,7 @@ impl Notifier {
                     Phase::LongBreak => (&texts.long_break_title, &texts.long_break_body),
                     Phase::Idle => return None,
                 };
-                Some(notice(title, body.clone(), self.sound))
+                Some(notice(title, body.clone(), self.alarm))
             }
             Event::SessionEnded {
                 outcome: Outcome::Completed,
@@ -289,7 +286,7 @@ impl Notifier {
                 Some(notice(
                     &texts.session_complete_title,
                     texts.session_complete_body.clone(),
-                    self.sound,
+                    self.alarm,
                 ))
             }
             Event::TargetBlocked { event } if event.kind == TargetKind::App => {
@@ -300,7 +297,7 @@ impl Notifier {
                 Some(notice(
                     &texts.app_blocked_title,
                     texts.app_blocked_body(&event.target),
-                    false,
+                    Alarm::None,
                 ))
             }
             _ => None,
@@ -336,11 +333,11 @@ impl Notifier {
     }
 }
 
-fn notice(title: &str, body: String, sound: bool) -> Notice {
+fn notice(title: &str, body: String, alarm: Alarm) -> Notice {
     Notice {
         title: title.to_owned(),
         body,
-        sound,
+        alarm,
     }
 }
 
@@ -355,19 +352,19 @@ impl AppNotifier {
     }
 }
 
-/// Takes the notifications' texts in the interface's language, and whether
-/// phase and completion notices play a sound. Sends nothing to the service.
+/// Takes the notifications' texts in the interface's language, and the alarm
+/// of phase and completion notices. Sends nothing to the service.
 ///
 /// Every text is checked first (see `NotificationTexts`), and texts that
 /// fail are refused with the protocol's `validation` error, leaving the
-/// texts and the sound in use as they were.
+/// texts and the alarm in use as they were.
 #[tauri::command]
 pub(crate) fn set_notification_texts(
     notifier: State<'_, AppNotifier>,
     texts: NotificationTexts,
-    sound: bool,
+    alarm: Alarm,
 ) -> Result<(), CommandError> {
-    notifier.notifier().set_texts(texts, sound)?;
+    notifier.notifier().set_texts(texts, alarm)?;
     Ok(())
 }
 
@@ -380,19 +377,15 @@ pub fn notice_for<R: Runtime>(app: &AppHandle<R>, event: &Event) -> Option<Notic
         .observe(event, Instant::now())
 }
 
-/// Shows `notice` as a Windows toast, with the default notification sound
-/// or none. A toast that can't be shown is dropped: nothing else depends on
-/// it.
+/// Shows `notice` as a silent Windows toast: its alarm is for the caller to
+/// play. A toast that can't be shown is dropped: nothing else depends on it.
 pub(crate) fn show<R: Runtime>(app: &AppHandle<R>, notice: Notice) {
-    let mut builder = app
+    let _ = app
         .notification()
         .builder()
         .title(notice.title)
-        .body(notice.body);
-    if notice.sound {
-        builder = builder.sound(DEFAULT_SOUND);
-    }
-    let _ = builder.show();
+        .body(notice.body)
+        .show();
 }
 
 /// Forgets the phase, as the subscription ended.
@@ -502,7 +495,7 @@ mod tests {
     fn a_state_read_sets_the_baseline_only_if_none_arrived_since() {
         let mut notifier = Notifier::new();
         notifier
-            .set_texts(texts("{app} closed."), true)
+            .set_texts(texts("{app} closed."), Alarm::Bell)
             .expect("valid texts");
         let t = Instant::now();
 
@@ -535,7 +528,7 @@ mod tests {
     fn the_muted_programs_are_bounded() {
         let mut notifier = Notifier::new();
         notifier
-            .set_texts(texts("{app} closed."), true)
+            .set_texts(texts("{app} closed."), Alarm::Bell)
             .expect("valid texts");
         let t = Instant::now();
         for n in 0..MUTED_MAX {

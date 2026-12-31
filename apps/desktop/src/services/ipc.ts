@@ -13,17 +13,18 @@
 // of the client's own, such as `service_unavailable`. Nothing here
 // uses the network, and no request carries a time: the service owns the clock.
 //
-// Five commands are the app's own and never reach the service:
+// Six commands are the app's own and never reach the service:
 // `pick_executable`, the native open-file dialog (T-3.8), `set_tray_texts`,
 // the tray's texts in the app's language (T-3.11),
-// `set_notification_texts`, the notifications' texts and sound (T-3.12),
-// and `get_launch_at_login` and `set_launch_at_login`, whether Windows
-// starts the app at login (T-3.13).
+// `set_notification_texts`, the notifications' texts and alarm (T-3.12),
+// `play_alarm`, which plays an alarm (T-6.15), and `get_launch_at_login` and
+// `set_launch_at_login`, whether Windows starts the app at login (T-3.13).
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
 import type {
+  Alarm,
   BlockEvent,
   Blocklist,
   BlocklistInput,
@@ -115,6 +116,15 @@ export function listInstalledApps(
 }
 
 /**
+ * The names of the user's open programs that a session with this blocklist
+ * would close at once, to warn before it starts (T-6.18). Asking closes
+ * nothing.
+ */
+export function listAppsToClose(blocklistId: string): Promise<string[]> {
+  return invoke<string[]>("list_apps_to_close", { blocklistId });
+}
+
+/**
  * Opens Windows' open-file dialog for an `.exe` file and resolves with the
  * full path the user chose, or `null` if they cancelled. It sends nothing
  * to the service, and takes nothing that could steer the dialog. The path
@@ -136,18 +146,27 @@ export function setTrayTexts(texts: TrayTexts): Promise<void> {
 }
 
 /**
- * Gives the notifications their texts, in the app's language, and whether
- * a phase change or a completed session plays Windows' notification sound:
- * the notifications are shown by Rust, which has no translations. It sends
- * nothing to the service, and rejects with a `validation` error, leaving
- * the texts and the sound as they were, if a text is blank, too long or
- * holds a control character, or if `app_blocked_body` lacks `{app}`.
+ * Gives the notifications their texts, in the app's language, and the alarm
+ * that sounds on a phase change or a completed session: Rust shows them and
+ * plays it, and has no translations. It sends nothing to the service, and
+ * rejects with a `validation` error, leaving the texts and the alarm as they
+ * were, if a text is blank, too long or holds a control character, or if
+ * `app_blocked_body` lacks `{app}`.
  */
 export function setNotificationTexts(
   texts: NotificationTexts,
-  sound: boolean,
+  alarm: Alarm,
 ): Promise<void> {
-  return invoke<void>("set_notification_texts", { texts, sound });
+  return invoke<void>("set_notification_texts", { texts, alarm });
+}
+
+/**
+ * Plays `alarm` once, in place of the one playing. It sends nothing to the
+ * service, and resolves without waiting for the sound to end, even if the
+ * computer can't play it.
+ */
+export function playAlarm(alarm: Alarm): Promise<void> {
+  return invoke<void>("play_alarm", { alarm });
 }
 
 /**

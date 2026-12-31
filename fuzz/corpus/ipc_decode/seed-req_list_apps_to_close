@@ -1,0 +1,1 @@
+{"v":1,"id":"t-req-list-apps-to-close","kind":"request","payload":{"type":"list_apps_to_close","blocklist_id":"work"}}

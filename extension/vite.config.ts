@@ -20,17 +20,22 @@ function localeFiles(): string[] {
   return locales.map((locale) => `_locales/${locale}/messages.json`);
 }
 
+/** The folders of the extension's pages: the block page and the popup. */
+const PAGES = ["block-page", "popup"];
+
 /**
- * The block page's markup and stylesheets, relative to src/. They are plain
- * files that need no bundling, and they keep their paths in dist/, so that the
- * page's own `./block-page.js` and `./block-page.css` resolve there as they do
- * in src/. The manifest names `block-page/index.html` the same way.
+ * The markup and stylesheets of the extension's pages, relative to src/. They
+ * are plain files that need no bundling, and they keep their paths in dist/,
+ * so that a page's own `./block-page.js` and `./block-page.css` resolve there
+ * as they do in src/. The manifest names `block-page/index.html` and
+ * `popup/index.html` the same way.
  */
-function blockPageFiles(): string[] {
-  const names = readdirSync(new URL("block-page/", srcDir)).filter(
-    (name) => name === "index.html" || name.endsWith(".css"),
+function pageFiles(): string[] {
+  return PAGES.flatMap((page) =>
+    readdirSync(new URL(`${page}/`, srcDir))
+      .filter((name) => name === "index.html" || name.endsWith(".css"))
+      .map((name) => `${page}/${name}`),
   );
-  return names.map((name) => `block-page/${name}`);
 }
 
 /**
@@ -79,7 +84,7 @@ function copyStaticFiles(): Plugin {
 
       for (const fileName of [
         ...localeFiles(),
-        ...blockPageFiles(),
+        ...pageFiles(),
         ...iconFiles(),
       ]) {
         const path = new URL(fileName, srcDir);
@@ -113,6 +118,7 @@ export default defineConfig({
         "block-page/block-page": fileURLToPath(
           new URL("block-page/block-page.ts", srcDir),
         ),
+        "popup/popup": fileURLToPath(new URL("popup/popup.ts", srcDir)),
       },
       output: {
         // The manifest needs a fixed file name, so no content hash.

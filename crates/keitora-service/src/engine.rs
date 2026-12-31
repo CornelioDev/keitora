@@ -32,9 +32,11 @@
 //! ticks is reported and recorded exactly once, before the next request is
 //! applied.
 //!
-//! The one exception is `ListInstalledApps` (T-2.8, ADR-0020): it reads
-//! nothing of the session, so it is answered without the lock and without
-//! observing, from [`crate::apps`].
+//! Two requests change and read nothing of the session, so they are answered
+//! without observing, and look at the disk or the processes without the
+//! lock: `ListInstalledApps` (T-2.8, ADR-0020), from [`crate::apps`], and
+//! `ListAppsToClose` (T-6.18, ADR-0042), from [`crate::monitor`], which
+//! takes the lock only to read the blocklist.
 //!
 //! # Snapshots and checkpoints (ADR-0011, ADR-0013, #48, #49)
 //!
@@ -150,15 +152,18 @@ use keitora_core::engine::{
     Engine, EngineError, LockKind, LockReason as CoreLockReason, Phase as CorePhase,
     PomodoroPreset, Status,
 };
-use keitora_core::model::Blocklist;
+use keitora_core::model::{Blocklist, MAX_TARGETS, SitePattern, Target};
+use keitora_core::site::SiteMatcher;
 use keitora_ipc::{
     BlockEvent as IpcBlockEvent, BlocklistSummary, Event, HistoryEntry, HistoryRange, Outcome,
     PageRequest, ProtocolError, Request, Response, SessionState, Settings as IpcSettings,
-    TargetKind as IpcTargetKind, ValidatedBlocklist, ValidationKind,
+    TargetKind as IpcTargetKind, ValidatedBlocklist, ValidationKind, check_bare_host,
 };
 
 use crate::apps;
+use crate::extension::ExtensionSettings;
 use crate::logging::RepeatedWarning;
+use crate::monitor;
 use crate::pipe::{ClientIdentity, RequestHandler};
 use crate::store::{
     BlockEvent, BlocklistSummary as StoredSummary, BoundSnapshot, SessionOutcome, SessionRecord,
@@ -175,6 +180,10 @@ use self::stop_text::StopText;
 /// A session start was refused because its client couldn't be identified, which
 /// a client can cause as often as it likes.
 static UNIDENTIFIED_STARTER: RepeatedWarning = RepeatedWarning::new();
+
+/// The processes couldn't be listed for a client that asked which apps a
+/// session would close, which it can do as often as it likes.
+static NO_APPS_TO_CLOSE: RepeatedWarning = RepeatedWarning::new();
 
 /// Logs a failed save of the snapshot: at `WARN` when saves start failing,
 /// then at `DEBUG` while they keep failing, so that a tick retrying every
@@ -301,6 +310,8 @@ pub struct ServiceEngine {
     /// Who a request handled in this process, without a pipe, comes from:
     /// the process itself, read once.
     own_identity: OnceLock<Option<ClientIdentity>>,
+    /// Which programs are the browsers, as the process monitor knows them.
+    browsers: ExtensionSettings,
     /// The programs the app picker never offers, as the process monitor
     /// protects them: set the first time they are found, read without
     /// `state`'s lock.
@@ -480,6 +491,7 @@ impl ServiceEngine {
             events,
             enforcement: Published::default(),
             own_identity: OnceLock::new(),
+            browsers: ExtensionSettings::default(),
             protected: OnceLock::new(),
             state: Mutex::new(State {
                 store,
@@ -507,6 +519,14 @@ impl ServiceEngine {
             }
         }
         Ok(engine)
+    }
+
+    /// The engine, taking the browsers to be the programs `browsers` says, as
+    /// its process monitor does: only the development settings of
+    /// `--console` make them other than the real ones.
+    #[must_use]
+    pub(crate) fn with_browsers(self, browsers: ExtensionSettings) -> Self {
+        Self { browsers, ..self }
     }
 
     /// Observes the clock: publishes a phase change or the end of the
@@ -649,7 +669,7 @@ impl ServiceEngine {
     }
 
     // -----------------------------------------------------------------------
-    // The app picker (T-2.8, ADR-0020)
+    // The app picker (T-2.8, ADR-0020) and the warning (T-6.18, ADR-0042)
     // -----------------------------------------------------------------------
 
     /// `ListInstalledApps` for `client`: one page of the programs it may
@@ -665,6 +685,32 @@ impl ServiceEngine {
         let apps = apps::installed_apps(client, protected);
         let (items, next_offset) = apps::page_of(&apps, page);
         Response::InstalledApps { items, next_offset }
+    }
+
+    /// `ListAppsToClose` for `client`: which of its open programs a session
+    /// with the blocklist `id` would end at once. The lock is held only to
+    /// read the blocklist, not while looking at the processes. `internal`
+    /// without a client, as no one's programs may be named then, or if the
+    /// protected programs or the processes can't be read.
+    fn apps_to_close(
+        &self,
+        client: Option<&ClientIdentity>,
+        id: &str,
+    ) -> Result<Response, ProtocolError> {
+        let client = client.ok_or(ProtocolError::Internal)?;
+        let blocklist = stored_blocklist(&self.lock(), id)?;
+        let protected = self.protected_programs().ok_or(ProtocolError::Internal)?;
+        monitor::apps_to_close(client, &blocklist, protected, &self.browsers)
+            .map(|names| Response::AppsToClose { names })
+            .map_err(|error| {
+                if let Some(suppressed) = NO_APPS_TO_CLOSE.allow(Instant::now()) {
+                    tracing::warn!(
+                        suppressed,
+                        "couldn't list the running processes for a session's warning: {error}"
+                    );
+                }
+                ProtocolError::Internal
+            })
     }
 
     /// The programs Keitora never blocks, found once
@@ -1002,7 +1048,60 @@ impl ServiceEngine {
             .engine
             .can_edit_blocklist(&*self.clock)
             .map_err(strict_locked)?;
-        let blocklist = blocklist.into_blocklist();
+        self.replace_blocklist(state, blocklist.into_blocklist())?;
+        Ok(Response::Ok)
+    }
+
+    /// `AddSite`: adds `site` to the blocklist `id` as one more site target
+    /// (ADR-0043). The caller holds the engine's lock from the read to the
+    /// write, so no other change is lost.
+    ///
+    /// It adds nothing if the blocklist's site targets already block the
+    /// whole host, whatever its exceptions say, or if an exception would
+    /// keep the host's home page open all the same. A target `www.x` already
+    /// blocks `x` (ADR-0044), though not the other subdomains of `x`.
+    fn add_site(
+        &self,
+        state: &mut State,
+        id: &str,
+        site: SitePattern,
+    ) -> Result<Response, ProtocolError> {
+        state
+            .engine
+            .can_edit_blocklist(&*self.clock)
+            .map_err(strict_locked)?;
+        check_bare_host(&site).map_err(site_refused)?;
+        let mut blocklist = stored_blocklist(state, id)?;
+        let home = format!("http://{}/", site.as_str());
+
+        let exceptions = std::mem::take(&mut blocklist.exceptions);
+        if SiteMatcher::new(&blocklist).is_blocked(&home) {
+            return Ok(Response::SiteAdded {
+                already_blocked: true,
+            });
+        }
+        blocklist.exceptions = exceptions;
+        blocklist.targets.push(Target::Site { pattern: site });
+        if !SiteMatcher::new(&blocklist).is_blocked(&home) {
+            return Err(site_refused(ValidationKind::Invalid));
+        }
+        if blocklist.targets.len() > MAX_TARGETS {
+            return Err(site_refused(ValidationKind::TooMany));
+        }
+        self.replace_blocklist(state, blocklist)?;
+        Ok(Response::SiteAdded {
+            already_blocked: false,
+        })
+    }
+
+    /// Stores `blocklist`, gives it to the running session if it is the
+    /// session's, and publishes the change. The caller has checked that no
+    /// strict session runs. If it can't be stored, nothing changes.
+    fn replace_blocklist(
+        &self,
+        state: &mut State,
+        blocklist: Blocklist,
+    ) -> Result<(), ProtocolError> {
         state
             .store
             .put_blocklist(&blocklist)
@@ -1012,12 +1111,12 @@ impl ServiceEngine {
             && session.blocklist_id.as_deref() == Some(id.as_str())
         {
             // Only an unlocked session gets here: a strict one refused the
-            // edit above. Enforcement picks up the new targets.
+            // edit. Enforcement picks up the new targets.
             session.blocklist = Some(Arc::new(blocklist));
             self.publish_enforcement(state);
         }
         self.events.publish(Event::BlocklistChanged { id });
-        Ok(Response::Ok)
+        Ok(())
     }
 
     /// `DeleteBlocklist`.
@@ -1078,10 +1177,17 @@ impl RequestHandler for ServiceEngine {
     /// lock guards, so it is answered before the lock is taken and doesn't
     /// observe the clock: walking the disk never holds up a request or a
     /// tick, and a store write that waits under the lock never holds up the
-    /// picker (ADR-0020).
+    /// picker (ADR-0020). `ListAppsToClose` names `client`'s programs, and
+    /// is refused without one; it takes the lock only to read the blocklist
+    /// (ADR-0042).
     fn handle_from(&self, client: Option<&ClientIdentity>, request: Request) -> Response {
         if let Request::ListInstalledApps { page } = request {
             return self.installed_apps(client, page);
+        }
+        if let Request::ListAppsToClose { blocklist_id } = &request {
+            return self
+                .apps_to_close(client, blocklist_id)
+                .unwrap_or_else(|error| Response::Error { error });
         }
         let mut guard = self.lock();
         let state = &mut *guard;
@@ -1117,6 +1223,9 @@ impl RequestHandler for ServiceEngine {
                 Request::ListBlocklists { page } => list_blocklists(state, page),
                 Request::GetBlocklist { id } => get_blocklist(state, &id),
                 Request::UpsertBlocklist { blocklist } => self.upsert_blocklist(state, blocklist),
+                Request::AddSite { blocklist_id, site } => {
+                    self.add_site(state, &blocklist_id, site)
+                }
                 Request::DeleteBlocklist { id } => self.delete_blocklist(state, id),
                 Request::GetSettings => state
                     .store
@@ -1139,8 +1248,8 @@ impl RequestHandler for ServiceEngine {
                 Request::GetHistory { range, page } => self.history(state, range, page),
                 Request::GetBlockEvents { page } => block_events(state, page),
                 // The pipe server answers `Subscribe` itself, `ListInstalledApps`
-                // was answered above, and a request this version doesn't know
-                // can't be served.
+                // and `ListAppsToClose` were answered above, and a request
+                // this version doesn't know can't be served.
                 _ => {
                     tracing::warn!("a request the engine doesn't serve reached it");
                     Err(ProtocolError::Internal)
@@ -1167,13 +1276,18 @@ fn list_blocklists(state: &State, page: PageRequest) -> Result<Response, Protoco
     })
 }
 
-/// `GetBlocklist`.
-fn get_blocklist(state: &State, id: &str) -> Result<Response, ProtocolError> {
-    let blocklist = state
+/// The stored blocklist `id`; `not_found` if there is none.
+fn stored_blocklist(state: &State, id: &str) -> Result<Blocklist, ProtocolError> {
+    state
         .store
         .blocklist(id)
         .map_err(|error| internal("couldn't read a blocklist", &error))?
-        .ok_or(ProtocolError::NotFound)?;
+        .ok_or(ProtocolError::NotFound)
+}
+
+/// `GetBlocklist`.
+fn get_blocklist(state: &State, id: &str) -> Result<Response, ProtocolError> {
+    let blocklist = stored_blocklist(state, id)?;
     // The store checked it already; this is the type that says so.
     let blocklist = ValidatedBlocklist::new(blocklist).map_err(|_| {
         tracing::error!("a stored blocklist failed validation");
@@ -1431,6 +1545,14 @@ fn upsert_error(error: StoreError) -> ProtocolError {
     }
 }
 
+/// The refusal of the site of an `AddSite`.
+fn site_refused(kind: ValidationKind) -> ProtocolError {
+    ProtocolError::Validation {
+        field: "site".to_owned(),
+        kind,
+    }
+}
+
 /// The refusal of a strict session.
 fn strict_locked(reason: CoreLockReason) -> ProtocolError {
     ProtocolError::StrictSessionLocked {
@@ -1605,10 +1727,8 @@ fn outcome_name(outcome: Outcome) -> &'static str {
 mod tests {
     use std::path::PathBuf;
 
-    use keitora_core::engine::LockKind;
-    use keitora_core::model::{Blocklist, SitePattern, Target};
-
     use super::*;
+    use keitora_core::engine::LockKind;
 
     /// Every event published, in order.
     #[derive(Debug, Default)]
@@ -2191,6 +2311,46 @@ mod tests {
             Response::Ok
         );
         assert_eq!(enforced(&h), None, "a deleted blocklist blocks nothing");
+    }
+
+    #[test]
+    fn a_site_the_store_cant_write_is_added_nowhere() {
+        let h = harness("add-site-store-held");
+        h.start(PomodoroPreset::default(), LockKind::None);
+        h.events.take();
+        let list = || h.engine.lock().store.blocklist("work").expect("reads");
+        let (stored, enforced) = (list(), h.engine.enforcement());
+        let add = || {
+            h.engine.handle(Request::AddSite {
+                blocklist_id: "work".to_owned(),
+                site: SitePattern::new("news.example"),
+            })
+        };
+        // Another connection holds the write lock: the write fails once
+        // SQLite's busy timeout runs out, and reads still work.
+        let lock = rusqlite::Connection::open(h.dir.join(crate::store::DB_FILE_NAME))
+            .expect("opens the file directly");
+        lock.execute_batch("BEGIN IMMEDIATE")
+            .expect("takes the lock");
+
+        assert_eq!(
+            add(),
+            Response::Error {
+                error: ProtocolError::Internal
+            }
+        );
+
+        lock.execute_batch("ROLLBACK").expect("releases the lock");
+        assert_eq!(list(), stored);
+        assert!(Arc::ptr_eq(&enforced, &h.engine.enforcement()));
+        assert_eq!(h.events.take(), Vec::new());
+        assert_eq!(
+            add(),
+            Response::SiteAdded {
+                already_blocked: false
+            },
+            "nothing is left of the failed try"
+        );
     }
 
     #[test]

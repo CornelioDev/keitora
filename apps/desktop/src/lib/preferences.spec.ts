@@ -51,13 +51,13 @@ describe("readPreferences", () => {
     savePreference(storage, "language", "es");
     savePreference(storage, "theme", "dark");
     savePreference(storage, "strictByDefault", true);
-    savePreference(storage, "soundOnPhaseChange", false);
+    savePreference(storage, "alarm", "bell");
 
     expect(readPreferences(storage)).toEqual({
       language: "es",
       theme: "dark",
       strictByDefault: true,
-      soundOnPhaseChange: false,
+      alarm: "bell",
     });
   });
 
@@ -66,10 +66,32 @@ describe("readPreferences", () => {
       [PREFERENCE_KEYS.language]: "fr",
       [PREFERENCE_KEYS.theme]: "Dark",
       [PREFERENCE_KEYS.strictByDefault]: "yes",
-      [PREFERENCE_KEYS.soundOnPhaseChange]: "no",
+      [PREFERENCE_KEYS.alarm]: "Bell",
     });
 
     expect(readPreferences(storage)).toEqual(DEFAULT_PREFERENCES);
+  });
+
+  it("keeps no sound for whoever had turned the old switch off", () => {
+    const old = { "keitora.soundOnPhaseChange": "false" };
+
+    expect(readPreferences(storageWith(old)).alarm).toBe("none");
+    expect(
+      readPreferences(
+        storageWith({ ...old, [PREFERENCE_KEYS.alarm]: "digital" }),
+      ).alarm,
+      "an alarm chosen since counts more",
+    ).toBe("digital");
+    expect(
+      readPreferences(storageWith({ "keitora.soundOnPhaseChange": "true" }))
+        .alarm,
+    ).toBe("alarm_clock");
+  });
+
+  it("keeps a stored chime, the default before the alarm clocks", () => {
+    const storage = storageWith({ [PREFERENCE_KEYS.alarm]: "chime" });
+
+    expect(readPreferences(storage).alarm).toBe("chime");
   });
 
   it("ignores a storage that can't be used", () => {

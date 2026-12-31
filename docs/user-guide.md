@@ -132,10 +132,10 @@ If a session blocks only apps, Keitora leaves your browsers alone, unless one of
 
 ## Your first session
 
-**Save your work first.** Keitora closes a blocked app at once, and the app doesn't get to ask whether to save.
+**Save your work first.** Keitora closes a blocked app at once, and the app doesn't get to ask whether to save. If a session would close apps that are open, Keitora names them before it starts, and you can cancel. Don't count on it alone: if Keitora can't tell which apps are open, the session starts without the warning.
 
 1. In **Blocklists**, choose **New list**, give it a name and choose **Create list**.
-2. In **Sites**, type a site and choose **Add**. `youtube.com` blocks all of YouTube, and `youtube.com/shorts` only that part. Leave out `https://` and `www.`.
+2. In **Sites**, type a site and choose **Add**. `youtube.com` blocks all of YouTube, and `youtube.com/shorts` only that part. Leave out `https://` and `www.`: `www.youtube.com` blocks only `www.youtube.com` and `youtube.com`, not `m.youtube.com`.
 3. In **Apps**, choose **Add application**, select the apps and choose **Add**. If one isn't listed, use **Browse for .exe…**.
 4. If you need part of a blocked site, add it in **Exceptions**, such as `music.youtube.com`.
 5. In **Timer**, choose your **Blocklist** and a **Preset**. **Classic** is 25 minutes of focus and 5 of break, four times, with a last break of 15: a little over two hours. For a shorter try, set your own times in **Settings** → **Timer**, choose **Save**, and pick **Your default**.
@@ -147,6 +147,8 @@ Good to know:
 
 - Breaks unblock everything, unless you turn on **Keep blocking during breaks** in the blocklist.
 - When the session ends, or a break unblocks the site, a tab that shows the blocked page goes back by itself to the page it was on. It opens the site's home page instead if the extension no longer remembers that page, as when the browser was restarted or a link from another site redirected there.
+- The extension's icon shows the minutes left, and choosing it shows the phase, the cycle and the time. In Chrome, Edge and Brave, the icon may be inside the **Extensions** menu (a puzzle piece), where you can pin it to the toolbar. You pause or stop the session in the app.
+- To block the site you are on, choose the extension's icon, pick a blocklist and choose **Add**. It covers the whole site, and applies at once if a session with that list is running. If it can't be added, Keitora says why: for example, no blocklist can be changed during a strict session. To remove a site, use **Blocklists** in the app.
 - Closing the window doesn't end the session. Keitora stays next to the clock, in the notification area. **Quit Keitora**, in that icon's menu, closes the app, and the session and the blocking still go on.
 - Time with the PC off or asleep normally doesn't count, so the session ends later.
 - **Blocked attempts** counts the apps and browsers that Keitora closed. Visits to blocked websites aren't counted yet.
@@ -167,7 +169,7 @@ So, before you start one:
 - Check that it doesn't block anything you may need, such as your work, your calls or your bank.
 - Check the length. With several cycles, it can be hours.
 
-To start one, turn on **Strict mode** in **Timer** and choose **Start focus**. Read the summary, tick **I understand I won't be able to stop it early.** and choose **Start strict session**.
+To start one, turn on **Strict mode** in **Timer** and choose **Start focus**. Read the summary, which names the open apps it would close, tick **I understand I won't be able to stop it early.** and choose **Start strict session**.
 
 For a little more help against the temptation, **Settings** → **Block Task Manager in strict sessions** also closes Task Manager and similar tools. It applies from the next strict session.
 
@@ -333,7 +335,7 @@ If the installer says that a program it needs didn't finish as expected, close y
 Keitora sends nothing from your PC. It has no accounts, no ads and no usage statistics, and it doesn't connect to the internet.
 
 - Your blocklists, settings, session history and the apps that were blocked are in `C:\ProgramData\Keitora`. Only administrators can open that folder, but every account on the PC can see that data in the app.
-- The extension asks for access to every website because it has to compare each address with your blocklist. It does that inside your browser, and doesn't record or send the pages you visit.
+- The extension asks for access to every website because it has to compare each address with your blocklist. It does that inside your browser, and doesn't record or send the pages you visit. When you add a site from its icon, only the site's name, such as `example.com`, goes to Keitora on your PC.
 - The app's window uses Microsoft Edge WebView2, a part of Windows that many apps share. Microsoft may collect [diagnostic data about it](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/data-privacy), which you control in Windows' own **Diagnostic data** setting.
 
 ## Report a problem

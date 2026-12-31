@@ -114,6 +114,34 @@ fn rule_covers_its_domain_and_subdomains_by_whole_labels() {
 }
 
 #[test]
+fn only_a_target_covers_the_bare_domain_of_its_www_host() {
+    let www = rule("*.WWW.reddit.com.").expect("a usable pattern");
+    assert!(www.blocks_host(&domain("www.reddit.com")));
+    assert!(www.blocks_host(&domain("a.www.reddit.com")));
+    assert!(www.blocks_host(&domain("reddit.com")));
+    assert!(!www.blocks_host(&domain("old.reddit.com")));
+    assert!(!www.blocks_host(&localhost()));
+    assert!(!www.covers_host(&domain("reddit.com")));
+}
+
+#[test]
+fn bare_domain_takes_off_one_www_before_a_name_with_a_dot() {
+    for (pattern, bare) in [
+        ("www.reddit.com", Some("reddit.com")),
+        ("www.bbc.co.uk/news", Some("bbc.co.uk")),
+        ("www.www.x.example", Some("www.x.example")),
+        ("www.example", None),
+        ("www", None),
+        ("www2.reddit.com", None),
+        ("reddit.com", None),
+        ("127.0.0.1", None),
+    ] {
+        let rule = rule(pattern).expect("a usable pattern");
+        assert_eq!(rule.bare_domain(), bare, "{pattern}");
+    }
+}
+
+#[test]
 fn ip_rule_covers_only_that_address() {
     let rule = rule("127.0.0.1").expect("a usable pattern");
     assert!(rule.covers_host(&localhost()));

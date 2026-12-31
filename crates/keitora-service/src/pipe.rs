@@ -21,13 +21,14 @@
 //!   be written to a connection is capped at [`MAX_PENDING_BYTES`], and a
 //!   connection over the cap is closed.
 //!
-//! For `StartSession` and `ListInstalledApps` only, the server also
-//! identifies the client: the user and session of the token Windows
+//! For `StartSession`, `ListInstalledApps` and `ListAppsToClose` only, the
+//! server also identifies the client: the user and session of the token Windows
 //! captured when the client opened the pipe, read on a short-lived thread
 //! that impersonates it at the identification level ([`ClientIdentity`],
 //! `keitora_sys::named_pipe::client_token`), never anything the client
 //! sends. The handler binds a session to that identity (ADR-0018), and lists
-//! that user's programs for the app picker (ADR-0020).
+//! that user's programs for the app picker (ADR-0020) and those a session
+//! would close (ADR-0042).
 //!
 //! `ReportExtension`, the browser extension's heartbeat (T-4.6), goes to
 //! [`RequestHandler::report_extension`] with a [`Reporter`]: the
@@ -213,10 +214,11 @@ pub trait RequestHandler: Send + Sync + 'static {
     /// Handles one request from the pipe client `client`: whoever opened
     /// the connection, as Windows identifies it, never what the client says.
     ///
-    /// The server identifies the client only for the two requests whose
+    /// The server identifies the client only for the three requests whose
     /// effect depends on who sends them: `StartSession` (the session is
-    /// bound to its starter, ADR-0018) and `ListInstalledApps` (the client's
-    /// own Start Menu and running programs, ADR-0020). For every other
+    /// bound to its starter, ADR-0018), `ListInstalledApps` (the client's
+    /// own Start Menu and running programs, ADR-0020) and `ListAppsToClose`
+    /// (the client's own running programs, ADR-0042). For every other
     /// request, and when the client can't be identified, `client` is
     /// `None`. The default ignores it and calls [`RequestHandler::handle`].
     fn handle_from(&self, client: Option<&ClientIdentity>, request: Request) -> Response {
@@ -841,12 +843,13 @@ impl Connection {
             Message::Request(request) => {
                 let handler = Arc::clone(&self.handler);
                 let request = request.clone();
-                // Only a start (ADR-0018) and the app picker's list (ADR-0020)
-                // depend on who sends them.
+                // Only a start (ADR-0018), the app picker's list (ADR-0020) and
+                // the apps a session would close (ADR-0042) depend on who
+                // sends them.
                 let identity_handle = match request {
-                    Request::StartSession { .. } | Request::ListInstalledApps { .. } => {
-                        self.identity_handle.clone()
-                    }
+                    Request::StartSession { .. }
+                    | Request::ListInstalledApps { .. }
+                    | Request::ListAppsToClose { .. } => self.identity_handle.clone(),
                     _ => None,
                 };
                 let handled = tokio::task::spawn_blocking(move || {

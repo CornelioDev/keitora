@@ -6,6 +6,11 @@
 //! can't run in, and, while a strict session ends them, the system tools,
 //! and end them. See the [parent module](super) for the rules each step
 //! follows.
+//!
+//! [`Programs`] opens, filters and names a process. The warning before a
+//! session starts ([`super::preview`]) uses it too, and [`Rules`],
+//! [`unsupported_browser`] and [`Program::can_be_ended`], so that it names
+//! what a scan would end.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -28,7 +33,7 @@ use super::recorder::{BlockRecord, RecordSender};
 use super::rules::{Decision, Rules};
 use super::system_tools::SystemTools;
 use crate::engine::{Enforcement, ServiceEngine};
-use crate::extension::{Extensions, display_name};
+use crate::extension::{ExtensionSettings, Extensions, display_name};
 use crate::pipe::ClientIdentity;
 
 /// The file names of Keitora's executables, next to the service's own:
@@ -60,7 +65,7 @@ const LOCAL_VOLUME_PREFIX: &str = r"\device\harddiskvolume";
 
 /// Whose processes a scan may end.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Candidates {
+pub(super) struct Candidates {
     /// The token user's SID, in text form: the session's starter's.
     sid: String,
     /// The Terminal Services session the process must run in, or `None`
@@ -69,6 +74,14 @@ struct Candidates {
 }
 
 impl Candidates {
+    /// The processes of `user` in every Windows session.
+    pub(super) fn everywhere(user: &ClientIdentity) -> Self {
+        Self {
+            sid: user.sid.clone(),
+            session_id: None,
+        }
+    }
+
     /// Whose processes the monitor for `owner` may end in a session
     /// started by `starter`; `None` if no one's.
     ///
@@ -80,10 +93,7 @@ impl Candidates {
     ///   has that SID.
     fn of(owner: &Owner, starter: &ClientIdentity) -> Option<Self> {
         match owner {
-            Owner::InteractiveUser => Some(Self {
-                sid: starter.sid.clone(),
-                session_id: None,
-            }),
+            Owner::InteractiveUser => Some(Self::everywhere(starter)),
             Owner::User { sid, session_id } => (*sid == starter.sid).then(|| Self {
                 sid: sid.clone(),
                 session_id: Some(*session_id),
@@ -97,6 +107,54 @@ impl Candidates {
         sid == self.sid
             && !SERVICE_ACCOUNT_SIDS.contains(&sid)
             && self.session_id.is_none_or(|wanted| wanted == session_id)
+    }
+}
+
+/// Opens, filters and names processes, for a scan and for the warning
+/// before a session starts.
+#[derive(Debug)]
+pub(super) struct Programs {
+    /// The service's own process id, never ended.
+    own_id: u32,
+    /// The long form of each process's image path whose short form holds a
+    /// `~`, or `None` where it couldn't be expanded, so that a process is
+    /// opened on disk once, not on every scan. Pruned to the running
+    /// processes after each scan, and emptied while nothing is blocked.
+    long_forms: RefCell<HashMap<ProcessKey, Option<String>>>,
+    /// Whether it was logged already that a short path couldn't be expanded.
+    long_path_logged: Cell<bool>,
+}
+
+/// A running process that a session could end, held open: while it is,
+/// Windows can't give its id to another process.
+#[derive(Debug)]
+pub(super) struct Program {
+    /// The process, opened for inspection only.
+    process: ProcessHandle,
+    /// Its id.
+    id: u32,
+    /// Its image path, as Windows reports it.
+    short: String,
+    /// The long form of `short`, when it holds a `~` and was expanded.
+    long: Option<String>,
+}
+
+impl Program {
+    /// Its image path, as Windows reports it.
+    pub(super) fn short(&self) -> &str {
+        &self.short
+    }
+
+    /// The long form of its image path, if it was expanded.
+    pub(super) fn long(&self) -> Option<&str> {
+        self.long.as_deref()
+    }
+
+    /// Whether it may be ended: a protected (PPL) process never is, and one
+    /// whose protection can't be read counts as protected; one that has
+    /// exited has nothing to end.
+    pub(super) fn can_be_ended(&self) -> bool {
+        !self.process.is_protected().unwrap_or(true) && !self.process.has_exited().unwrap_or(true)
     }
 }
 
@@ -173,8 +231,8 @@ pub(super) struct Scanner {
     engine: Arc<ServiceEngine>,
     /// Whose processes may be ended, with the session's starter.
     owner: Owner,
-    /// The service's own process id, never ended.
-    own_id: u32,
+    /// Opens and names the processes.
+    programs: Programs,
     /// The full paths of Keitora's executables, from the service's own
     /// module path.
     keitora_exes: Vec<String>,
@@ -183,11 +241,6 @@ pub(super) struct Scanner {
     /// The rules, with the blocklist they were built from: built again when
     /// the published blocklist is another one.
     rules: Option<(Arc<Blocklist>, Rules)>,
-    /// The long form of each process's image path whose short form holds a
-    /// `~`, or `None` where it couldn't be expanded, so that a process is
-    /// opened on disk once, not on every scan. Pruned to the running
-    /// processes after each scan, and emptied while nothing is blocked.
-    long_forms: RefCell<HashMap<ProcessKey, Option<String>>>,
     /// The browsers' extension statuses, when the monitor ends browsers
     /// without an active extension during a session that blocks a website
     /// (T-4.6), and the unsupported browsers at once (T-4.7); `None` to
@@ -215,8 +268,6 @@ struct Logged {
     windows_dir: Cell<bool>,
     /// The processes couldn't be listed.
     process_ids: Cell<bool>,
-    /// A short path couldn't be expanded.
-    long_path: Cell<bool>,
     /// The session's starter isn't the monitor's owner.
     owner: Cell<bool>,
     /// Looking at one process panicked.
@@ -240,11 +291,10 @@ impl Scanner {
         Self {
             engine,
             owner,
-            own_id: current_process_id(),
+            programs: Programs::new(),
             keitora_exes: keitora_exes(),
             protected: None,
             rules: None,
-            long_forms: RefCell::default(),
             extensions,
             first_seen: RefCell::default(),
             system_tools,
@@ -257,7 +307,7 @@ impl Scanner {
     /// them again: after a scan panicked, they may be half built.
     pub(super) fn forget_rules(&mut self) {
         self.rules = None;
-        self.long_forms.get_mut().clear();
+        self.programs.long_forms.get_mut().clear();
     }
 
     /// What to check of the browsers in a scan that enforces `blocklist`:
@@ -265,11 +315,7 @@ impl Scanner {
     /// website.
     fn browser_check(&self, blocklist: &Blocklist) -> Option<BrowserCheck<'_>> {
         let extensions = self.extensions.as_deref()?;
-        let blocks_a_site = blocklist
-            .targets
-            .iter()
-            .any(|target| matches!(target, Target::Site { .. }));
-        if !blocks_a_site {
+        if !blocks_a_site(blocklist) {
             return None;
         }
         let now = self.engine.clock().monotonic();
@@ -298,7 +344,7 @@ impl Scanner {
             None => None,
         };
         let Some(starter) = starter else {
-            self.long_forms.get_mut().clear();
+            self.programs.long_forms.get_mut().clear();
             self.first_seen.get_mut().clear();
             return;
         };
@@ -334,7 +380,7 @@ impl Scanner {
         if !blocks_an_app && browsers.is_none() && system_tools.is_none() {
             // No app to block, no browser and no system tool to end: no
             // path is read, no file opened.
-            self.long_forms.borrow_mut().clear();
+            self.programs.long_forms.borrow_mut().clear();
             return;
         }
         let ids = match process_ids() {
@@ -360,9 +406,6 @@ impl Scanner {
         // in the order they started, so a program just started is ended at
         // the start of a scan, not after every other process was looked at.
         for &id in ids.iter().rev() {
-            if SYSTEM_PROCESS_IDS.contains(&id) || id == self.own_id {
-                continue;
-            }
             // One process that makes a call panic is skipped; the others
             // are still looked at.
             let looked = catch_unwind(AssertUnwindSafe(|| self.enforce_on(id, &scope)));
@@ -379,7 +422,8 @@ impl Scanner {
             }
         }
         let running: HashSet<u32> = ids.into_iter().collect();
-        self.long_forms
+        self.programs
+            .long_forms
             .borrow_mut()
             .retain(|(id, _), _| running.contains(id));
         self.first_seen
@@ -460,26 +504,13 @@ impl Scanner {
         // Held until the process is ended: while it is open, Windows can't
         // give `id` to another process, so the second handle opened below,
         // by the same id, is to this very process.
-        let Ok(process) = ProcessHandle::open(id, ProcessAccess::Inspect) else {
+        let Some(program) = self.programs.open(id, scope.candidates) else {
             return Next::Continue;
         };
-        if !is_candidate(&process, scope.candidates) {
-            return Next::Continue;
-        }
-        // From the kernel, never from the process's memory; without it the
-        // process isn't ended.
-        let Ok(image) = process.image_path() else {
+        let Some((target, reason)) = self.decide(scope, &program) else {
             return Next::Continue;
         };
-        let short = image.to_string_lossy();
-        let long = self.long_form(&process, id, &short);
-        let Some((target, reason)) = self.decide(scope, &process, id, &short, long.as_deref())
-        else {
-            return Next::Continue;
-        };
-        // A protected (PPL) process is never ended, and one whose protection
-        // can't be read counts as protected.
-        if process.is_protected().unwrap_or(true) || process.has_exited().unwrap_or(true) {
+        if !program.can_be_ended() {
             return Next::Continue;
         }
         // A change to the session, or the end of a phase, may have come
@@ -498,7 +529,7 @@ impl Scanner {
         if terminator.terminate(EXIT_CODE).is_err() {
             return Next::Continue;
         }
-        drop(process);
+        drop(program);
         // Neither the program's name nor its path is logged.
         tracing::debug!("ended a blocked process");
         self.records.send(BlockRecord {
@@ -508,23 +539,16 @@ impl Scanner {
         Next::Continue
     }
 
-    /// What to record `process` (`id`), whose image path is `short`, and
-    /// `long` once expanded, as, and why it is to be ended; `None` to leave
-    /// it alone. In this order:
+    /// What to record `program` as, and why it is to be ended; `None` to
+    /// leave it alone. In this order:
     ///
     /// 1. the blocklist's rules: blocked by an app target, or protected,
     ///    which leaves it alone whatever follows;
     /// 2. a system tool, while the session ends them, unless protected;
     /// 3. a browser to end: an unsupported one, or a supported one past its
     ///    grace.
-    fn decide(
-        &self,
-        scope: &Scope<'_>,
-        process: &ProcessHandle,
-        id: u32,
-        short: &str,
-        long: Option<&str>,
-    ) -> Option<(String, Reason)> {
+    fn decide(&self, scope: &Scope<'_>, program: &Program) -> Option<(String, Reason)> {
+        let (short, long) = (program.short(), program.long());
         if let Some(rules) = scope.rules {
             match rules.decide(short, long) {
                 Decision::Blocked(target) => return Some((target, Reason::Blocklist)),
@@ -541,39 +565,78 @@ impl Scanner {
             return (!is_protected).then(|| (tool.to_owned(), Reason::SystemTool));
         }
         let check = scope.browsers.as_ref()?;
-        if let Some(name) = unsupported_browser(check, short, long) {
+        if let Some(name) = unsupported_browser(check.extensions.settings(), program) {
             return Some((name.to_owned(), Reason::Blocklist));
         }
-        let browser = self.browser_to_end(check, process, id, short, long)?;
+        let browser = self.browser_to_end(check, program)?;
         Some((display_name(browser).to_owned(), Reason::Blocklist))
     }
 
-    /// The browser that `process` (`id`), whose image path is `short`, and
-    /// `long` once expanded, is the executable of (by file name, in any
-    /// folder), if `check` says to end it now: the browser has
-    /// been without an active extension for the whole grace, and the
-    /// process has been seen running for the whole grace. A browser process
-    /// is noted when first seen, whatever its extension's status, so that
-    /// the grace counts from then.
-    fn browser_to_end(
-        &self,
-        check: &BrowserCheck<'_>,
-        process: &ProcessHandle,
-        id: u32,
-        short: &str,
-        long: Option<&str>,
-    ) -> Option<Browser> {
+    /// The browser that `program` is (by file name, in any folder), if
+    /// `check` says to end it now: the browser has been without an active
+    /// extension for the whole grace, and the process has been seen running
+    /// for the whole grace. A browser process is noted when first seen,
+    /// whatever its extension's status, so that the grace counts from then.
+    fn browser_to_end(&self, check: &BrowserCheck<'_>, program: &Program) -> Option<Browser> {
         let settings = check.extensions.settings();
-        let browser = file_names(short, long).find_map(|name| settings.browser_of_exe(name))?;
-        let created = process.creation_time().ok()?;
+        let browser = file_names(program.short(), program.long())
+            .find_map(|name| settings.browser_of_exe(name))?;
+        let created = program.process.creation_time().ok()?;
         let first_seen = *self
             .first_seen
             .borrow_mut()
-            .entry((id, created))
+            .entry((program.id, created))
             .or_insert(check.now);
         let grace = settings.grace();
         let seen_long_enough = check.now.saturating_duration_since(first_seen) >= grace;
         (check.is_overdue(browser) && seen_long_enough).then_some(browser)
+    }
+}
+
+impl Programs {
+    /// No long form known yet; the first that can't be found is logged.
+    fn new() -> Self {
+        Self {
+            own_id: current_process_id(),
+            long_forms: RefCell::default(),
+            long_path_logged: Cell::new(false),
+        }
+    }
+
+    /// Like [`Programs::new`], but logs nothing: for a client's request,
+    /// which it may repeat as often as it likes.
+    pub(super) fn without_logging() -> Self {
+        Self {
+            long_path_logged: Cell::new(true),
+            ..Self::new()
+        }
+    }
+
+    /// The process `id`, opened for inspection only, if it is one of
+    /// `candidates`; `None` for the system's and the service's own, and if
+    /// anything about it can't be read, which leaves it alone.
+    pub(super) fn open(&self, id: u32, candidates: &Candidates) -> Option<Program> {
+        if SYSTEM_PROCESS_IDS.contains(&id) || id == self.own_id {
+            return None;
+        }
+        let process = ProcessHandle::open(id, ProcessAccess::Inspect).ok()?;
+        if !is_candidate(&process, candidates) {
+            return None;
+        }
+        // From the kernel, never from the process's memory; without it the
+        // process isn't ended.
+        let short = process
+            .image_path()
+            .ok()?
+            .into_string()
+            .unwrap_or_else(|image| image.to_string_lossy().into_owned());
+        let long = self.long_form(&process, id, &short);
+        Some(Program {
+            process,
+            id,
+            short,
+            long,
+        })
     }
 
     /// The long form of the image path of `process` (`id`), whose Win32
@@ -621,7 +684,7 @@ impl Scanner {
         match expanded {
             Ok(long) => Some(long.to_string_lossy().into_owned()),
             Err(error) => {
-                if !self.logged.long_path.replace(true) {
+                if !self.long_path_logged.replace(true) {
                     tracing::warn!(
                         "couldn't expand a short path name, so only its short form is checked: \
                          {error}"
@@ -642,17 +705,23 @@ fn file_names<'a>(short: &'a str, long: Option<&'a str>) -> impl Iterator<Item =
         .filter_map(|path| path.rsplit(['\\', '/']).next())
 }
 
-/// The display name of the unsupported browser whose executable is the
-/// image at `short` (or its long form, `long`), by file name in any folder:
-/// `check` exists only while the session blocks a website, and such a
-/// browser is ended then at once, with no grace (T-4.7).
-fn unsupported_browser(
-    check: &BrowserCheck<'_>,
-    short: &str,
-    long: Option<&str>,
+/// Whether `blocklist` blocks a website, and so the browsers that can't.
+pub(super) fn blocks_a_site(blocklist: &Blocklist) -> bool {
+    blocklist
+        .targets
+        .iter()
+        .any(|target| matches!(target, Target::Site { .. }))
+}
+
+/// The display name of the unsupported browser that `program` is, by file
+/// name in any folder. Only asked while the blocklist blocks a website: such
+/// a browser is ended then at once, with no grace (T-4.7).
+pub(super) fn unsupported_browser(
+    settings: &ExtensionSettings,
+    program: &Program,
 ) -> Option<&'static str> {
-    let settings = check.extensions.settings();
-    file_names(short, long).find_map(|name| settings.unsupported_browser_of_exe(name))
+    file_names(program.short(), program.long())
+        .find_map(|name| settings.unsupported_browser_of_exe(name))
 }
 
 /// Whether `process` is one of `candidates`, by its token's user and

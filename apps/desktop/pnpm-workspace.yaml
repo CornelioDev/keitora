@@ -48,16 +48,19 @@ blockExoticSubdeps: true
 overrides:
   # js-beautify 2.0.3 (through @vue/test-utils) asks for glob ^13.0.6 and its
   # editorconfig 3.0.2 for minimatch ~10.2.4, all versions with advisories
-  # (GHSA-qxr8-q827-836c, GHSA-c6wh-w8c3-cv3g, GHSA-c859-jr93-m5j4). Only
-  # js-beautify's command-line entry point loads them, which the tests never
-  # run; the functions it calls (`globSync`, `Minimatch`, `escape`) are the
-  # same in glob 14 and minimatch 11.
-  js-beautify>glob: ^14.0.6
+  # (GHSA-qxr8-q827-836c, GHSA-c6wh-w8c3-cv3g, GHSA-ph72-6qx5-m2gq,
+  # GHSA-c859-jr93-m5j4). Only js-beautify's command-line entry point loads
+  # them, which the tests never run; the functions it calls (`globSync`,
+  # `hasMagic`, `Minimatch`, `escape`) are the same in glob 15 and
+  # minimatch 11.
+  js-beautify>glob: ^15.0.5
   editorconfig>minimatch: ^11.0.8
   # The same for the end-to-end tests (WebdriverIO). mocha 12 (through
   # @wdio/mocha-framework) asks for glob ^13 (GHSA-qxr8-q827-836c,
-  # GHSA-c6wh-w8c3-cv3g); it calls `hasMagic`, `glob` and `Glob`, the same in
-  # glob 14. mocha 12 and readdir-glob 3 (through webdriverio > archiver) ask
+  # GHSA-c6wh-w8c3-cv3g, GHSA-ph72-6qx5-m2gq); it calls `hasMagic`, `glob` and
+  # `Glob`, the same in glob 15. @wdio/config 10 asks for glob ^14.0.2
+  # (GHSA-c2rc-mfgr-7g6v, GHSA-ph72-6qx5-m2gq, the second fixed only in 15.0.5)
+  # and calls `globSync`, also the same. mocha 12 and readdir-glob 3 (through webdriverio > archiver) ask
   # for minimatch ^10 (GHSA-c859-jr93-m5j4); they call `minimatch` and
   # `Minimatch`, the same in minimatch 11. css-select 5 and cheerio-select 2
   # (through webdriverio > cheerio, the latest) ask for css-what ^6
@@ -65,7 +68,8 @@ overrides:
   # css-what 8 exports the same `parse`, `stringify`, `isTraversal` and types,
   # as an ES module, which Node.js 22 can `require`. webdriverio loads cheerio
   # only for `getHTML`, which the tests don't call.
-  mocha>glob: ^14.0.6
+  mocha>glob: ^15.0.5
+  "@wdio/config>glob": ^15.0.5
   mocha>minimatch: ^11.0.8
   readdir-glob>minimatch: ^11.0.8
   # cheerio 1.2 (through webdriverio, the latest) and its parse5 adapters ask for

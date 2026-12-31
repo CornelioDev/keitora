@@ -48,8 +48,11 @@ export type ResourceType = "main_frame" | "sub_frame" | "object";
 
 /** What a rule does with the requests it matches. */
 export type RuleAction =
-  /** Redirects to what `regexSubstitution` makes of the address. */
-  | { type: "redirect"; redirect: { regexSubstitution: string } }
+  /** Redirects to what `regexSubstitution` makes of the address, or to `url`. */
+  | {
+      type: "redirect";
+      redirect: { regexSubstitution: string } | { url: string };
+    }
   /** Lets the request through, whatever lower-priority rules say. */
   | { type: "allow" }
   /** Like `allow`, also for every request of the frame it lets through. */
@@ -159,6 +162,18 @@ export interface WorkerApi {
     onStartup: ChromeEvent<() => void>;
     /** The extension was installed or updated. */
     onInstalled: ChromeEvent<() => void>;
+  };
+  /**
+   * `chrome.action`, which needs no permission: the badge on the extension's
+   * icon, always that of every tab.
+   */
+  action: {
+    /** Writes the badge's text; an empty one removes the badge. */
+    setBadgeText(details: { text: string }): Promise<void>;
+    /** The colour behind the text, as `#rrggbb`. */
+    setBadgeBackgroundColor(details: { color: string }): Promise<void>;
+    /** The colour of the text, as `#rrggbb`. */
+    setBadgeTextColor(details: { color: string }): Promise<void>;
   };
   /** `chrome.declarativeNetRequest`, dynamic rules only. */
   declarativeNetRequest: {

@@ -36,6 +36,8 @@ type Timer = ReturnType<typeof setTimeout>;
 export interface ConnectionHandlers {
   /** A port was opened: the moment to subscribe and read the state again. */
   connected(): void;
+  /** The port was lost, or could not be opened; a retry is scheduled. */
+  lost(): void;
   /** The host sent an event. */
   event(payload: Payload): void;
 }
@@ -71,6 +73,22 @@ export class HostConnection {
   }
 
   /**
+   * Connects at once if no port is open, instead of waiting for the retry
+   * that is scheduled. If this attempt fails too, the next wait is as long as
+   * it would have been after that retry.
+   */
+  connectNow(): void {
+    if (this.port !== null) {
+      return;
+    }
+    if (this.retryTimer !== null) {
+      clearTimeout(this.retryTimer);
+      this.retryTimer = null;
+    }
+    this.connect();
+  }
+
+  /**
    * Sends a request and resolves with the payload of its answer, or with
    * `null` if it could not be sent, the host went away first, or no answer
    * came within {@link REQUEST_TIMEOUT_MS}. An answer that comes after that
@@ -102,6 +120,7 @@ export class HostConnection {
       port = this.runtime.connectNative(HOST_NAME);
     } catch {
       this.scheduleRetry();
+      this.handlers.lost();
       return;
     }
     this.port = port;
@@ -153,6 +172,7 @@ export class HostConnection {
       this.settle(id, null);
     }
     this.scheduleRetry();
+    this.handlers.lost();
   }
 
   private scheduleRetry(): void {

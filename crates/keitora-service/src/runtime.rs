@@ -319,7 +319,7 @@ fn run_on(
             // it would otherwise abort the process, and recovery would
             // restart it into the same panic (#192).
             let attempt = catch_unwind(AssertUnwindSafe(|| {
-                start_engine(data_dir, &clock, &events, owner)
+                start_engine(data_dir, &clock, &events, owner, extension)
             }))
             .unwrap_or_else(|_| Err("starting the engine panicked".to_owned()));
             match attempt {
@@ -457,7 +457,8 @@ impl Followers {
 }
 
 /// Opens the store in `data_dir` and creates the engine on it, which
-/// restores the stored session, with `clock` and `events` as its sink.
+/// restores the stored session, with `clock`, `events` as its sink, and the
+/// browsers of `extension`.
 ///
 /// # Errors
 ///
@@ -468,11 +469,12 @@ fn start_engine(
     clock: &Arc<dyn Clock + Send + Sync>,
     events: &Arc<PipeEvents>,
     owner: Option<&Owner>,
+    extension: &ExtensionSettings,
 ) -> Result<Arc<ServiceEngine>, String> {
     let (store, trust) = open_store(data_dir, owner)?;
     let sink: Arc<dyn EventSink> = Arc::<PipeEvents>::clone(events);
     match ServiceEngine::with_owner_trust(store, Arc::clone(clock), sink, &trust) {
-        Ok(engine) => Ok(Arc::new(engine)),
+        Ok(engine) => Ok(Arc::new(engine.with_browsers(extension.clone()))),
         Err(EngineStartError::LoadSnapshot(error)) => Err(format!(
             "couldn't read the stored engine snapshot ({})",
             engine::describe(&error)
@@ -1242,7 +1244,8 @@ mod tests {
         std::fs::write(&blocker, b"not a folder").expect("writes the file");
         let clock: Arc<dyn Clock + Send + Sync> = Arc::new(SystemClock::new());
         let events = Arc::new(PipeEvents::default());
-        let failure = start_engine(&blocker.join("data"), &clock, &events, None)
+        let browsers = ExtensionSettings::default();
+        let failure = start_engine(&blocker.join("data"), &clock, &events, None, &browsers)
             .expect_err("no engine without a store");
         let _ = std::fs::remove_file(&blocker);
         assert!(

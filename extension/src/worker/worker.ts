@@ -32,28 +32,38 @@
 //   has no state from it. The page opens the site again on the first two
 //   (T-6.13), so the worker says them only once the browser has removed the
 //   rules: a rule still there would send the tab straight back.
+// - It shows the minutes left on the extension's icon and tells the popup the
+//   session (T-6.16). Both say what the worker hears now, not what the rules
+//   do: once the host is lost they show no session, while the rules stay.
+// - For the popup alone, it reads the user's blocklists and adds one site to
+//   one of them (T-6.17, add-site-channel.ts). The service decides, and refuses
+//   it during a strict session.
 
-import type { NoStateReason } from "../block-page/block-state";
+import { BLOCK_PAGE_PATH, type NoStateReason } from "../block-page/block-state";
+import type { SessionStatus } from "../popup/session-state";
 
+import { answerAddSite } from "./add-site-channel";
 import type { PermissionQuery, WorkerApi } from "./api";
+import { SessionBadge } from "./badge";
 import { BlockPageChannel, toBlockState } from "./block-page-channel";
 import { HostConnection } from "./connection";
 import { NavigationGuard } from "./navigation";
 import {
   type Blocklist,
   type Payload,
+  STRICT_LOCK,
   type ServiceState,
   isId,
   parseBlocklist,
   parseServiceState,
 } from "./protocol";
 import {
-  BLOCK_PAGE_PATH,
   type RegexCheck,
   RuleSync,
   blockingRules,
   regexChecker,
 } from "./rules";
+import { answerSessionReads, toSessionStatus } from "./session-channel";
 
 export type { WorkerApi } from "./api";
 
@@ -116,6 +126,10 @@ class Enforcer {
   private readonly isRegexSupported: RegexCheck;
   private readonly navigation: NavigationGuard;
   private readonly permissions: WorkerApi["permissions"];
+  private readonly badge: SessionBadge;
+
+  /** What the icon and the popup show. */
+  private shown: SessionStatus = { status: "connecting" };
 
   /** Counts `state_changed` events, to tell a read's answer is older. */
   private stateEvents = 0;
@@ -143,9 +157,27 @@ class Enforcer {
       this.navigation.blockedAddress(tabId),
     );
     this.permissions = api.permissions;
+    this.badge = new SessionBadge(api.action);
+    answerSessionReads(api.runtime, () => {
+      const status = this.shown;
+      // Someone is looking, so a retry that is scheduled runs now. The
+      // popup's next question gets what comes of it.
+      this.connection.connectNow();
+      return status;
+    });
+    answerAddSite(api.runtime, {
+      request: (payload) => this.connection.request(payload),
+      isStrict: () =>
+        this.state !== null &&
+        this.state.phase !== "idle" &&
+        this.state.lockKind === STRICT_LOCK,
+    });
     this.connection = new HostConnection(api.runtime, {
       connected: () => {
         this.connected();
+      },
+      lost: () => {
+        this.show({ status: "unreachable" });
       },
       event: (payload) => {
         this.event(payload);
@@ -235,7 +267,17 @@ class Enforcer {
       answer?.type === "state" ? parseServiceState(answer.state) : null;
     if (state !== null) {
       this.takeState(state, rereadList);
+    } else if (this.shown.status === "connecting") {
+      // The host is there, but not the service behind it. Once a state has
+      // come, a read that fails changes nothing.
+      this.show({ status: "unreachable" });
     }
+  }
+
+  /** Shows a status on the icon now, and in the popup when it asks. */
+  private show(status: SessionStatus): void {
+    this.shown = status;
+    this.badge.show(status);
   }
 
   private event(payload: Payload): void {
@@ -264,6 +306,7 @@ class Enforcer {
     }
     this.state = state;
     this.stateReadAt = Date.now();
+    this.show(toSessionStatus(state, this.stateReadAt));
     if (id === null) {
       this.stopListRetry();
     } else if (rereadList || this.list?.id !== id) {
@@ -377,8 +420,9 @@ class Enforcer {
 /**
  * Starts everything the service worker does against `api`, the real `chrome`
  * in the extension: connects to the native messaging host, follows the
- * session, keeps the blocking rules up to date and answers the block page. It
- * returns at once, and nothing it does later throws out of it.
+ * session, keeps the blocking rules and the icon's badge up to date, and
+ * answers the block page and the popup. It returns at once, and nothing it
+ * does later throws out of it.
  */
 export function startWorker(api: WorkerApi): void {
   new Enforcer(api);

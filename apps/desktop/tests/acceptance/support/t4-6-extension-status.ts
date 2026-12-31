@@ -2,7 +2,8 @@
 
 // What the extension status specs share (T-4.6, and T-4.7, which adds
 // Brave): the texts each status reads, the service's answer to
-// `get_extension_status`, and finding one browser's row on a page.
+// `get_extension_status`, finding one browser's row on a page, and the
+// sidebar's one summary line (T-6.14).
 //
 // A row is an element whose text names one browser ("Chrome", "Edge",
 // "Brave", such as "Google Chrome" and "Microsoft Edge" in the mockup) and
@@ -29,6 +30,34 @@ export const STATUS: Record<Locale, Record<Status, RegExp>> = {
     no_site_access: /\bsin acceso a (los )?sitios\b/i,
     inactive: /\bextensión (inactiva|no activa)\b/i,
     unknown: /\bdesconocido\b/i,
+  },
+};
+
+/**
+ * The sidebar's line that sums up every browser (T-6.14): how many have the
+ * extension active, none, or that it isn't known.
+ */
+export const SUMMARY: Record<
+  Locale,
+  { active: (count: number) => RegExp; none: RegExp; unknown: RegExp }
+> = {
+  en: {
+    active: (count) =>
+      new RegExp(
+        `\\bextension active in ${count} browser${count === 1 ? "" : "s"}\\b`,
+        "i",
+      ),
+    none: /\bextension not active in any browser\b/i,
+    unknown: /\bextension status unknown\b/i,
+  },
+  es: {
+    active: (count) =>
+      new RegExp(
+        `\\bextensión activa en ${count} ${count === 1 ? "navegador" : "navegadores"}\\b`,
+        "i",
+      ),
+    none: /\bextensión no activa en ningún navegador\b/i,
+    unknown: /\bestado de la extensión desconocido\b/i,
   },
 };
 

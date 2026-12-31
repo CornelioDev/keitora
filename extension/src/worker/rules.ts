@@ -16,6 +16,13 @@
 // - The domains and IPv4 addresses that a target blocks whole share one rule
 //   (`requestDomains` covers each with its subdomains, by whole labels). An
 //   IPv6 address, which must match exactly, gets one regex rule.
+// - The bare domain of a target `www.x` must match exactly too, not with its
+//   subdomains. The bare domains with the same number of labels share one
+//   rule: `requestDomains` lets in each with its subdomains, and the regex
+//   only hosts with that many labels, which no subdomain has. If the browser
+//   refuses the regex, or cannot check it, each gets two `urlFilter` rules
+//   instead (`blockExactHost`). With a path, they are a set of hosts of
+//   their own, per number of labels, in what follows.
 // - The targets with the same path share a few short regex rules, each one
 //   part of the core's comparison (path-regex.ts): the path itself, the path
 //   before an encoded separator, and a `..` that a lenient reading climbs
@@ -59,7 +66,12 @@ import {
   plainPathRegex,
   segments,
 } from "./path-regex";
-import { type SiteHost, isAmbiguousPath, readSitePattern } from "./patterns";
+import {
+  type SiteHost,
+  bareDomain,
+  isAmbiguousPath,
+  readSitePattern,
+} from "./patterns";
 
 /** Pages, frames and plugin objects: what a person sees. Images pass. */
 const RESOURCE_TYPES: ResourceType[] = ["main_frame", "sub_frame", "object"];
@@ -89,6 +101,19 @@ const ANY_HOST_START = "^(https?://)(?:[^/?]*@)?([^/?]*)";
  */
 const ANY_HOST = `${ANY_HOST_START}.*$`;
 
+/**
+ * The start of an address whose host has exactly `labels` labels, with any
+ * port, capturing like {@link ANY_HOST_START}. With `requestDomains` of that
+ * many labels, it matches those hosts and none of their subdomains, which
+ * have more. It relies on Chrome giving the rules a canonical address, with a
+ * `/` after the host and any `@` of the user info encoded, and requiring both
+ * conditions of a rule. Dots in the user info don't count as labels, and a
+ * trailing dot of the host is gone by then ({@link TRAILING_DOTS}).
+ */
+function labelsStart(labels: number): string {
+  return `^(https?://)(?:[^/?]*@)?((?:[^./?]+\\.){${labels - 1}}[^./?]+)`;
+}
+
 /** The start of every address, captured as nothing, for `allow` rules. */
 const ANY_HOST_PLAIN = "^https?://[^/?]*";
 
@@ -98,9 +123,6 @@ const ANY_HOST_PLAIN = "^https?://[^/?]*";
  */
 const TRAILING_DOTS =
   "^(https?://)(?:[^/?]*@)?([^/?#:]*[^/?#:.])\\.+((?::[0-9]*)?(?:[/?].*)?)$";
-
-/** The block page, as `runtime.getURL` names it. */
-export const BLOCK_PAGE_PATH = "block-page/index.html";
 
 /** The parts of a blocklist that the rules enforce. */
 export interface SiteList {
@@ -176,18 +198,38 @@ class Sites {
   readonly domainPaths = new Map<string, Set<string>>();
   /** The paths of the IPv6 patterns with a path, by address. */
   readonly ipv6Paths = new Map<string, Set<string>>();
+  /** The bare domains of `www.` targets, covered whole but exactly. */
+  readonly bareDomains = new Set<string>();
+  /** Those of the `www.` targets with a path, by number of labels and path. */
+  readonly barePaths = new Map<number, Map<string, Set<string>>>();
 
   /**
    * Reads the usable patterns of `patterns`; with `exceptions`, leaves out
-   * those with an ambiguous path, which never apply.
+   * those with an ambiguous path, which never apply, and the bare domains,
+   * which only targets cover.
    */
   constructor(patterns: readonly string[], exceptions: boolean) {
     for (const pattern of patterns) {
       const site = readSitePattern(pattern);
       if (site !== null && !(exceptions && isAmbiguousPath(site.path))) {
         this.add(site.host, site.path);
+        const bare = exceptions ? null : bareDomain(site.host);
+        if (bare !== null) {
+          this.addBare(bare, site.path);
+        }
       }
     }
+  }
+
+  private addBare(name: string, path: string): void {
+    if (path === "") {
+      this.bareDomains.add(name);
+      return;
+    }
+    const labels = labelCount(name);
+    const paths = this.barePaths.get(labels) ?? new Map<string, Set<string>>();
+    addTo(paths, path, name);
+    this.barePaths.set(labels, paths);
   }
 
   private add(host: SiteHost, path: string): void {
@@ -211,12 +253,22 @@ class Sites {
   }
 }
 
+/** How many labels a domain has. */
+function labelCount(name: string): number {
+  return name.split(".").length;
+}
+
+/** Groups domains by how many labels they have. */
+function byLabelCount(names: Iterable<string>): Map<number, Set<string>> {
+  const groups = new Map<number, Set<string>>();
+  for (const name of names) {
+    addTo(groups, labelCount(name), name);
+  }
+  return groups;
+}
+
 /** Adds `value` to the set of `key` in `map`. */
-function addTo(
-  map: Map<string, Set<string>>,
-  key: string,
-  value: string,
-): void {
+function addTo<Key>(map: Map<Key, Set<string>>, key: Key, value: string): void {
   const set = map.get(key) ?? new Set<string>();
   set.add(value);
   map.set(key, set);
@@ -277,6 +329,31 @@ class RuleList {
     );
   }
 
+  /**
+   * Two rules, one per scheme, that redirect the host `name`, on any port and
+   * none of its subdomains, to the block page, without a regex: in a
+   * `urlFilter`, `|` is the start of the address and `^` a character that
+   * can't go on a host name. Short of a regex, an address with user info gets
+   * past them; the navigation listener still blocks it in a tab.
+   */
+  blockExactHost(name: string): void {
+    for (const scheme of ["http", "https"]) {
+      const site = `${scheme}://${name}`;
+      this.add(
+        BLOCK_PRIORITY,
+        {
+          type: "redirect",
+          redirect: { url: `${this.blockPageUrl}?url=${site}` },
+        },
+        {
+          requestDomains: [name],
+          urlFilter: `|${site}^`,
+          isUrlFilterCaseSensitive: false,
+        },
+      );
+    }
+  }
+
   /** A rule that lets what it matches through, whatever blocks it. */
   allow(condition: Condition): void {
     this.add(EXCEPTION_PRIORITY, { type: "allow" }, condition);
@@ -307,7 +384,8 @@ class RuleList {
 
 /**
  * The targets with a path on one set of hosts: the domains and IPv4
- * addresses of the list, or one IPv6 address.
+ * addresses of the list, the bare domains of its `www.` targets with the same
+ * number of labels, or one IPv6 address.
  */
 interface PathTargets {
   /** The start of its regexes, capturing the scheme and the host. */
@@ -522,7 +600,8 @@ async function pathExceptionConditions(
  * so is an exception with an ambiguous path, which could never apply.
  *
  * @param blockPageUrl the block page's full address, from `runtime.getURL`.
- * @param isSupported asked about every regex built from a path.
+ * @param isSupported asked about every regex built from a path or from a
+ *   number of labels.
  */
 export async function blockingRules(
   list: SiteList,
@@ -548,6 +627,20 @@ export async function blockingRules(
       },
     });
   }
+  for (const [labels, barePaths] of targets.barePaths) {
+    groups.push({
+      start: labelsStart(labels),
+      paths: [...barePaths].map(([path, names]) => ({
+        path,
+        domains: [...names].sort(),
+      })),
+      blockWhole: (path) => {
+        for (const name of barePaths.get(path) ?? []) {
+          targets.bareDomains.add(name);
+        }
+      },
+    });
+  }
   for (const [address, paths] of targets.ipv6Paths) {
     groups.push({
       start: exactHostStart(address, true),
@@ -557,11 +650,14 @@ export async function blockingRules(
       },
     });
   }
-  // Every regex rule other than those of the paths: the host rule, the IPv6
-  // addresses (and room for those blocked whole as a fallback), the
-  // IPv4-mapped forms, the exceptions and the trailing dots.
+  // Every regex rule other than those of the paths: the host rule, the bare
+  // domains by number of labels and the IPv6 addresses (each with room for
+  // those blocked whole as a fallback), the IPv4-mapped forms, the exceptions
+  // and the trailing dots.
   const others =
     1 +
+    byLabelCount(targets.bareDomains).size +
+    targets.barePaths.size +
     targets.ipv6.size +
     targets.ipv6Paths.size +
     targets.ipv4.size +
@@ -580,6 +676,17 @@ export async function blockingRules(
       requestDomains: [...targets.domains].sort(),
       regexFilter: ANY_HOST,
     });
+  }
+  for (const [labels, names] of byLabelCount(targets.bareDomains)) {
+    const requestDomains = [...names].sort();
+    const regexFilter = `${labelsStart(labels)}[/?].*$`;
+    if (await isSupported(regexFilter, true)) {
+      rules.block({ requestDomains, regexFilter });
+    } else {
+      requestDomains.forEach((name) => {
+        rules.blockExactHost(name);
+      });
+    }
   }
   for (const address of [...targets.ipv6].sort()) {
     rules.block({ regexFilter: `${exactHostStart(address, true)}[/?#].*$` });

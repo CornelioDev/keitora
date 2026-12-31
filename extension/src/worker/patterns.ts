@@ -24,7 +24,10 @@ export type SiteHost =
 
 /** A usable pattern. */
 export interface SitePattern {
-  /** What it covers: a domain with its subdomains, or one IP address. */
+  /**
+   * What it covers: a domain with its subdomains, or one IP address. A target
+   * also covers its {@link bareDomain}.
+   */
   host: SiteHost;
   /**
    * The path below which it applies, empty when it covers the whole host:
@@ -96,6 +99,34 @@ export function readSitePattern(pattern: string): SitePattern | null {
     return null;
   }
   return { host, path };
+}
+
+/**
+ * The name after one leading `www.` of a pattern's domain, if it has a dot:
+ * `reddit.com` for `www.reddit.com`, `null` for `www.example`. A target also
+ * covers that name, exactly; an exception does not (keitora-core's
+ * `bare_domain`).
+ */
+export function bareDomain(host: SiteHost): string | null {
+  if (host.kind !== "domain" || !host.name.startsWith("www.")) {
+    return null;
+  }
+  const bare = host.name.slice("www.".length);
+  return bare.includes(".") ? bare : null;
+}
+
+/**
+ * Whether a value is one host the service takes to add to a blocklist
+ * (keitora-ipc's `check_bare_host`): a usable pattern with no path, no
+ * wildcard and no space around it.
+ */
+export function isBareHost(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    !/[/\\*]/.test(value) &&
+    value.trim() === value &&
+    readSitePattern(value) !== null
+  );
 }
 
 function readHost(text: string): SiteHost | null {

@@ -8,7 +8,7 @@
 //! id the service wouldn't accept.
 
 use keitora_core::engine::{LockKind, Phase as CorePhase, PomodoroPreset};
-use keitora_core::model::{Blocklist, MAX_ID_LEN, ValidationError};
+use keitora_core::model::{Blocklist, MAX_ID_LEN, SitePattern, ValidationError};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{ProtocolError, ValidationKind};
@@ -48,6 +48,25 @@ pub(crate) fn check_id(text: &str, max: usize) -> Result<(), ValidationKind> {
 /// Checks the id of a blocklist named in a request, such as `blocklist_id`.
 pub(crate) fn check_blocklist_id(text: &str) -> Result<(), ValidationKind> {
     check_id(text, MAX_ID_LEN)
+}
+
+/// Checks that `site` is what [`Request::AddSite`](crate::Request::AddSite)
+/// takes: a pattern the site matcher can use that is one host, a domain or an
+/// IP address, with no path, no wildcard and no space around it. Decoding the
+/// request checks it, and so does the service, for a request that didn't come
+/// from the wire.
+///
+/// # Errors
+///
+/// What [`SitePattern::check`] says of a pattern no blocklist may hold, and
+/// [`ValidationKind::NotASitePattern`] for one that isn't a bare host.
+pub fn check_bare_host(site: &SitePattern) -> Result<(), ValidationKind> {
+    site.check()?;
+    let text = site.as_str();
+    if text.contains(['/', '\\', '*']) || text.trim() != text {
+        return Err(ValidationKind::NotASitePattern);
+    }
+    Ok(())
 }
 
 /// The id that ties a response to its request.

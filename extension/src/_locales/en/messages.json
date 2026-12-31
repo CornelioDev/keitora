@@ -1,7 +1,7 @@
 {
   "extensionName": {
     "message": "Keitora",
-    "description": "Name of the extension, shown in the browser's extension list. The product name is not translated."
+    "description": "Name of the extension, shown in the browser's extension list, as the tooltip of its icon and in its popup. The product name is not translated."
   },
   "extensionDescription": {
     "message": "Blocks distracting websites during your Keitora focus sessions.",
@@ -45,23 +45,23 @@
   },
   "blockPageRemaining": {
     "message": "remaining",
-    "description": "Label next to the countdown on the block page, as in '14:32 remaining'."
+    "description": "Label next to the countdown on the block page and in the popup, as in '14:32 remaining'."
   },
   "blockPagePhaseFocus": {
     "message": "Focus",
-    "description": "Name of the focus phase, shown next to the countdown on the block page."
+    "description": "Name of the focus phase, shown next to the countdown on the block page and in the popup."
   },
   "blockPagePhaseShortBreak": {
     "message": "Short break",
-    "description": "Name of the short break phase, shown next to the countdown on the block page."
+    "description": "Name of the short break phase, shown next to the countdown on the block page and in the popup."
   },
   "blockPagePhaseLongBreak": {
     "message": "Long break",
-    "description": "Name of the long break phase, shown next to the countdown on the block page."
+    "description": "Name of the long break phase, shown next to the countdown on the block page and in the popup."
   },
   "blockPageCycle": {
     "message": "cycle $CYCLE$ of $CYCLES$",
-    "description": "Which cycle of the session is running, shown next to the countdown on the block page.",
+    "description": "Which cycle of the session is running, shown next to the countdown on the block page and in the popup.",
     "placeholders": {
       "cycle": {
         "content": "$1",
@@ -106,5 +106,77 @@
   "blockPageFooter": {
     "message": "Blocked by Keitora",
     "description": "Footer of the block page, saying which program blocked the site."
+  },
+  "popupPaused": {
+    "message": "Paused",
+    "description": "Shown in the popup of the extension's icon while the session is paused."
+  },
+  "popupConnecting": {
+    "message": "Connecting to Keitora…",
+    "description": "Shown in the popup of the extension's icon, for three seconds at most, until the extension knows whether a session is running."
+  },
+  "popupIdle": {
+    "message": "No session is running.",
+    "description": "Shown in the popup of the extension's icon when no Keitora session is running."
+  },
+  "popupUnreachable": {
+    "message": "Keitora cannot be reached right now. Any sites it was blocking stay blocked until it can.",
+    "description": "Shown in the popup of the extension's icon when the extension cannot reach Keitora (its service is not installed or not running; closing the Keitora app does not cause it). The extension keeps the blocking rules it had, if any, until it hears from Keitora again."
+  },
+  "popupAddSiteHeading": {
+    "message": "Block this site",
+    "description": "Heading of the part of the popup that adds the site of the current tab to a blocklist. The name of the site comes below it."
+  },
+  "popupAddSiteList": {
+    "message": "Blocklist",
+    "description": "Label of the control in the popup that chooses which of the user's blocklists the site is added to."
+  },
+  "popupAddSiteAdd": {
+    "message": "Add",
+    "description": "Button in the popup that adds the site of the current tab to the chosen blocklist."
+  },
+  "popupAddSiteNoSite": {
+    "message": "Keitora does not see a website in this tab.",
+    "description": "Shown in the popup instead of the controls when the current tab has no website that can be added: a page of the browser, a file, or a site the extension has no access to."
+  },
+  "popupAddSiteNoLists": {
+    "message": "You have no blocklists yet. Create one in the Keitora app to add this site to it.",
+    "description": "Shown in the popup instead of the controls when the user has no blocklists."
+  },
+  "popupAddSiteListsUnavailable": {
+    "message": "Your blocklists cannot be read right now. Close this box and open it again.",
+    "description": "Shown in the popup instead of the controls when the user's blocklists could not be read. 'This box' is the popup, not the browser's window."
+  },
+  "popupAddSiteAdded": {
+    "message": "Added. Sessions with this list will block it.",
+    "description": "Shown in the popup once the site is in the chosen blocklist."
+  },
+  "popupAddSiteAlready": {
+    "message": "This site is already in this list.",
+    "description": "Shown in the popup when the chosen blocklist already has the site, or a domain that covers it, so there is nothing to add. It does not say that the site is blocked: an exception of the list may still keep it open."
+  },
+  "popupAddSiteExcepted": {
+    "message": "This list has an exception that allows this site. Remove the exception first, in the Keitora app.",
+    "description": "Shown in the popup when an exception of the chosen blocklist would keep the site open even if it were added."
+  },
+  "popupAddSiteFull": {
+    "message": "This list is full. Remove something from it first, in the Keitora app.",
+    "description": "Shown in the popup when the chosen blocklist has as many sites and apps as it can."
+  },
+  "popupAddSiteStrict": {
+    "message": "A strict session is running, so your blocklists cannot be changed until it ends.",
+    "description": "Shown in the popup during a strict session, which locks every blocklist."
+  },
+  "popupAddSiteNotFound": {
+    "message": "This list no longer exists.",
+    "description": "Shown in the popup when the chosen blocklist was deleted after the popup opened."
+  },
+  "popupAddSiteInvalid": {
+    "message": "This site cannot be added to a blocklist.",
+    "description": "Shown in the popup when Keitora cannot block an address like the site's, whatever the blocklist."
+  },
+  "popupAddSiteFailed": {
+    "message": "The site cannot be added right now. Close this box and open it again.",
+    "description": "Shown in the popup when Keitora did not say whether the site can be added, or whether it was. 'This box' is the popup, not the browser's window."
   }
 }

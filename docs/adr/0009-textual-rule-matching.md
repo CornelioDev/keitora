@@ -1,6 +1,6 @@
 # 0009 — Match sites and apps as text, failing toward the safe side
 
-- **Status:** Accepted
+- **Status:** Accepted, amended by [ADR-0044](0044-a-www-target-covers-the-bare-domain.md) (a target `www.x` also covers `x`)
 - **Date:** 2026-11-09
 
 ## Context

@@ -61,6 +61,12 @@
       "serviceUnavailable": "El servicio de Keitora no está en ejecución, así que la sesión no se inició.",
       "other": "No se pudo iniciar la sesión. Inténtalo de nuevo."
     },
+    "closeApps": {
+      "title": "Estas aplicaciones se cerrarán",
+      "description": "Keitora las cierra sin guardar en cuanto empieza la sesión. Si tienes trabajo pendiente en ellas, guárdalo antes.",
+      "cancel": "Cancelar",
+      "confirm": "Iniciar y cerrarlas"
+    },
     "strictConfirm": {
       "title": "¿Iniciar sesión estricta?",
       "locked": "Durante este ciclo no podrás detener, pausar ni editar la lista «{blocklist}». | Durante los {n} ciclos no podrás detener, pausar ni editar la lista «{blocklist}».",
@@ -73,6 +79,7 @@
       "blocks": "{sites} · {apps}",
       "sites": "{n} sitio | {n} sitios",
       "apps": "{n} app | {n} apps",
+      "openApps": "Estas aplicaciones están abiertas y se cerrarán sin guardar:",
       "acknowledge": "Entiendo que no podré detenerla antes de tiempo.",
       "cancel": "Cancelar",
       "confirm": "Iniciar sesión estricta"
@@ -265,7 +272,8 @@
       "notConnected": "Servicio no conectado"
     },
     "extension": {
-      "label": "Extensión del navegador",
+      "active": "Extensión no activa en ningún navegador | Extensión activa en {n} navegador | Extensión activa en {n} navegadores",
+      "unknown": "Estado de la extensión desconocido",
       "row": "{browser}: {status}"
     }
   },
@@ -315,10 +323,21 @@
       "launchAtLoginReadError": "Keitora no pudo leer este ajuste de Windows.",
       "strictByDefault": "Modo estricto por defecto",
       "strictByDefaultDescription": "El temporizador empieza con el modo estricto activado. Aun así confirmas cada sesión estricta antes de que empiece.",
-      "soundOnPhaseChange": "Sonido al cambiar de fase",
-      "soundOnPhaseChangeDescription": "La notificación de una nueva fase, o de una sesión completada, reproduce el sonido de notificación de Windows.",
+      "alarm": "Alarma",
+      "alarmDescription": "Suena al terminar una fase o una sesión, aunque Windows no muestre la notificación.",
+      "playAlarm": "Probar la alarma",
       "language": "Idioma",
       "theme": "Tema"
+    },
+    "alarms": {
+      "none": "Ninguna",
+      "alarm_clock": "Despertador clásico",
+      "alarm_clock_double": "Despertador de dos toques",
+      "alarm_clock_soft": "Despertador suave",
+      "chime": "Campanilla",
+      "bell": "Campana",
+      "marimba": "Marimba",
+      "digital": "Digital"
     },
     "languages": {
       "system": "Sistema",

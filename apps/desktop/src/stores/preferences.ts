@@ -10,6 +10,7 @@ import {
   type LanguagePreference,
   type ThemePreference,
 } from "@/lib/preferences";
+import type { Alarm } from "@/services/types";
 
 /**
  * The Settings page's choices that stay in the app (src/lib/preferences.ts):
@@ -18,7 +19,7 @@ import {
  *
  * The store only keeps the choices; the app shell applies the theme, the
  * Settings page switches the language, the `ui` store follows strict by
- * default, and useNotifications gives Rust the sound choice.
+ * default, and useNotifications gives Rust the alarm.
  */
 export const usePreferencesStore = defineStore("preferences", () => {
   const stored = readPreferences(webStorage());
@@ -29,8 +30,8 @@ export const usePreferencesStore = defineStore("preferences", () => {
   const theme = ref<ThemePreference>(stored.theme);
   /** Whether the Timer page's strict switch starts on. */
   const strictByDefault = ref(stored.strictByDefault);
-  /** Whether a phase change plays a sound (useNotifications). */
-  const soundOnPhaseChange = ref(stored.soundOnPhaseChange);
+  /** What sounds when a phase or a session ends (useNotifications). */
+  const alarm = ref<Alarm>(stored.alarm);
 
   function setLanguage(value: LanguagePreference): void {
     language.value = value;
@@ -47,19 +48,19 @@ export const usePreferencesStore = defineStore("preferences", () => {
     savePreference(webStorage(), "strictByDefault", value);
   }
 
-  function setSoundOnPhaseChange(value: boolean): void {
-    soundOnPhaseChange.value = value;
-    savePreference(webStorage(), "soundOnPhaseChange", value);
+  function setAlarm(value: Alarm): void {
+    alarm.value = value;
+    savePreference(webStorage(), "alarm", value);
   }
 
   return {
     language,
     theme,
     strictByDefault,
-    soundOnPhaseChange,
+    alarm,
     setLanguage,
     setTheme,
     setStrictByDefault,
-    setSoundOnPhaseChange,
+    setAlarm,
   };
 });

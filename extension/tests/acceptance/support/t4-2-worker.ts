@@ -81,6 +81,11 @@
 // The host answers `report_extension` with `ok`, as the service does for a
 // host the browser started.
 //
+// Added for T-6.17's popup requests: `host.answers`, by request type, answers
+// a request the host does not answer on its own (`list_blocklists`,
+// `add_site`), or in place of its usual answer; and `ask` takes how long the
+// page waits for a worker that answers late.
+//
 // Tests drive navigations with `navigate` (below): a committed navigation
 // fires onBeforeNavigate, then onCommitted unless the worker already sent the
 // tab elsewhere; it involves no `declarativeNetRequest` request, as when a
@@ -513,6 +518,14 @@ export class NativeHostFake {
     | {
         kind: "silent";
       } = { kind: "state" };
+  /**
+   * Answers to the requests of a type, before any other answer; `undefined`
+   * is no answer.
+   */
+  readonly answers = new Map<
+    string,
+    (payload: SentRequest["payload"]) => unknown
+  >();
   /** How `get_blocklist` is answered, by id. */
   readonly blocklists = new Map<string, BlocklistReply>();
 
@@ -620,6 +633,10 @@ export class NativeHostFake {
   }
 
   private replyTo(request: SentRequest): unknown {
+    const answer = this.answers.get(request.payload.type);
+    if (answer !== undefined) {
+      return answer(request.payload);
+    }
     switch (request.payload.type) {
       case "subscribe":
         return { type: "subscribed" };
@@ -779,6 +796,13 @@ export interface PermissionsChange {
 
 /** The `chrome` APIs the service worker is given. */
 export class ChromeWorkerFake {
+  /**
+   * The text on the toolbar icon (T-6.16). The browser keeps it after the
+   * worker that set it is gone, so a test can leave one before launching.
+   */
+  badge = "";
+  /** Whether `action.setBadgeText` rejects. */
+  badgeFails = false;
   readonly host: NativeHostFake;
   readonly dnr: DnrFake;
   /** The host access the user grants now; all of it unless a test changes it. */
@@ -844,6 +868,11 @@ export class ChromeWorkerFake {
       onInstalled: EventFake<(details: unknown) => void>;
     };
     declarativeNetRequest: DnrFake["api"];
+    action: {
+      setBadgeText(details: { text: string }): Promise<void>;
+      setBadgeBackgroundColor(details: unknown): Promise<void>;
+      setBadgeTextColor(details: unknown): Promise<void>;
+    };
     webNavigation: {
       onBeforeNavigate: NavigationEventFake;
       onCommitted: NavigationEventFake;
@@ -901,6 +930,22 @@ export class ChromeWorkerFake {
         onInstalled: this.onInstalled,
       },
       declarativeNetRequest: this.dnr.api,
+      action: {
+        setBadgeText: (details) => {
+          if (this.badgeFails) {
+            return Promise.reject(new Error("setBadgeText failed"));
+          }
+          // The badge of every tab: one set for a single tab would leave
+          // the others with the old text.
+          if (Object.keys(details).join() !== "text") {
+            throw new Error(`setBadgeText ${JSON.stringify(details)}`);
+          }
+          this.badge = details.text;
+          return Promise.resolve();
+        },
+        setBadgeBackgroundColor: () => Promise.resolve(),
+        setBadgeTextColor: () => Promise.resolve(),
+      },
       webNavigation: {
         onBeforeNavigate: this.onBeforeNavigate,
         onCommitted: this.onCommitted,
@@ -1190,12 +1235,13 @@ export class ChromeWorkerFake {
 
   /**
    * Sends a message to the worker as a page of the extension would, and waits
-   * for its answer. As in Chrome, the channel closes after the listeners run
-   * unless one of them returned `true`.
+   * for its answer, for `waitMs` of the faked clock if given. As in Chrome, the
+   * channel closes after the listeners run unless one of them returned `true`.
    */
   async ask(
     message: unknown,
     sender: Sender = blockPageSender(),
+    waitMs = 0,
   ): Promise<Answer> {
     let open = true;
     let answered = false;
@@ -1217,6 +1263,9 @@ export class ChromeWorkerFake {
       open = false;
     }
     await settle();
+    if (waitMs > 0) {
+      await elapse(waitMs);
+    }
     open = false;
     return { answered, response };
   }

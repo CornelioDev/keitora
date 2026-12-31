@@ -526,9 +526,16 @@ impl Client {
     /// Connects to the service's pipe, waiting up to [`WAIT`] while it
     /// doesn't exist yet or is busy.
     pub(crate) async fn connect() -> Self {
+        Self::connect_to(PIPE_NAME).await
+    }
+
+    /// Like [`Client::connect`], to the pipe `name`: a `PipeServer` that
+    /// the test runs in its own process, under a name of its own, so that it
+    /// needs no service and not the real pipe's name (T-6.18).
+    pub(crate) async fn connect_to(name: &str) -> Self {
         let start = Instant::now();
         loop {
-            match open_client(PIPE_NAME, CLIENT_ACCESS) {
+            match open_client(name, CLIENT_ACCESS) {
                 Ok(pipe) => {
                     return Self {
                         pipe,
@@ -547,7 +554,7 @@ impl Client {
                     tokio::time::sleep(Duration::from_millis(50)).await;
                 }
                 Err(error) => panic!(
-                    "couldn't connect to {PIPE_NAME} within {WAIT:?}: {error}; the service \
+                    "couldn't connect to {name} within {WAIT:?}: {error}; the service \
                      must serve its pipe"
                 ),
             }

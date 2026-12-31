@@ -23,7 +23,7 @@ pub(super) const DUMMY_ENV: &str = "KEITORA_MONITOR_UNIT_DUMMY";
 
 /// Drops every event.
 #[derive(Debug)]
-struct NoEvents;
+pub(super) struct NoEvents;
 
 impl EventSink for NoEvents {
     fn publish(&self, _event: Event) {}

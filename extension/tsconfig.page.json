@@ -1,5 +1,5 @@
 {
-  // The extension's pages, which run in a browser tab and use the DOM.
+  // The extension's pages, which run in a tab or in the popup and use the DOM.
   // `lib` is the only difference from tsconfig.app.json: the DOM's types and
   // the WebWorker's declare the same names, so they cannot share a program.
   "compilerOptions": {
@@ -7,7 +7,7 @@
     "module": "ESNext",
     "lib": ["ES2022", "DOM", "DOM.Iterable"],
     // TypeScript 6 loads no `@types/*` packages unless they are listed. The
-    // page has none: it talks to `chrome` through types it declares itself.
+    // pages have none: they talk to `chrome` through types they declare.
     "types": [],
     "skipLibCheck": true,
 
@@ -23,6 +23,6 @@
     "noUnusedParameters": true,
     "noFallthroughCasesInSwitch": true
   },
-  "include": ["src/block-page/**/*.ts"],
+  "include": ["src/block-page/**/*.ts", "src/popup/**/*.ts"],
   "exclude": ["src/**/*.spec.ts"]
 }

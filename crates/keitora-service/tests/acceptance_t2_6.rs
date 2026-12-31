@@ -194,13 +194,14 @@
 
 #![cfg(test)]
 
+#[path = "acceptance_fixtures/short_names.rs"]
+mod short_names;
 #[path = "acceptance_t2_9/spawn.rs"]
 mod spawn;
 
 use std::cell::RefCell;
 use std::fs;
 use std::io;
-use std::os::windows::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -218,6 +219,7 @@ use keitora_service::store::{DB_FILE_NAME, Store};
 use rusqlite::{Connection, OpenFlags};
 
 use self::fake::TestClock;
+use self::short_names::long_named_dummy;
 use self::spawn::{Started, start};
 
 /// The id of the blocklist the tests start sessions with.
@@ -1176,64 +1178,12 @@ fn enforcement_doesnt_wait_for_a_store_a_reader_holds() {
 // PM6 — 8.3 short names (security, review M-1)
 // ---------------------------------------------------------------------------
 
-/// A copy of this test binary under a long file name in a fresh folder of
-/// the system's temporary folder, on a local drive, which has 8.3 short
-/// names; removed when dropped.
-struct LongNamedDummy {
-    dir: PathBuf,
-    /// The long form of its full path, as `GetLongPathNameW` gives it.
-    long: String,
-    /// Its full path in 8.3 short form, folders and file name alike.
-    short: String,
-}
-
-impl Drop for LongNamedDummy {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.dir);
-    }
-}
-
-/// A copy of this test binary named `file_name` (which must not fit 8.3),
-/// with the long and short forms of its path.
-fn long_named_dummy(test_name: &str, file_name: &str) -> LongNamedDummy {
-    let dir = std::env::temp_dir().join(format!(
-        "keitora-acceptance-t2-6-{test_name}-{}",
-        std::process::id()
-    ));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).expect("couldn't create a folder in the temporary folder");
-    let path = dir.join(file_name);
-    let exe = std::env::current_exe().expect("this test binary's path");
-    fs::copy(&exe, &path).expect("couldn't copy the dummy");
-
-    let canonical = fs::canonicalize(&path).expect("the copy's long path");
-    let long = path_text(&canonical);
-    // `%~sI` is the 8.3 form of the path, in every component that has one.
-    let output = Command::new("cmd.exe")
-        .raw_arg(format!("/d /c for %I in (\"{long}\") do @echo %~sI"))
-        .output()
-        .expect("cmd.exe runs");
-    let short = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-    let short_name = short.rsplit('\\').next().unwrap_or_default();
-    assert!(
-        short_name.contains('~') && Path::new(&short).is_file(),
-        "test environment: 8.3 short names must be enabled on the drive of the temporary \
-         folder ({}); `cmd /c for %I in (…) do @echo %~sI` gave `{short}`",
-        dir.display()
-    );
-    assert!(
-        !long.contains('~'),
-        "the long form has no short name: {long}"
-    );
-    LongNamedDummy { dir, long, short }
-}
-
 #[test]
 fn a_name_target_catches_a_program_launched_through_its_short_name() {
     let _one = one_monitor_at_a_time();
     let s = sandbox("a_name_target_catches_a_program_launched_through_its_short_name");
     let long_name = dummy_name("short-name-target-long-file-name");
-    let dummy = long_named_dummy("name", &long_name);
+    let dummy = long_named_dummy("t2-6-name", &long_name);
     let h = harness(&s, &[work_list(vec![by_name(&long_name)], false)]);
     let _monitor = h.monitor();
     h.start(preset(25, 5, 15, 4), LockKind::None);
@@ -1248,7 +1198,7 @@ fn a_name_target_catches_a_program_launched_through_its_short_name() {
 fn a_path_target_catches_a_program_launched_through_short_names() {
     let _one = one_monitor_at_a_time();
     let s = sandbox("a_path_target_catches_a_program_launched_through_short_names");
-    let dummy = long_named_dummy("path", &dummy_name("short-path-target-long-file-name"));
+    let dummy = long_named_dummy("t2-6-path", &dummy_name("short-path-target-long-file-name"));
     let h = harness(&s, &[work_list(vec![by_path(&dummy.long)], false)]);
     let _monitor = h.monitor();
     h.start(preset(25, 5, 15, 4), LockKind::None);

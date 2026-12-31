@@ -70,6 +70,9 @@ enum Payload<'a> {
     ListInstalledApps {
         page: &'a PageRequest,
     },
+    ListAppsToClose {
+        blocklist_id: &'a str,
+    },
     GetHistory {
         range: HistoryRange,
         page: &'a PageRequest,
@@ -285,6 +288,22 @@ pub(crate) async fn list_installed_apps(
     }
 }
 
+/// The names of the open programs a session with the blocklist would close
+/// at once, to warn the user before it starts. Asking closes nothing.
+#[tauri::command]
+pub(crate) async fn list_apps_to_close(
+    client: State<'_, Client>,
+    blocklist_id: String,
+) -> Result<Vec<String>, CommandError> {
+    let payload = Payload::ListAppsToClose {
+        blocklist_id: &blocklist_id,
+    };
+    match send(&client, payload).await? {
+        Response::AppsToClose { names } => Ok(names),
+        _ => Err(CommandError::InvalidResponse),
+    }
+}
+
 /// One page of the finished sessions in `range`, newest first.
 #[tauri::command]
 pub(crate) async fn get_history(
@@ -429,6 +448,14 @@ mod tests {
             (
                 Payload::ListInstalledApps { page: &PAGE },
                 Request::ListInstalledApps { page: ipc_page() },
+            ),
+            (
+                Payload::ListAppsToClose {
+                    blocklist_id: "work",
+                },
+                Request::ListAppsToClose {
+                    blocklist_id: "work".to_owned(),
+                },
             ),
             (
                 Payload::GetHistory {

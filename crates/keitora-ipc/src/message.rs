@@ -10,6 +10,7 @@
 //! duration.
 
 use keitora_core::engine::{LockKind, PomodoroPreset};
+use keitora_core::model::SitePattern;
 use serde::Serialize;
 
 use crate::error::ProtocolError;
@@ -112,6 +113,16 @@ pub enum Request {
         /// The blocklist, already checked.
         blocklist: ValidatedBlocklist,
     },
+    /// Adds one site to a stored blocklist, as a site target at its end, and
+    /// changes nothing else. It is the one change the native messaging host
+    /// forwards for the browser extension (ADR-0043). Any strict session
+    /// refuses it, whatever its blocklist.
+    AddSite {
+        /// The blocklist's id.
+        blocklist_id: String,
+        /// The site: a bare host ([`check_bare_host`](crate::check_bare_host)).
+        site: SitePattern,
+    },
     /// Deletes a blocklist; a strict session refuses to delete its own.
     DeleteBlocklist {
         /// The blocklist's id.
@@ -128,6 +139,14 @@ pub enum Request {
     ListInstalledApps {
         /// Which part of the list.
         page: PageRequest,
+    },
+    /// Which of the client's open programs a session with a blocklist would
+    /// close at once, to warn the user before it starts. Asking closes
+    /// nothing. The service tells who the client is from the pipe, never
+    /// from the message.
+    ListAppsToClose {
+        /// The blocklist the session would enforce.
+        blocklist_id: String,
     },
     /// A page of the finished sessions.
     GetHistory {
@@ -182,6 +201,14 @@ pub enum Response {
         /// The blocklist.
         blocklist: ValidatedBlocklist,
     },
+    /// The answer to [`Request::AddSite`]: the blocklist's site targets cover
+    /// the site. If they already did, its exceptions weren't looked at, and one
+    /// may still keep the site open.
+    SiteAdded {
+        /// Whether its site targets covered the whole host before, so that
+        /// nothing was added.
+        already_blocked: bool,
+    },
     /// The user's settings.
     Settings {
         /// The settings.
@@ -193,6 +220,15 @@ pub enum Response {
         items: Vec<InstalledApp>,
         /// Where the next page starts; `None` after the last.
         next_offset: Option<u32>,
+    },
+    /// The open programs a session would close at once. Not paged: a
+    /// blocklist has at most
+    /// [`MAX_TARGETS`](keitora_core::model::MAX_TARGETS) targets, and the
+    /// browsers the extension can't run in are few.
+    AppsToClose {
+        /// Their display names, each once: the blocklist's app targets in its
+        /// order, then the browsers. Never a path.
+        names: Vec<String>,
     },
     /// A page of the history.
     History {

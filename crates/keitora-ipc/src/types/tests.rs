@@ -45,3 +45,16 @@ fn the_browsers_are_listed_chrome_edge_then_brave() {
         [Browser::Chrome, Browser::Edge, Browser::Brave]
     );
 }
+
+#[test]
+fn a_bare_host_has_nothing_around_it() {
+    assert_eq!(check_bare_host(&SitePattern::new("news.example")), Ok(()));
+    // The matcher ignores spaces around a pattern, which a blocklist may hold.
+    for text in [" news.example", "news.example ", "\u{a0}news.example"] {
+        assert_eq!(
+            check_bare_host(&SitePattern::new(text)),
+            Err(ValidationKind::NotASitePattern),
+            "{text:?}"
+        );
+    }
+}

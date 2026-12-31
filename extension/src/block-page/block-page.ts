@@ -23,7 +23,6 @@ import {
   BLOCK_STATE,
   type BlockState,
   type NoStateReason,
-  type Phase,
   blockedHost,
   blockedSite,
   formatClock,
@@ -36,6 +35,14 @@ import {
   remainingAt,
   returnAddress,
 } from "./block-state";
+import {
+  type ChromeApi,
+  PHASE_KEYS,
+  chromeApi,
+  fill,
+  show,
+  whenReady,
+} from "./page";
 
 /** How often the page redraws the clock while it is open. */
 const TICK_MS = 1000;
@@ -46,13 +53,6 @@ const TICK_MS = 1000;
  */
 const ANSWER_WAIT_MS = 1000;
 
-/** The message that names each phase. */
-const PHASE_KEYS: Record<Phase, string> = {
-  focus: "blockPagePhaseFocus",
-  short_break: "blockPagePhaseShortBreak",
-  long_break: "blockPagePhaseLongBreak",
-};
-
 /**
  * What the page says when there is no state to show, by the reason the
  * worker gave (T-4.6, #252); without one it knows, `blockPageNoData`.
@@ -62,68 +62,6 @@ const NO_STATE_KEYS: Record<NoStateReason, string> = {
   break: "blockPageBreak",
   unreachable: "blockPageUnreachable",
 };
-
-/** The `chrome` APIs the page uses, which is as little as it needs. */
-interface ChromeApi {
-  runtime: {
-    /** The extension's own ID, which its service worker's messages carry. */
-    id: string;
-    sendMessage(message: unknown): Promise<unknown>;
-    onMessage: {
-      addListener(listener: (message: unknown, sender: unknown) => void): void;
-    };
-  };
-  i18n: {
-    getMessage(key: string, substitutions: string[]): string;
-    getUILanguage(): string;
-  };
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
-}
-
-/**
- * The `chrome` APIs, or `null` when the page runs outside an extension. It can
- * show nothing useful then, because even its own text comes from `chrome.i18n`.
- */
-function chromeApi(): ChromeApi | null {
-  const candidate = (globalThis as { chrome?: unknown }).chrome;
-  if (!isRecord(candidate)) {
-    return null;
-  }
-  const { runtime, i18n } = candidate;
-  if (!isRecord(runtime) || !isRecord(i18n)) {
-    return null;
-  }
-  const { onMessage } = runtime;
-  if (
-    typeof runtime.id !== "string" ||
-    typeof runtime.sendMessage !== "function" ||
-    !isRecord(onMessage) ||
-    typeof onMessage.addListener !== "function" ||
-    typeof i18n.getMessage !== "function" ||
-    typeof i18n.getUILanguage !== "function"
-  ) {
-    return null;
-  }
-  // The shape was just checked member by member. The cast is needed because
-  // the extension declares no ambient browser types, so `chrome` is `unknown`.
-  return candidate as unknown as ChromeApi;
-}
-
-/** Writes a slot's text. Data from outside arrives as text, never as markup. */
-function fill(id: string, text: string): void {
-  const slot = document.getElementById(id);
-  if (slot !== null) {
-    slot.textContent = text;
-  }
-}
-
-/** Shows or hides a part of the page. */
-function show(id: string, visible: boolean): void {
-  document.getElementById(id)?.toggleAttribute("hidden", !visible);
-}
 
 /** The page, which redraws itself whenever the state or the clock changes. */
 class BlockPage {
@@ -345,10 +283,4 @@ function start(): void {
   ).start();
 }
 
-// A module script runs after the document is parsed, so the page is normally
-// ready here; the check keeps it correct if it is ever loaded another way.
-if (document.readyState === "loading") {
-  document.addEventListener("DOMContentLoaded", start, { once: true });
-} else {
-  start();
-}
+whenReady(start);
