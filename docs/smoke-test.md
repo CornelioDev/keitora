@@ -19,23 +19,20 @@ The times are estimates for one person, and nobody has measured them yet.
 
 The maintainer decided on 2026-12-30 to test on real PCs instead of clean virtual machines, without the cases that don't suit a PC in daily use.
 
-**On the maintainer's PC, with Windows 11, Edge and Brave:** ST-01 to ST-05, ST-08, ST-09, ST-06, ST-10, ST-11, ST-33, ST-17 and ST-07, in that order. About 4 h. [On a PC in daily use](#on-a-pc-in-daily-use) says what changes there.
+**On the maintainer's PC, with Windows 11, Edge and Brave:** ST-01 to ST-05, ST-08, ST-09, ST-15, ST-06, ST-10, ST-11, ST-13, ST-33, ST-17, ST-14 and ST-07, in that order. About 5 h. ST-13, ST-14 and ST-15 were added on 2026-12-31, to prove #297, #148 and #314. [On a PC in daily use](#on-a-pc-in-daily-use) says what changes there.
 
 **On testers' PCs:** ST-02 to ST-04 and ST-07, by a short guide in Spanish that the maintainer sends them with the files, and then daily use. At least one PC should have Windows 10, and one should have Chrome. Testers get the files only after ST-02 to ST-04 pass on the maintainer's PC.
 
 **Not run for the beta:**
 
-| Cases          | What stays unproven on a real PC           | Issue         |
-| -------------- | ------------------------------------------ | ------------- |
-| ST-12          | Moving the clock doesn't end a session     | none          |
-| ST-13          | Safe Mode                                  | #297          |
-| ST-14          | Who can use the service's pipe             | #148 and #196 |
-| ST-15          | The installer's guard with a standard user | #314          |
-| ST-16          | An install folder outside Program Files    | #312          |
-| ST-19          | Chrome's "no extensions on this site"      | #261          |
-| ST-21 to ST-24 | The recovery steps of the user guide       | none          |
+| Cases          | What stays unproven on a real PC        | Issue |
+| -------------- | --------------------------------------- | ----- |
+| ST-12          | Moving the clock doesn't end a session  | none  |
+| ST-16          | An install folder outside Program Files | #312  |
+| ST-19          | Chrome's "no extensions on this site"   | #261  |
+| ST-21 to ST-24 | The recovery steps of the user guide    | none  |
 
-The [release gate](workflow.md#release-gate) still applies: before the beta, each of those issues needs other proof, or the maintainer's written acceptance on it. ST-18 (#190) is covered in part by ST-02 on a PC that already has a `C:\ProgramData\Keitora` made by a user's program.
+The [release gate](workflow.md#release-gate) still applies: before the beta, each of those issues needs other proof, or the maintainer's written acceptance on it (given for #261 and #312 on 2026-12-31). ST-18 (#190) is covered in part by ST-02 on a PC that already has a `C:\ProgramData\Keitora` made by a user's program.
 
 All the cases of [strict-mode-tests.md](strict-mode-tests.md#when-to-run-it) (ST-32) must pass before a stable release.
 
@@ -43,12 +40,14 @@ All the cases of [strict-mode-tests.md](strict-mode-tests.md#when-to-run-it) (ST
 
 ### On a PC in daily use
 
-There are no snapshots, so the cases run one after another on the same installation, in the order given [above](#what-must-pass-before-the-beta). Skip the steps that take a snapshot or go back to one, and the accounts of ST-04.
+There are no snapshots, so the cases run one after another on the same installation, in the order given [above](#what-must-pass-before-the-beta). Skip the steps that take a snapshot or go back to one, and the accounts of ST-04. Your administrator account takes the place of `KeitoraAdmin`.
 
 - **Save your work before each strict session.** Nobody can stop it, and some steps close the browser, restart the PC or sign you out.
 - **On a PC used to develop Keitora:** first remove the development extension from the browsers and run `pwsh installer/dev/register-nmh.ps1 -Unregister`, as that registration wins over the installed one. While Keitora is installed, its service holds `\\.\pipe\keitora`, which `just test` and `just e2e` need.
 - **If `C:\ProgramData\Keitora` already exists,** made by `--console` or another program, leave it there: in ST-02 the installer must set it aside as `Keitora.moved-` and say so in Event Viewer, as in ST-18.
 - **ST-09:** stop before its last step. ST-06 comes next and does the update.
+- **ST-13:** if the disk uses BitLocker, have its recovery key at hand.
+- **ST-14 and ST-15:** make a temporary standard account `KeitoraStd`, and delete it after ST-14. ST-15 comes before ST-06, while version 0.0.0 is installed; if the strict session of ST-09 has ended, start another.
 - **ST-07** comes last. Delete the data with the guide's command, but never use it on a `Keitora.moved-` folder.
 
 ### The virtual machine
