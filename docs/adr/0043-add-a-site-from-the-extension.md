@@ -17,13 +17,15 @@ Until now the extension only read: the native messaging host forwarded `get_stat
 - **The host also forwards `list_blocklists`**, because the user chooses the list. It tells the extension the names of the lists, which any program of the user can already read from the pipe.
 - **Only the popup may ask.** The worker answers its three questions (`keitora:blocklists`, `keitora:check-site`, `keitora:add-site`) only to the extension's own page at exactly `popup/index.html`, which isn't a web accessible resource, so no site can frame it. The block page gets no answer and causes no request.
 - **The popup says why beforehand.** The worker judges the site and the chosen list with the matcher it already has, against the same table of cases as the service's tests. That is only a courtesy: an addition is sent once, whatever the check said, never repeated by itself, and the service's answer is what the popup shows.
-- **No new browser permission.** The popup reads the active tab's address with the host access the extension already has. It takes only the host, without a leading `www.`, and the host reaches the service only when the user presses the button.
+- **No new browser permission.** The popup reads the active tab's address with the host access the extension already has. It takes only the host, and the host reaches the service only when the user presses the button.
+- **A leading `www.` is dropped, except before a shared domain**, one that others have their sites under: `www.gov.uk` stays, because `gov.uk` would block every `*.gov.uk` ([#358](https://github.com/CornelioDev/keitora/issues/358)). A shared domain is a generic category under a country code (`co.uk`, `gob.mx`) or one on a short list (`github.io`), both in `extension/src/popup/site.ts`. The rule has limits both ways: a shared domain it doesn't cover still loses its `www.`; and a site whose own name is a category word, such as `net.hr`, keeps it, so only `www.net.hr` and its subdomains are blocked. The popup always shows the site before it is added.
 
 ## Alternatives considered
 
 - **Forward `upsert_blocklist`, with checks in the host**: the host would have to compare the whole list with the stored one to tell an addition from any other edit, and the list could change between the read and the write.
 - **Open the desktop app with the site filled in**: it takes the user out of the browser, which is what the task avoids, and the app may not be running.
 - **A context menu on the page**: it needs the `contextMenus` permission, and has no place to choose a list or to say why the site can't be added.
+- **The [Public Suffix List](https://publicsuffix.org) to recognize shared domains**: complete, but it would be the extension's first runtime dependency and need regular updates, for a site the user sees before adding it.
 
 ## Consequences
 
