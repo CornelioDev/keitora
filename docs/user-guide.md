@@ -135,7 +135,7 @@ If a session blocks only apps, Keitora leaves your browsers alone, unless one of
 **Save your work first.** Keitora closes a blocked app at once, and the app doesn't get to ask whether to save. If a session would close apps that are open, Keitora names them before it starts, and you can cancel. Don't count on it alone: if Keitora can't tell which apps are open, the session starts without the warning.
 
 1. In **Blocklists**, choose **New list**, give it a name and choose **Create list**.
-2. In **Sites**, type a site and choose **Add**. `youtube.com` blocks all of YouTube, and `youtube.com/shorts` only that part. Leave out `https://` and `www.`.
+2. In **Sites**, type a site and choose **Add**. `youtube.com` blocks all of YouTube, and `youtube.com/shorts` only that part. Leave out `https://` and `www.`: `www.youtube.com` blocks only `www.youtube.com` and `youtube.com`, not `m.youtube.com`.
 3. In **Apps**, choose **Add application**, select the apps and choose **Add**. If one isn't listed, use **Browse for .exe…**.
 4. If you need part of a blocked site, add it in **Exceptions**, such as `music.youtube.com`.
 5. In **Timer**, choose your **Blocklist** and a **Preset**. **Classic** is 25 minutes of focus and 5 of break, four times, with a last break of 15: a little over two hours. For a shorter try, set your own times in **Settings** → **Timer**, choose **Save**, and pick **Your default**.

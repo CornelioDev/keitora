@@ -1058,7 +1058,8 @@ impl ServiceEngine {
     ///
     /// It adds nothing if the blocklist's site targets already block the
     /// whole host, whatever its exceptions say, or if an exception would
-    /// keep the host's home page open all the same.
+    /// keep the host's home page open all the same. A target `www.x` already
+    /// blocks `x` (ADR-0044), though not the other subdomains of `x`.
     fn add_site(
         &self,
         state: &mut State,
