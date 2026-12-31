@@ -128,7 +128,7 @@ Rust plays them, not the interface (`play_alarm`), so the window's Content Secur
 7. **Settings** — durations, cycles, behavior, browsers, service status.
 8. **Block page** (extension) — blocked site, remaining time.
 9. **Tray menu** — remaining time and quick actions.
-10. **Popup** (extension, T-6.16) — phase, cycle, remaining time and whether the session is paused, or that there is no session or Keitora can't be reached; it only reads. The icon's badge has the minutes left, in dark text on `--primary` in a focus, `--break` in a break and the dark theme's `--muted-foreground` while paused. No mockup.
+10. **Popup** (extension, T-6.16) — phase, cycle, remaining time and whether the session is paused, or that there is no session or Keitora can't be reached. Below it (T-6.17), the site of the current tab, a labelled native `select` with the blocklists, an Add button (dark text on `--primary`) and, in a live region, what came of it or why the site can't be added; hidden while Keitora can't be reached, and with no controls when the tab has no website ([ADR-0043](adr/0043-add-a-site-from-the-extension.md)). Its controls are 36 px high, with `--muted-foreground` as the border of the `select` and a 2 px `--foreground` outline as the focus ring. The icon's badge has the minutes left, in dark text on `--primary` in a focus, `--break` in a break and the dark theme's `--muted-foreground` while paused. No mockup.
 
 ### Mockup images
 

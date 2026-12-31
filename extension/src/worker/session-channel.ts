@@ -2,7 +2,7 @@
 
 // The worker's side of the popup's `keitora:session` contract (T-6.16,
 // src/popup/session-state.ts). It answers only the extension's own pages, and
-// only that read; nothing a page sends reaches the host.
+// only that read; it never sends the host anything a page sends.
 
 import { isRecord } from "../block-page/block-state";
 import {

@@ -8,7 +8,8 @@
 //
 //  - AC-2 the popup shows the phase, the cycle, the time left and whether the
 //    session is paused, or that there is no session or that Keitora can't be
-//    reached; it only reads
+//    reached; with no web page in the tab, whose site T-6.17 can add to a
+//    blocklist (t6-17-popup.spec.ts), it only reads
 //      shows_the_phase_the_cycle_and_the_time_left_counting_down
 //      shows_that_the_session_is_paused_and_holds_the_time
 //      leaves_the_cycle_out_when_the_session_has_no_cycles
@@ -29,11 +30,10 @@ import {
   NOW,
   controls,
   flush,
-  loadExtensionPage,
   withoutSentinels,
 } from "./support/t4-4-block-page";
+import { SESSION, openPopup, visible } from "./support/t6-16-popup";
 
-const SESSION = "keitora:session";
 const CLOCK = /\d\d:\d\d/;
 
 let chrome: ChromeFake;
@@ -68,26 +68,8 @@ function answer(status: string, session?: Record<string, unknown>): void {
   });
 }
 
-/** Opens the popup afresh, at the same instant every time. */
-async function open(): Promise<void> {
-  vi.clearAllTimers();
-  vi.setSystemTime(NOW);
-  chrome.sent.length = 0;
-  await loadExtensionPage(
-    chrome,
-    "popup/index.html",
-    "",
-    () => import("../../src/popup/popup"),
-  );
-}
-
-/** The text a person sees: what is in no hidden element. */
-function visible(): string {
-  const body = document.body.cloneNode(true) as HTMLElement;
-  for (const element of body.querySelectorAll("[hidden], script")) {
-    element.remove();
-  }
-  return (body.textContent ?? "").replace(/\s+/g, " ").trim();
+function open(): Promise<void> {
+  return openPopup(chrome);
 }
 
 async function textFor(status: string): Promise<string> {
@@ -186,7 +168,8 @@ describe("the popup", () => {
     await open();
 
     expect(visible()).toMatch(CLOCK);
-    expect(controls()).toEqual([]);
+    const shown = controls().filter((one) => one.closest("[hidden]") === null);
+    expect(shown).toEqual([]);
   });
 
   it("takes_its_text_and_language_from_the_locales", async () => {

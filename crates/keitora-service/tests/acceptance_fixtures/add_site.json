@@ -1,0 +1,26 @@
+{
+  "description": "Whether a site can be added to a blocklist (T-6.17). The service decides (keitora-service's acceptance_t6_17.rs) and the extension tells the user beforehand (extension/tests/acceptance/t6-17-worker.spec.ts), so both read these cases. `targets` are site patterns; the blocklist also has an app. `result` is `can_add`, `already` (the site targets block the whole host, whatever the exceptions say) or `excepted` (an exception would keep the host's home page allowed).",
+  "cases": [
+    { "name": "an empty list", "targets": [], "exceptions": [], "site": "news.example", "result": "can_add" },
+    { "name": "the host itself", "targets": ["news.example"], "exceptions": [], "site": "news.example", "result": "already" },
+    { "name": "the host with a wildcard", "targets": ["*.news.example"], "exceptions": [], "site": "news.example", "result": "already" },
+    { "name": "the host written another way", "targets": ["NEWS.Example."], "exceptions": [], "site": "news.example", "result": "already" },
+    { "name": "the host with an empty path", "targets": ["news.example/"], "exceptions": [], "site": "news.example", "result": "already" },
+    { "name": "a parent domain", "targets": ["news.example"], "exceptions": [], "site": "live.news.example", "result": "already" },
+    { "name": "only a subdomain", "targets": ["live.news.example"], "exceptions": [], "site": "news.example", "result": "can_add" },
+    { "name": "only a path", "targets": ["news.example/live"], "exceptions": [], "site": "news.example", "result": "can_add" },
+    { "name": "a host that ends the same", "targets": ["news.example"], "exceptions": [], "site": "badnews.example", "result": "can_add" },
+    { "name": "a Unicode host, asked in punycode", "targets": ["münchen.example"], "exceptions": [], "site": "xn--mnchen-3ya.example", "result": "already" },
+    { "name": "an IPv4 address in another form", "targets": ["2130706433"], "exceptions": [], "site": "127.0.0.1", "result": "already" },
+    { "name": "an IPv4-mapped IPv6 address", "targets": ["127.0.0.1"], "exceptions": [], "site": "[::ffff:7f00:1]", "result": "already" },
+    { "name": "another IPv4 address", "targets": ["127.0.0.1"], "exceptions": [], "site": "127.0.0.2", "result": "can_add" },
+    { "name": "an IPv6 address", "targets": ["[::1]"], "exceptions": [], "site": "[::1]", "result": "already" },
+    { "name": "an exception for the host", "targets": [], "exceptions": ["news.example"], "site": "news.example", "result": "excepted" },
+    { "name": "an exception for a parent domain", "targets": [], "exceptions": ["*.news.example"], "site": "live.news.example", "result": "excepted" },
+    { "name": "an exception with an empty path", "targets": [], "exceptions": ["news.example/"], "site": "news.example", "result": "excepted" },
+    { "name": "an exception for a path", "targets": [], "exceptions": ["news.example/live"], "site": "news.example", "result": "can_add" },
+    { "name": "an exception for a subdomain", "targets": [], "exceptions": ["live.news.example"], "site": "news.example", "result": "can_add" },
+    { "name": "blocked and excepted", "targets": ["news.example"], "exceptions": ["live.news.example"], "site": "live.news.example", "result": "already" },
+    { "name": "a blocked path and an exception for the host", "targets": ["news.example/live"], "exceptions": ["news.example"], "site": "news.example", "result": "excepted" }
+  ]
+}

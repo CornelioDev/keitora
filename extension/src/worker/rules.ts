@@ -99,9 +99,6 @@ const ANY_HOST_PLAIN = "^https?://[^/?]*";
 const TRAILING_DOTS =
   "^(https?://)(?:[^/?]*@)?([^/?#:]*[^/?#:.])\\.+((?::[0-9]*)?(?:[/?].*)?)$";
 
-/** The block page, as `runtime.getURL` names it. */
-export const BLOCK_PAGE_PATH = "block-page/index.html";
-
 /** The parts of a blocklist that the rules enforce. */
 export interface SiteList {
   /** The patterns of its site targets, unchecked. */

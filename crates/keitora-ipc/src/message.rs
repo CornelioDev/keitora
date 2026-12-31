@@ -10,6 +10,7 @@
 //! duration.
 
 use keitora_core::engine::{LockKind, PomodoroPreset};
+use keitora_core::model::SitePattern;
 use serde::Serialize;
 
 use crate::error::ProtocolError;
@@ -112,6 +113,16 @@ pub enum Request {
         /// The blocklist, already checked.
         blocklist: ValidatedBlocklist,
     },
+    /// Adds one site to a stored blocklist, as a site target at its end, and
+    /// changes nothing else. It is the one change the native messaging host
+    /// forwards for the browser extension (ADR-0043). Any strict session
+    /// refuses it, whatever its blocklist.
+    AddSite {
+        /// The blocklist's id.
+        blocklist_id: String,
+        /// The site: a bare host ([`check_bare_host`](crate::check_bare_host)).
+        site: SitePattern,
+    },
     /// Deletes a blocklist; a strict session refuses to delete its own.
     DeleteBlocklist {
         /// The blocklist's id.
@@ -189,6 +200,14 @@ pub enum Response {
     Blocklist {
         /// The blocklist.
         blocklist: ValidatedBlocklist,
+    },
+    /// The answer to [`Request::AddSite`]: the blocklist's site targets cover
+    /// the site. If they already did, its exceptions weren't looked at, and one
+    /// may still keep the site open.
+    SiteAdded {
+        /// Whether its site targets covered the whole host before, so that
+        /// nothing was added.
+        already_blocked: bool,
     },
     /// The user's settings.
     Settings {

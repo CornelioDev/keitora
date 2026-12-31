@@ -2,7 +2,7 @@
 
 // The keitora-ipc protocol as the worker speaks it through the native
 // messaging host (docs/architecture.md): `{ v: 1, id, kind, payload }`
-// envelopes, of which the worker sends four requests and reads three
+// envelopes, of which the worker sends the few requests below and reads their
 // answers and two events.
 //
 // The host is no more trusted than the service trusts the extension: a
@@ -23,11 +23,20 @@ export const MAX_EXCEPTIONS = 200;
 /** A message id: 1 to 64 ASCII letters, digits and `-` (keitora-ipc). */
 const ID = /^[A-Za-z0-9-]{1,64}$/;
 
-/** The requests the host forwards (T-4.1, T-4.6); it refuses any other. */
+/** The lock kind of a strict session (keitora-core's `UntilTimerEnds`). */
+export const STRICT_LOCK = "until_timer_ends";
+
+/** The requests the host forwards; it refuses any other. */
 export type RequestPayload =
   | { type: "subscribe" }
   | { type: "get_state" }
+  | { type: "list_blocklists"; page: { offset: number; limit: number } }
   | { type: "get_blocklist"; id: string }
+  /**
+   * Adds one bare host to a blocklist (T-6.17): the only change the extension
+   * can ask for, and only the popup makes the worker send it.
+   */
+  | { type: "add_site"; blocklist_id: string; site: string }
   /**
    * The heartbeat (T-4.6): whether the extension has site access on every
    * http and https site. The service tells the browser on its own.
@@ -262,4 +271,61 @@ export function parseBlocklist(value: unknown, id: string): Blocklist | null {
     exceptions: usableExceptions,
     blockDuringBreaks: block_during_breaks,
   };
+}
+
+/**
+ * Reads a blocklist like {@link parseBlocklist}, with its number of targets,
+ * apps included, or returns `null` if that would leave anything out but the
+ * apps: who asks whether a site can be added must know the whole list.
+ */
+export function parseWholeBlocklist(
+  value: unknown,
+  id: string,
+): (Blocklist & { targetCount: number }) | null {
+  const list = parseBlocklist(value, id);
+  if (list === null || !isRecord(value)) {
+    return null;
+  }
+  // `parseBlocklist` checked that both are lists.
+  const targets = value.targets as unknown[];
+  const exceptions = value.exceptions as unknown[];
+  const apps = targets.filter(
+    (target) => isRecord(target) && target.kind === "app",
+  );
+  return list.sitePatterns.length + apps.length === targets.length &&
+    list.exceptions.length === exceptions.length
+    ? { ...list, targetCount: targets.length }
+    : null;
+}
+
+/** A page of the names of the blocklists. */
+export interface BlocklistPage {
+  /** The id and the name, unchecked text, of each blocklist. */
+  items: { id: string; name: string }[];
+  /** Where the next page starts, `null` after the last. */
+  nextOffset: number | null;
+}
+
+/**
+ * Reads the answer to `list_blocklists`, or returns `null` if it is not one
+ * or anything in it does not read as a blocklist's summary.
+ */
+export function parseBlocklistPage(
+  answer: Payload | null,
+): BlocklistPage | null {
+  if (answer?.type !== "blocklists" || !Array.isArray(answer.items)) {
+    return null;
+  }
+  const nextOffset = optionalCount(answer.next_offset);
+  if (nextOffset === undefined) {
+    return null;
+  }
+  const items: BlocklistPage["items"] = [];
+  for (const item of answer.items as unknown[]) {
+    if (!isRecord(item) || !isId(item.id) || typeof item.name !== "string") {
+      return null;
+    }
+    items.push({ id: item.id, name: item.name });
+  }
+  return { items, nextOffset };
 }

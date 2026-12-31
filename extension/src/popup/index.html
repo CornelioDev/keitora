@@ -29,6 +29,24 @@
         </p>
         <p class="message" id="message" hidden></p>
       </div>
+
+      <section
+        class="add-site"
+        id="add-site"
+        aria-labelledby="add-site-heading"
+        hidden
+      >
+        <h2 id="add-site-heading"></h2>
+        <p class="site" id="site" hidden></p>
+        <div class="controls" id="add-site-controls" hidden>
+          <label id="blocklist-label" for="blocklist"></label>
+          <select id="blocklist"></select>
+          <button type="button" id="add" disabled></button>
+        </div>
+        <!-- Never hidden on its own, so that a screen reader reads out each
+          text written to it. -->
+        <p class="message" id="add-site-result" role="status"></p>
+      </section>
     </main>
   </body>
 </html>

@@ -6,8 +6,10 @@ import {
   MAX_EXCEPTIONS,
   MAX_TARGETS,
   parseBlocklist,
+  parseBlocklistPage,
   parseFrame,
   parseServiceState,
+  parseWholeBlocklist,
   request,
 } from "./protocol";
 
@@ -175,5 +177,60 @@ describe("parseBlocklist", () => {
     expect(
       parseBlocklist({ ...list, exceptions: many(MAX_EXCEPTIONS + 1) }, "work"),
     ).toBe(null);
+  });
+});
+
+describe("parseWholeBlocklist", () => {
+  const site = { kind: "site", pattern: "reddit.com" };
+  const app = { kind: "app", name: "Steam", ids: {} };
+
+  function parse(targets: unknown[], exceptions: unknown[] = []) {
+    return parseWholeBlocklist(
+      { id: "work", targets, exceptions, block_during_breaks: false },
+      "work",
+    );
+  }
+
+  it("counts every target, apps included", () => {
+    expect(parse([site, app, app], ["open.example"])).toMatchObject({
+      sitePatterns: ["reddit.com"],
+      exceptions: ["open.example"],
+      targetCount: 3,
+    });
+  });
+
+  it.each<[string, unknown[], unknown[]]>([
+    ["a target of an unknown kind", [site, { kind: "category" }], []],
+    ["a site with no text", [{ kind: "site", pattern: 7 }], []],
+    ["an exception that is not text", [site], [7]],
+    ["an exception that is too long", [site], ["a".repeat(513)]],
+  ])("refuses a list it can't read whole: %s", (_, targets, exceptions) => {
+    expect(parse(targets, exceptions)).toBe(null);
+  });
+});
+
+describe("parseBlocklistPage", () => {
+  const items = [{ id: "work", name: "<b>Work</b>", color: "#336699" }];
+
+  it("reads the ids, the names as they are and the next page", () => {
+    expect(
+      parseBlocklistPage({ type: "blocklists", items, next_offset: 100 }),
+    ).toEqual({
+      items: [{ id: "work", name: "<b>Work</b>" }],
+      nextOffset: 100,
+    });
+    expect(
+      parseBlocklistPage({ type: "blocklists", items, next_offset: null }),
+    ).toMatchObject({ nextOffset: null });
+  });
+
+  it.each<[string, Record<string, unknown>]>([
+    ["an id that is not one", { items: [{ id: "../x", name: "Work" }] }],
+    ["a name that is not text", { items: [{ id: "work", name: 7 }] }],
+    ["an item that is not one", { items: [null] }],
+    ["a negative next page", { items, next_offset: -1 }],
+    ["a next page that is not a number", { items, next_offset: "100" }],
+  ])("refuses the whole page over %s", (_, fields) => {
+    expect(parseBlocklistPage({ type: "blocklists", ...fields })).toBe(null);
   });
 });

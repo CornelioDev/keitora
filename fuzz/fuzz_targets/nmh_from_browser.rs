@@ -12,10 +12,11 @@
 //!   before its body is read or allocated; an end inside a message is
 //!   `Truncated`;
 //! - the extension can't reach the service with anything but `get_state`,
-//!   `get_blocklist`, `subscribe` and `report_extension`: a forwarded frame
-//!   is one line that decodes to one of them, re-encoded by `keitora-ipc`,
-//!   with the meaning of what the browser sent; any other request is
-//!   answered with `not_permitted` under its id;
+//!   `list_blocklists`, `get_blocklist`, `add_site`, `subscribe` and
+//!   `report_extension`: a forwarded frame is one line that decodes to one
+//!   of them, re-encoded by `keitora-ipc`, with the meaning of what the
+//!   browser sent; any other request is answered with `not_permitted` under
+//!   its id;
 //! - an answer to the browser is an `error` response that decodes, within
 //!   the browser's 1 MiB limit, and survives the host's own framing
 //!   (`write_message`, then `read_message`);
@@ -37,7 +38,9 @@ fn is_allowed(request: &Request) -> bool {
     matches!(
         request,
         Request::GetState
+            | Request::ListBlocklists { .. }
             | Request::GetBlocklist { .. }
+            | Request::AddSite { .. }
             | Request::Subscribe
             | Request::ReportExtension { .. }
     )
