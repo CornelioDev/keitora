@@ -391,7 +391,7 @@
   "updates": {
     "question": {
       "title": "Buscar versiones nuevas",
-      "description": "Una vez al día, Keitora puede preguntar a GitHub si hay una versión más reciente. GitHub ve tu dirección IP y datos del navegador, y nada sobre ti ni tus sesiones. Puedes cambiarlo en Ajustes.",
+      "description": "Una vez al día, Keitora puede preguntar a GitHub si hay una versión más reciente. GitHub ve tu dirección IP, datos del navegador y que quien pregunta es Keitora; no se envía nada sobre tus listas ni tus sesiones. Puedes cambiarlo en Ajustes.",
       "yes": "Sí, buscar",
       "no": "No, gracias"
     },

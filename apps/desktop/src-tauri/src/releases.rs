@@ -44,8 +44,9 @@ pub(crate) fn open_in_browser(address: &str) {
         .spawn(move || {
             // A new thread is in no apartment, so this can't fail for being
             // in another; if it fails anyway, opening is still worth a try.
-            let _apartment = com::enter_apartment();
+            let apartment = com::enter_apartment();
             let _ = shell::open_web_page(&address);
+            drop(apartment);
             OPENING.store(false, Ordering::SeqCst);
         });
     if spawned.is_err() {

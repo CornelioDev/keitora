@@ -62,10 +62,10 @@ The service was reviewed against this section on 2026-12-24; the claims checked,
 
 The desktop app, which runs as the user and never as `SYSTEM`, is the one part of Keitora that uses the network, and only after the user says yes.
 
-- **Destination:** `https://api.github.com`, the only origin `connect-src` allows beside Tauri's IPC. GitHub sees the IP address and the browser's user agent; the request has no cookie, referrer or identifier.
+- **Destination:** `https://api.github.com/repos/CornelioDev/keitora/releases`, the only address, path included, that `connect-src` allows beside Tauri's IPC. GitHub sees the IP address, details of the built-in browser (such as its version and the language) and that the request comes from Keitora; no identifier, cookie, blocklist, history or other usage data is sent.
 - **The answer is untrusted**, though it comes over TLS: it is read up to 2 MiB, only version numbers of at most 64 characters are taken from its tags and shown as text, and no address comes from it. The page it offers to open is a constant in Rust, and the command takes no argument.
 - **What someone who controls the answer can do:** show a notice of a version that doesn't exist, or hide a real one. Nothing is downloaded or installed.
-- **A compromised interface** could now send data to GitHub's API, and could open the releases page. It can't reach another destination or open another address.
+- **A compromised interface** could now send data to GitHub in requests for that one address, such as in its query, and could open the releases page. It can't reach another destination or open another address.
 - **Strict mode** doesn't depend on the check.
 
 ## Strict mode: bypass attempts and defenses

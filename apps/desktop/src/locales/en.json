@@ -391,7 +391,7 @@
   "updates": {
     "question": {
       "title": "Check for new versions",
-      "description": "Once a day, Keitora can ask GitHub whether there is a newer version. GitHub sees your IP address and browser details, and nothing about you or your sessions. You can change this in Settings.",
+      "description": "Once a day, Keitora can ask GitHub whether there is a newer version. GitHub sees your IP address, browser details and that Keitora is asking; nothing about your blocklists or sessions is sent. You can change this in Settings.",
       "yes": "Yes, check",
       "no": "No, thanks"
     },
