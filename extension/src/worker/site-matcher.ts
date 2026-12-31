@@ -12,6 +12,8 @@
 //   the path count: never the port, user info, query or fragment.
 // - A target with a path matches if the path, or any lenient reading of an
 //   ambiguous path (`lenientReadings`), is its path or below it.
+// - A target `www.x` also covers `x` itself, if `x` has a dot, and no other
+//   subdomain of it. An exception is literal.
 // - An exception wins over every target. One with a path never applies to an
 //   ambiguous path.
 //
@@ -20,6 +22,7 @@
 
 import {
   type SiteHost,
+  bareDomain,
   isAmbiguousPath,
   normalizePath,
   readSitePattern,
@@ -75,7 +78,7 @@ export class SiteMatcher {
     const readings = ambiguous ? lenientReadings(page.path) : [page.path];
     const blocked = this.targets.some(
       (rule) =>
-        coversHost(rule.host, page.host) &&
+        targetCoversHost(rule.host, page.host) &&
         readings.some((reading) => coversPath(rule.path, reading)),
     );
     return (
@@ -138,6 +141,17 @@ function pageHost(name: string): SiteHost | null {
   }
   const domain = name.replace(/\.+$/, "");
   return domain === "" ? null : { kind: "domain", name: domain };
+}
+
+/**
+ * Whether a target's host covers a page's: like {@link coversHost}, and also
+ * its bare domain, exactly.
+ */
+function targetCoversHost(rule: SiteHost, page: SiteHost): boolean {
+  return (
+    coversHost(rule, page) ||
+    (page.kind === "domain" && page.name === bareDomain(rule))
+  );
 }
 
 /**

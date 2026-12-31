@@ -42,7 +42,7 @@
 //! the case names below are fixture cases.
 //!
 //! - **AC1 — domain**: `domain_blocks_*`, `subdomain_does_not_block_*`,
-//!   `www_subdomain_*`, the lookalikes `domain_does_not_block_*`,
+//!   `www_subdomain_blocks_itself`, the lookalikes `domain_does_not_block_*`,
 //!   `domain_in_the_path_is_not_the_host`, `domain_in_the_query_is_not_the_host`
 //!   and `homograph_with_a_cyrillic_letter_is_another_domain`.
 //! - **AC1 — subdomain wildcard**: `wildcard_*`.
@@ -142,6 +142,24 @@
 //!   `encoded_semicolon_counts_like_a_semicolon`, fixture cases
 //!   `*encoded_parameter*`, `*encoded_segment_parameters`,
 //!   `domain_exception_ignores_encoded_parameters`.
+//!
+//! # A `www.` target covers the bare domain
+//!
+//! Decided by the maintainer on 2026-12-31, who approved changing the fixture
+//! case `www_subdomain_does_not_block_the_bare_domain`, now
+//! `www_target_blocks_the_bare_domain`.
+//!
+//! - **W-1 — a target `www.x`, where `x` has a dot, also covers `x` exactly,
+//!   and no other subdomain; one `www.` only**: fixture cases
+//!   `www_target_*`, `www2_target_*`, `double_www_target_*`,
+//!   `wildcard_www_target_*`, `*_next_to_a_www_target_*` and
+//!   `domain_target_next_to_its_www_target_still_blocks_every_subdomain`.
+//! - **W-2 — the same with a path**: fixture cases
+//!   `www_target_with_a_path_*`, `www_target_with_only_a_slash_*`.
+//! - **W-3 — exceptions stay literal, and still win**: fixture cases
+//!   `www_exception_*`, `bare_domain_exception_*`.
+//!
+//! `shared_fixture_pins_the_maintainer_decisions` pins W-1 and W-3.
 
 #![cfg(test)]
 
@@ -352,6 +370,18 @@ fn shared_fixture_pins_the_maintainer_decisions() {
     assert!(root.exceptions.is_empty());
     assert_eq!(root.url, "https://reddit.com/");
     assert!(root.blocked);
+
+    let bare = find_case(&cases, "www_target_blocks_the_bare_domain");
+    assert_eq!(bare.targets, sites(&["www.reddit.com"]));
+    assert!(bare.exceptions.is_empty());
+    assert_eq!(bare.url, "https://reddit.com/");
+    assert!(bare.blocked);
+
+    let literal = find_case(&cases, "www_exception_does_not_exempt_the_bare_domain");
+    assert_eq!(literal.targets, sites(&["reddit.com"]));
+    assert_eq!(literal.exceptions, patterns(&["www.reddit.com"]));
+    assert_eq!(literal.url, "https://reddit.com/");
+    assert!(literal.blocked);
 }
 
 // ---------------------------------------------------------------------------

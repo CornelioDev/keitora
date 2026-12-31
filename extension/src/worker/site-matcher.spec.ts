@@ -34,6 +34,15 @@ describe("SiteMatcher", () => {
     expect(blocks(["[::1]"], "http://0.0.0.1/")).toBe(false);
   });
 
+  it("covers the bare domain of a www. target, never of an exception", () => {
+    expect(blocks(["www.e.com"], "https://e.com./x")).toBe(true);
+    expect(blocks(["www.e.com"], "https://old.e.com/")).toBe(false);
+    expect(blocks(["www.e.com/a"], "https://e.com/a/b")).toBe(true);
+    expect(blocks(["www.e.com/a"], "https://e.com/b")).toBe(false);
+    expect(blocks(["www.example"], "https://example/")).toBe(false);
+    expect(blocks(["e.com"], "https://e.com/", ["www.e.com"])).toBe(true);
+  });
+
   it("compares the path, never the fragment", () => {
     expect(blocks(["e.com/shorts"], "https://e.com/shorts#x")).toBe(true);
     expect(blocks(["e.com/shorts"], "https://e.com/watch#/shorts")).toBe(false);

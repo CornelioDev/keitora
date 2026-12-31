@@ -23,6 +23,8 @@ keitora-core = { path = "../crates/keitora-core" }
 keitora-ipc = { path = "../crates/keitora-ipc" }
 # Only its library (`keitora_nmh_lib`), which builds without Windows.
 keitora-nmh = { path = "../crates/keitora-nmh" }
+# Reads a URL's host in `core_site_matcher`, as `keitora-core` does.
+url = { version = "2.5.8", default-features = false, features = ["std"] }
 
 # Its own workspace, which the root one excludes (`exclude` in ../Cargo.toml).
 [workspace]

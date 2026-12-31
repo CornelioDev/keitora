@@ -29,7 +29,11 @@ function rulesFor(
 /** What `regexSubstitution` makes of `url`, as Chrome applies it. */
 function redirect(rule: DynamicRule, url: string): string | null {
   const regex = new RegExp(rule.condition.regexFilter ?? "", "i");
-  if (rule.action.type !== "redirect" || !regex.test(url)) {
+  if (
+    rule.action.type !== "redirect" ||
+    !("regexSubstitution" in rule.action.redirect) ||
+    !regex.test(url)
+  ) {
     return null;
   }
   return url.replace(
@@ -89,6 +93,65 @@ describe("blockingRules", () => {
       "http://10.0.0.1:81/x?y",
     );
     expect(redirect(mapped, "http://[::ffff:a00:2]/")).toBe(null);
+  });
+
+  it("shares one exact rule among the bare domains with as many labels", async () => {
+    const rules = await rulesFor([
+      "www.reddit.com",
+      "www.a.example",
+      "www.bbc.co.uk",
+    ]);
+    const [whole, two, three] = rules;
+    if (two === undefined || three === undefined) {
+      throw new Error("no rule");
+    }
+
+    expect(rules).toHaveLength(4);
+    expect(whole?.condition.requestDomains).toEqual([
+      "www.a.example",
+      "www.bbc.co.uk",
+      "www.reddit.com",
+    ]);
+    expect(two.condition.requestDomains).toEqual(["a.example", "reddit.com"]);
+    expect(three.condition.requestDomains).toEqual(["bbc.co.uk"]);
+    // The user info is no part of the host, whatever dots it has.
+    expect(redirect(two, "http://a.b@reddit.com:81/x.y")).toBe(
+      `${PAGE}?url=http://reddit.com:81`,
+    );
+    expect(redirect(two, "https://old.reddit.com/")).toBe(null);
+    expect(redirect(two, "https://a.b@old.reddit.com/@x.y/")).toBe(null);
+    expect(redirect(three, "https://bbc.co.uk/")).toBe(
+      `${PAGE}?url=https://bbc.co.uk`,
+    );
+  });
+
+  it("blocks a bare domain exactly, with no regex, if the browser refuses it", async () => {
+    const rules = await rulesFor(["www.reddit.com/r/all"], [], () =>
+      Promise.resolve(false),
+    );
+
+    expect(rules[0]?.condition.requestDomains).toEqual(["www.reddit.com"]);
+    expect(rules.slice(1, 3)).toMatchObject(
+      ["http", "https"].map((scheme) => ({
+        priority: 1,
+        action: { redirect: { url: `${PAGE}?url=${scheme}://reddit.com` } },
+        condition: {
+          requestDomains: ["reddit.com"],
+          urlFilter: `|${scheme}://reddit.com^`,
+        },
+      })),
+    );
+    expect(rules).toHaveLength(4);
+  });
+
+  it("covers no bare domain with a www. exception", async () => {
+    const rules = await rulesFor(["reddit.com"], ["www.reddit.com"]);
+
+    expect(
+      rules
+        .filter((rule) => rule.action.type === "allow")
+        .map((rule) => rule.condition.requestDomains),
+    ).toEqual([["www.reddit.com"]]);
   });
 
   it("shares the rules of a path among its hosts, and blankets among all", async () => {

@@ -23,10 +23,10 @@
 //!
 //! # Patterns
 //!
-//! Targets and exceptions are [`SitePattern`]s with the same meaning: an
-//! optional `*.`, a host, and an optional path starting with `/` (or `\`,
-//! which WHATWG reads as `/`), such as `reddit.com`, `*.reddit.com`,
-//! `youtube.com/shorts` or `127.0.0.1`.
+//! Targets and exceptions are [`SitePattern`]s with the same meaning, except
+//! for a leading `www.` (below): an optional `*.`, a host, and an optional
+//! path starting with `/` (or `\`, which WHATWG reads as `/`), such as
+//! `reddit.com`, `*.reddit.com`, `youtube.com/shorts` or `127.0.0.1`.
 //!
 //! - **Domain.** Compared after IDNA processing, as WHATWG does for hosts, so
 //!   letter case, Unicode or punycode (`xn--`), full-width characters and one
@@ -34,6 +34,12 @@
 //!   subdomain, by whole labels: `reddit.com` covers `old.reddit.com`, but
 //!   not `notreddit.com` or `reddit.com.evil.com`. `*.reddit.com` means the
 //!   same as `reddit.com`.
+//! - **Leading `www.` of a target.** A target whose host is `www.` and a name
+//!   with at least one dot also covers that name exactly, or leaving out the
+//!   `www.` would get around it: `www.reddit.com` covers `reddit.com`, but
+//!   not `old.reddit.com`. Only one `www.` is taken off, and `www.example`
+//!   doesn't cover `example`. An exception is literal: `www.reddit.com`
+//!   never exempts `reddit.com`.
 //! - **IP address.** Covers only itself, in any form WHATWG accepts
 //!   (`2130706433` is `127.0.0.1`). An IPv6 address is written in brackets
 //!   (`[::1]`), and an IPv4-mapped one (`[::ffff:127.0.0.1]`) is the same
@@ -145,7 +151,7 @@ impl SiteMatcher {
         let target_covers = |path: &str| {
             self.targets
                 .iter()
-                .any(|rule| rule.covers_host(&page.host) && rule.covers_path(path))
+                .any(|rule| rule.blocks_host(&page.host) && rule.covers_path(path))
         };
         let blocked = if ambiguous {
             lenient_readings(&page.path)
@@ -241,8 +247,25 @@ impl Rule {
         })
     }
 
+    /// Whether this rule covers `host` as a target: literally, or because
+    /// `host` is its [`bare_domain`](Self::bare_domain).
+    fn blocks_host(&self, host: &Host<String>) -> bool {
+        self.covers_host(host)
+            || matches!(host, Host::Domain(page) if self.bare_domain() == Some(page.as_str()))
+    }
+
+    /// The name after one leading `www.` of this rule's domain, if it has a
+    /// dot: `reddit.com` for `www.reddit.com`, nothing for `www.example`.
+    fn bare_domain(&self) -> Option<&str> {
+        let Host::Domain(name) = &self.host else {
+            return None;
+        };
+        name.strip_prefix("www.").filter(|bare| bare.contains('.'))
+    }
+
     /// Whether `host` is this rule's host or, for a domain, a subdomain of
-    /// it. An IP address only covers itself.
+    /// it. An IP address only covers itself. Exceptions cover nothing more;
+    /// targets do ([`blocks_host`](Self::blocks_host)).
     fn covers_host(&self, host: &Host<String>) -> bool {
         match (&self.host, host) {
             (Host::Domain(rule), Host::Domain(page)) => {

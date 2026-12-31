@@ -48,8 +48,11 @@ export type ResourceType = "main_frame" | "sub_frame" | "object";
 
 /** What a rule does with the requests it matches. */
 export type RuleAction =
-  /** Redirects to what `regexSubstitution` makes of the address. */
-  | { type: "redirect"; redirect: { regexSubstitution: string } }
+  /** Redirects to what `regexSubstitution` makes of the address, or to `url`. */
+  | {
+      type: "redirect";
+      redirect: { regexSubstitution: string } | { url: string };
+    }
   /** Lets the request through, whatever lower-priority rules say. */
   | { type: "allow" }
   /** Like `allow`, also for every request of the frame it lets through. */

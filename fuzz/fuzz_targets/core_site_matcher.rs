@@ -12,7 +12,8 @@
 //! - an exception wins over the same pattern as a target when it has no
 //!   path, so no `/` and no `\`, which the matcher reads as `/` (with a
 //!   path, an ambiguous URL path is blocked on purpose: see the
-//!   `keitora_core::site` documentation);
+//!   `keitora_core::site` documentation), except on the bare domain `x` of a
+//!   pattern `www.x`, which only the target covers;
 //! - the answer depends only on the URL: asking twice gives the same one.
 
 #![no_main]
@@ -21,6 +22,7 @@
 use keitora_core::model::{Blocklist, SitePattern, Target, ValidationErrorKind};
 use keitora_core::site::SiteMatcher;
 use libfuzzer_sys::fuzz_target;
+use url::Url;
 
 /// A blocklist with these site targets and exceptions, and nothing else.
 fn blocklist(targets: &[&str], exceptions: &[&str]) -> Blocklist {
@@ -59,6 +61,13 @@ fuzz_target!(|data: &[u8]| {
 
     if !pattern.contains(['/', '\\']) {
         let excepted = SiteMatcher::new(&blocklist(&[pattern], &[pattern]));
-        assert!(!excepted.is_blocked(url), "an exception wins");
+        if excepted.is_blocked(url) {
+            // Then the pattern is `www.` and the URL's host, literally.
+            let url = Url::parse(url).expect("only a URL is blocked");
+            let host = url.host_str().expect("a website has a host");
+            let www = format!("http://www.{}/", host.trim_end_matches('.'));
+            assert!(matcher.is_blocked(&www), "only a www. target covers more");
+            assert!(!excepted.is_blocked(&www), "an exception wins");
+        }
     }
 });
