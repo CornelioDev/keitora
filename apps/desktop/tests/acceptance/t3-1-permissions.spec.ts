@@ -30,6 +30,12 @@
 //    off and Tauri keeps adding its hashes to the CSP
 //      the_content_security_policy_stays_strict
 //      tauri_is_not_exposed_as_a_global_and_keeps_its_csp_hashes
+//
+// Amended in T-6.20 (opt-in notice of new versions): the webview asks GitHub
+// for the published releases, so `connect-src` gains `https://api.github.com`
+// and nothing else, and reads the app's version with
+// `core:app:allow-version`, the one permission added.
+//      the_app_may_read_its_version_and_nothing_else_of_the_app_plugin
 
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -57,6 +63,12 @@ const EVENT_PERMISSIONS = [
   "core:event:allow-listen",
   "core:event:allow-unlisten",
 ];
+
+/** T-6.20: the running app's version, to compare with the releases'. */
+const APP_PERMISSIONS = ["core:app:allow-version"];
+
+/** T-6.20: the one destination on the network, for `connect-src` only. */
+const GITHUB_API = "https://api.github.com";
 
 /** The IPC commands of T-3.1 (one per request of the protocol). */
 const COMMANDS = [
@@ -193,6 +205,7 @@ describe("Tauri permissions and CSP (T-3.1)", () => {
     const allowed = new Set([
       ...WINDOW_PERMISSIONS,
       ...EVENT_PERMISSIONS,
+      ...APP_PERMISSIONS,
       ...COMMAND_PERMISSIONS,
     ]);
 
@@ -202,6 +215,14 @@ describe("Tauri permissions and CSP (T-3.1)", () => {
         `${permission} is not approved: T-3.1 adds only the two event permissions (and, optionally, one per IPC command)`,
       ).toBe(true);
     }
+  });
+
+  it("the_app_may_read_its_version_and_nothing_else_of_the_app_plugin", () => {
+    const granted = grantedPermissions();
+
+    expect(granted.filter((name) => name.startsWith("core:app:"))).toEqual(
+      APP_PERMISSIONS,
+    );
   });
 
   it("capabilities_apply_to_the_main_window_only_and_never_to_remote_content", () => {
@@ -231,8 +252,8 @@ describe("Tauri permissions and CSP (T-3.1)", () => {
     expect(directives.get("default-src")).toEqual(["'self'"]);
     expect(
       [...(directives.get("connect-src") ?? [])].sort(),
-      "connections go to Tauri's IPC only, never to the network",
-    ).toEqual(["'self'", "http://ipc.localhost", "ipc:"]);
+      "connections go to Tauri's IPC and GitHub's API, nowhere else",
+    ).toEqual(["'self'", "http://ipc.localhost", GITHUB_API, "ipc:"]);
     expect(directives.get("object-src")).toEqual(["'none'"]);
     expect(directives.get("base-uri")).toEqual(["'none'"]);
     expect(directives.get("form-action")).toEqual(["'none'"]);
@@ -251,8 +272,9 @@ describe("Tauri permissions and CSP (T-3.1)", () => {
         ).toBe(false);
         expect(
           /^(https?|wss?):(\/\/)?/i.test(source) &&
-            source !== "http://ipc.localhost",
-          `${name} ${source}: the app loads nothing from the network`,
+            source !== "http://ipc.localhost" &&
+            !(name === "connect-src" && source === GITHUB_API),
+          `${name} ${source}: the app loads nothing else from the network`,
         ).toBe(false);
       }
     }
