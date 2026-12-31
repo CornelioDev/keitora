@@ -321,6 +321,8 @@
       "launchAtLoginDescription": "Keitora se inicia en la bandeja al iniciar sesión en Windows, para que tus sesiones y el bloqueo estén listos.",
       "launchAtLoginError": "Windows no dejó que Keitora cambiara este ajuste. Inténtalo de nuevo.",
       "launchAtLoginReadError": "Keitora no pudo leer este ajuste de Windows.",
+      "updateCheck": "Buscar versiones nuevas",
+      "updateCheckDescription": "Una vez al día, Keitora pregunta a GitHub si hay una versión más reciente. Nunca descarga ni instala nada.",
       "strictByDefault": "Modo estricto por defecto",
       "strictByDefaultDescription": "El temporizador empieza con el modo estricto activado. Aun así confirmas cada sesión estricta antes de que empiece.",
       "alarm": "Alarma",
@@ -384,6 +386,20 @@
       "noSiteAccess": "Sin acceso a los sitios",
       "inactive": "Extensión inactiva",
       "unknown": "Desconocido"
+    }
+  },
+  "updates": {
+    "question": {
+      "title": "Buscar versiones nuevas",
+      "description": "Una vez al día, Keitora puede preguntar a GitHub si hay una versión más reciente. GitHub ve tu dirección IP y datos del navegador, y nada sobre ti ni tus sesiones. Puedes cambiarlo en Ajustes.",
+      "yes": "Sí, buscar",
+      "no": "No, gracias"
+    },
+    "notice": {
+      "title": "Nueva versión disponible",
+      "description": "Ya está disponible Keitora {version}. Actualiza la aplicación y la extensión del navegador.",
+      "open": "Abrir la página de versiones",
+      "dismiss": "Descartar"
     }
   }
 }

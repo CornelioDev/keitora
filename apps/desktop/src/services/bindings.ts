@@ -117,6 +117,8 @@ export const commands = {
 	 * what Windows had may then be unchanged.
 	 */
 	setLaunchAtLogin: (enabled: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_launch_at_login", { enabled }, options),
+	/** Opens the project's releases page. Sends nothing to the service. */
+	openReleasesPage: (options?: InvokeOptions) => __TAURI_INVOKE<void>("open_releases_page", undefined, options),
 };
 
 /** Events */

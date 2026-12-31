@@ -28,6 +28,7 @@
     reason = "the only crate allowed to call Win32 directly (ADR-0012)"
 )]
 
+pub mod com;
 pub mod console;
 pub mod event_log;
 pub mod file_system;
@@ -42,6 +43,7 @@ pub mod registry;
 pub mod security;
 pub mod server_identity;
 pub mod services;
+pub mod shell;
 pub mod sound;
 pub mod system_information;
 pub mod time;

@@ -52,12 +52,16 @@ describe("readPreferences", () => {
     savePreference(storage, "theme", "dark");
     savePreference(storage, "strictByDefault", true);
     savePreference(storage, "alarm", "bell");
+    savePreference(storage, "updateCheck", "off");
+    savePreference(storage, "dismissedVersion", "1.2.3-beta.4");
 
     expect(readPreferences(storage)).toEqual({
       language: "es",
       theme: "dark",
       strictByDefault: true,
       alarm: "bell",
+      updateCheck: "off",
+      dismissedVersion: "1.2.3-beta.4",
     });
   });
 
@@ -67,6 +71,8 @@ describe("readPreferences", () => {
       [PREFERENCE_KEYS.theme]: "Dark",
       [PREFERENCE_KEYS.strictByDefault]: "yes",
       [PREFERENCE_KEYS.alarm]: "Bell",
+      [PREFERENCE_KEYS.updateCheck]: "true",
+      [PREFERENCE_KEYS.dismissedVersion]: "<b>9</b>",
     });
 
     expect(readPreferences(storage)).toEqual(DEFAULT_PREFERENCES);

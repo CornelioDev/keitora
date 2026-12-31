@@ -3,17 +3,18 @@
 /**
  * The choices of the Settings page that stay in the app, not in the
  * service: the language, the theme, whether the Timer page starts with
- * strict mode on, and the alarm. They live in the webview's
- * `localStorage`, which only this app reads, and are read once when the app
- * starts.
+ * strict mode on, the alarm, and whether to check for new versions, with the
+ * last version dismissed. They live in the webview's `localStorage`, which
+ * only this app reads, and are read once when the app starts.
  *
  * What is stored is treated as untrusted: a missing, unknown or malformed
  * value means the default (System, off for strict mode, the classic alarm
- * clock for the alarm), and a storage that can't be read or written is
+ * clock for the alarm, never asked about new versions), and a storage that can't be read or written is
  * ignored rather than stopping the app.
  */
 
 import { detectLocale, SUPPORTED_LOCALES, type Locale } from "@/i18n";
+import { isVersion } from "@/lib/updates";
 import type { Alarm } from "@/services/types";
 
 /** The language choices: Windows' language, or one the app has. */
@@ -40,6 +41,12 @@ export const ALARMS = [
   "digital",
 ] as const satisfies readonly Alarm[];
 
+/**
+ * The answers to whether the app may check for new versions; null means it
+ * was never asked.
+ */
+export type UpdateCheckPreference = "on" | "off" | null;
+
 /** Every choice kept in the app. */
 export interface Preferences {
   /** The app's language. */
@@ -50,6 +57,10 @@ export interface Preferences {
   strictByDefault: boolean;
   /** What sounds when a phase or a session ends. */
   alarm: Alarm;
+  /** Whether the app checks for new versions. */
+  updateCheck: UpdateCheckPreference;
+  /** The newest version whose notice was dismissed. */
+  dismissedVersion: string | null;
 }
 
 /** The choices of a first start, or of anything that can't be read. */
@@ -58,6 +69,8 @@ export const DEFAULT_PREFERENCES: Readonly<Preferences> = {
   theme: "system",
   strictByDefault: false,
   alarm: "alarm_clock",
+  updateCheck: null,
+  dismissedVersion: null,
 };
 
 /** The `localStorage` key of each choice. */
@@ -66,6 +79,8 @@ export const PREFERENCE_KEYS: Readonly<Record<keyof Preferences, string>> = {
   theme: "keitora.theme",
   strictByDefault: "keitora.strictByDefault",
   alarm: "keitora.alarm",
+  updateCheck: "keitora.updateCheck",
+  dismissedVersion: "keitora.dismissedVersion",
 };
 
 /**
@@ -137,6 +152,8 @@ export function readPreferences(
   const language = readItem(storage, PREFERENCE_KEYS.language);
   const theme = readItem(storage, PREFERENCE_KEYS.theme);
   const strict = readItem(storage, PREFERENCE_KEYS.strictByDefault);
+  const updateCheck = readItem(storage, PREFERENCE_KEYS.updateCheck);
+  const dismissed = readItem(storage, PREFERENCE_KEYS.dismissedVersion);
   return {
     language: isLanguagePreference(language)
       ? language
@@ -144,6 +161,9 @@ export function readPreferences(
     theme: isThemePreference(theme) ? theme : DEFAULT_PREFERENCES.theme,
     strictByDefault: strict === "true",
     alarm: readAlarm(storage),
+    updateCheck:
+      updateCheck === "on" || updateCheck === "off" ? updateCheck : null,
+    dismissedVersion: isVersion(dismissed) ? dismissed : null,
   };
 }
 

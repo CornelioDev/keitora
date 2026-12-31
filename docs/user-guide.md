@@ -187,7 +187,9 @@ Other things it doesn't cover:
 
 ## Update
 
-Keitora doesn't look for new versions, as it never connects to the internet. To hear about them, choose **Watch** → **Custom** → **Releases** on [Keitora's GitHub page](https://github.com/CornelioDev/keitora).
+Keitora can check for new versions. The app asks once whether it may; if you choose **Yes, check**, it asks GitHub when it starts and once a day, and tells you when there is a newer version. **Open releases page** shows it in your browser, and **Dismiss** hides the notice until an even newer one comes out. Keitora never downloads or installs anything: you update as below, both the app and the extension. You can turn the check on or off in **Settings** → **Check for new versions**.
+
+If you'd rather not, you can also choose **Watch** → **Custom** → **Releases** on [Keitora's GitHub page](https://github.com/CornelioDev/keitora).
 
 You can't update during a strict session: the installer says **A strict session is active**. Wait until it ends.
 
@@ -332,7 +334,9 @@ If the installer says that a program it needs didn't finish as expected, close y
 
 ## Privacy
 
-Keitora sends nothing from your PC. It has no accounts, no ads and no usage statistics, and it doesn't connect to the internet.
+Keitora has no accounts, no ads and no usage statistics, and it sends nothing about you or your sessions. It only connects to the internet if you let it [check for new versions](#update), which is off until you say yes.
+
+- With that check on, the app asks GitHub (`api.github.com`) for the list of Keitora's releases when it starts and once a day. As with any visit to a website, GitHub sees your IP address and your browser's user agent. Nothing else is sent: no identifier, cookie or usage data.
 
 - Your blocklists, settings, session history and the apps that were blocked are in `C:\ProgramData\Keitora`. Only administrators can open that folder, but every account on the PC can see that data in the app.
 - The extension asks for access to every website because it has to compare each address with your blocklist. It does that inside your browser, and doesn't record or send the pages you visit. When you add a site from its icon, only the site's name, such as `example.com`, goes to Keitora on your PC.

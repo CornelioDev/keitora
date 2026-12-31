@@ -13,7 +13,9 @@
   the message says so and the typed values stay. A new default from the
   service replaces the fields only while they hold no unsaved change.
 
-  Behavior: launch at login is Windows' own setting, read and changed
+  Behavior: the check for new versions is the answer the app asked for
+  (UpdateNotices.vue), off until it is yes. Launch at login is Windows' own
+  setting, read and changed
   through Rust (useLaunchAtLogin) and kept nowhere in the app; a failed
   change is announced and the switch shows what Windows has again. The
   alarm, strict mode by default, the language and the theme stay in the app
@@ -118,6 +120,8 @@ const ids = {
   launchAtLoginDescription: useId(),
   alarmLabel: useId(),
   alarmDescription: useId(),
+  updatesLabel: useId(),
+  updatesDescription: useId(),
   strictLabel: useId(),
   strictDescription: useId(),
   languageLabel: useId(),
@@ -294,6 +298,11 @@ function onLaunchAtLogin(value: boolean): void {
   void setLaunchAtLogin(value);
 }
 
+/** Turns the check for new versions on or off. */
+function onUpdateCheck(value: boolean): void {
+  preferences.setUpdateCheck(value ? "on" : "off");
+}
+
 /** Keeps an alarm choice (useNotifications gives it to Rust). */
 function onAlarmChosen(value: unknown): void {
   if (isAlarm(value)) preferences.setAlarm(value);
@@ -454,6 +463,24 @@ function onThemeChosen(value: unknown): void {
                   )
                 }}
               </p>
+            </div>
+
+            <div class="flex items-start justify-between gap-4">
+              <div class="flex min-w-0 flex-col gap-1">
+                <p :id="ids.updatesLabel" class="font-medium">
+                  {{ t("settings.behavior.updateCheck") }}
+                </p>
+                <p :id="ids.updatesDescription" class="text-muted-foreground">
+                  {{ t("settings.behavior.updateCheckDescription") }}
+                </p>
+              </div>
+              <Switch
+                :model-value="preferences.updateCheck === 'on'"
+                :aria-labelledby="ids.updatesLabel"
+                :aria-describedby="ids.updatesDescription"
+                class="mt-0.5"
+                @update:model-value="onUpdateCheck"
+              />
             </div>
 
             <div class="flex items-start justify-between gap-4">

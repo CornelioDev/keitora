@@ -9,6 +9,7 @@ import {
   webStorage,
   type LanguagePreference,
   type ThemePreference,
+  type UpdateCheckPreference,
 } from "@/lib/preferences";
 import type { Alarm } from "@/services/types";
 
@@ -19,7 +20,8 @@ import type { Alarm } from "@/services/types";
  *
  * The store only keeps the choices; the app shell applies the theme, the
  * Settings page switches the language, the `ui` store follows strict by
- * default, and useNotifications gives Rust the alarm.
+ * default, useNotifications gives Rust the alarm, and useUpdateCheck asks for
+ * new versions while the answer is "on".
  */
 export const usePreferencesStore = defineStore("preferences", () => {
   const stored = readPreferences(webStorage());
@@ -32,6 +34,11 @@ export const usePreferencesStore = defineStore("preferences", () => {
   const strictByDefault = ref(stored.strictByDefault);
   /** What sounds when a phase or a session ends (useNotifications). */
   const alarm = ref<Alarm>(stored.alarm);
+
+  /** Whether to check for new versions; null until it is answered. */
+  const updateCheck = ref<UpdateCheckPreference>(stored.updateCheck);
+  /** The newest version whose notice was dismissed. */
+  const dismissedVersion = ref(stored.dismissedVersion);
 
   function setLanguage(value: LanguagePreference): void {
     language.value = value;
@@ -53,14 +60,28 @@ export const usePreferencesStore = defineStore("preferences", () => {
     savePreference(webStorage(), "alarm", value);
   }
 
+  function setUpdateCheck(value: "on" | "off"): void {
+    updateCheck.value = value;
+    savePreference(webStorage(), "updateCheck", value);
+  }
+
+  function dismissVersion(version: string): void {
+    dismissedVersion.value = version;
+    savePreference(webStorage(), "dismissedVersion", version);
+  }
+
   return {
     language,
     theme,
     strictByDefault,
     alarm,
+    updateCheck,
+    dismissedVersion,
     setLanguage,
     setTheme,
     setStrictByDefault,
     setAlarm,
+    setUpdateCheck,
+    dismissVersion,
   };
 });

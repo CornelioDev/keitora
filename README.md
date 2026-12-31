@@ -25,7 +25,7 @@ Block distracting websites and apps during focus sessions — and, in strict mod
 - **Blocklists** of websites (domains, subdomains, paths) and desktop applications, with exceptions.
 - **Strict mode:** once started, the session can't be stopped, paused or shortened — not by closing the app, killing it, rebooting, or changing the clock.
 - **Browser extension** for Chrome and Edge; browsers without it are closed during focus.
-- **Private by design:** everything stays on your machine. No accounts, no telemetry.
+- **Private by design:** your data stays on your machine. No accounts, no telemetry. The app goes online only if you let it check GitHub for new versions.
 - English and Spanish interface.
 
 Planned: optional sync across devices, Android and iOS apps.
