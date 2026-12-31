@@ -22,16 +22,19 @@
 //! `state_changed`; and it forgets the state when the subscription ends.
 //! The notifications (`crate::notify`) do the same with the phase, and every
 //! event is offered to them: those that get a notice show it as a toast.
+//! A notice's alarm is handed to the player (`crate::alarm`), which this task
+//! never waits for.
 
 use std::time::Duration;
 
 use keitora_ipc::{
     Envelope, Event, FrameReader, Message, MessageId, Request, Response, decode, encode,
 };
-use tauri::{AppHandle, Emitter as _, Runtime};
+use tauri::{AppHandle, Emitter as _, Manager as _, Runtime};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 use crate::SERVICE_EVENT;
+use crate::alarm::Player;
 use crate::client::connect;
 use crate::config::ClientConfig;
 use crate::{notify, tray};
@@ -119,7 +122,9 @@ async fn subscribe<R: Runtime>(app: &AppHandle<R>, config: &ClientConfig) -> boo
                     if let Some(notice) = notify::notice_for(app, event) {
                         // On its own, so that it sounds even if Windows
                         // doesn't show the notification.
-                        notice.alarm.play();
+                        if let Some(player) = app.try_state::<Player>() {
+                            player.play(notice.alarm);
+                        }
                         notify::show(app, notice);
                     }
                     // Emitting fails only if the app is gone, and then

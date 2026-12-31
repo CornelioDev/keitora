@@ -26,7 +26,8 @@
 //! - Windows notifications (`notify`, through `tauri-plugin-notification`)
 //!   tell of a new phase, a completed session and a closed program;
 //!   [`Notifier`] decides when. The first two come with the chosen
-//!   [`Alarm`](alarm::Alarm), which Rust plays itself (`alarm`).
+//!   [`Alarm`](alarm::Alarm), which Rust plays itself, outside the async
+//!   workers and one at a time (`alarm`).
 //! - Launch at login (`autostart`) is read from and written to Windows by a
 //!   [`LaunchAtLogin`] backend, the app's being [`UserRunEntry`]; a launch at
 //!   login passes [`LAUNCH_AT_LOGIN_ARG`] and starts hidden in the tray
@@ -137,7 +138,12 @@ pub fn run() -> tauri::Result<()> {
 /// The commands talk to the pipe `config` names, and only once its server is
 /// the one `config` names.
 pub fn configure<R: Runtime>(builder: Builder<R>, config: ClientConfig) -> Builder<R> {
-    with_launch_at_login(builder, config, autostart::Backend::real())
+    with_backends(
+        builder,
+        config,
+        autostart::Backend::real(),
+        alarm::Player::new(alarm::Alarm::play),
+    )
 }
 
 /// What [`configure`] does, with `launch_at_login` instead of the app's real
@@ -148,20 +154,46 @@ pub fn configure_with<R: Runtime>(
     config: ClientConfig,
     launch_at_login: impl LaunchAtLogin,
 ) -> Builder<R> {
-    with_launch_at_login(builder, config, autostart::Backend::new(launch_at_login))
+    with_backends(
+        builder,
+        config,
+        autostart::Backend::new(launch_at_login),
+        alarm::Player::new(alarm::Alarm::play),
+    )
 }
 
-/// What [`configure`] and [`configure_with`] share: everything, with `backend`
-/// behind the launch-at-login commands.
-fn with_launch_at_login<R: Runtime>(
+/// What [`configure`] does, with `playback` instead of the real player behind
+/// the alarm of the notices and `play_alarm`.
+///
+/// `playback` may block for as long as it likes: it is called on a blocking
+/// thread, never two at once, and never with [`Alarm::None`](alarm::Alarm).
+/// While one call runs, at most one alarm waits for it, the newest.
+pub fn configure_with_alarm_playback<R: Runtime>(
+    builder: Builder<R>,
+    config: ClientConfig,
+    playback: impl Fn(alarm::Alarm) + Send + Sync + 'static,
+) -> Builder<R> {
+    with_backends(
+        builder,
+        config,
+        autostart::Backend::real(),
+        alarm::Player::new(playback),
+    )
+}
+
+/// What [`configure`] and its variants share: everything, with `backend`
+/// behind the launch-at-login commands and `player` playing the alarm.
+fn with_backends<R: Runtime>(
     builder: Builder<R>,
     config: ClientConfig,
     backend: autostart::Backend,
+    player: alarm::Player,
 ) -> Builder<R> {
     let bindings = bindings_builder::<R>();
     let events_config = config.clone();
     builder
         .manage(backend)
+        .manage(player)
         .manage(client::Client::new(config))
         .manage(tray::TrayModel::default())
         .manage(notify::AppNotifier::default())
