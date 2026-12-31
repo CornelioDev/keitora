@@ -58,6 +58,16 @@ Because the service runs as `SYSTEM` and accepts input from user-level processes
 
 The service was reviewed against this section on 2026-12-24; the claims checked, the findings and the state of the open issues are in [the review](reviews/2026-12-service-privilege-boundary.md).
 
+### The check for new versions (T-6.20, [ADR-0045](adr/0045-opt-in-check-for-new-versions-from-the-webview.md))
+
+The desktop app, which runs as the user and never as `SYSTEM`, is the one part of Keitora that uses the network, and only after the user says yes.
+
+- **Destination:** `https://api.github.com/repos/CornelioDev/keitora/releases`, the only address, path included, that `connect-src` allows beside Tauri's IPC. GitHub sees the IP address, details of the built-in browser (such as its version and the language) and that the request comes from Keitora; no identifier, cookie, blocklist, history or other usage data is sent.
+- **The answer is untrusted**, though it comes over TLS: it is read up to 2 MiB, only version numbers of at most 64 characters are taken from its tags and shown as text, and no address comes from it. The page it offers to open is a constant in Rust, and the command takes no argument.
+- **What someone who controls the answer can do:** show a notice of a version that doesn't exist, or hide a real one. Nothing is downloaded or installed.
+- **A compromised interface** could now send data to GitHub in requests for that one address, such as in its query, and could open the releases page. It can't reach another destination or open another address.
+- **Strict mode** doesn't depend on the check.
+
 ## Strict mode: bypass attempts and defenses
 
 Each row has at least one case in the manual checklist, [strict-mode-tests.md](strict-mode-tests.md), run in full before a stable release and in part before a beta; change a row and its cases together.

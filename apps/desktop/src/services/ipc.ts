@@ -11,15 +11,18 @@
 // with their types. A command that fails rejects with the service's error
 // (`{ code, ... }`, see `ServiceError`), passed on untouched, or with a code
 // of the client's own, such as `service_unavailable`. Nothing here
-// uses the network, and no request carries a time: the service owns the clock.
+// uses the network (only `lib/updates.ts` does), and no request carries a
+// time: the service owns the clock.
 //
-// Six commands are the app's own and never reach the service:
+// Seven commands are the app's own and never reach the service:
 // `pick_executable`, the native open-file dialog (T-3.8), `set_tray_texts`,
 // the tray's texts in the app's language (T-3.11),
 // `set_notification_texts`, the notifications' texts and alarm (T-3.12),
-// `play_alarm`, which plays an alarm (T-6.15), and `get_launch_at_login` and
-// `set_launch_at_login`, whether Windows starts the app at login (T-3.13).
+// `play_alarm`, which plays an alarm (T-6.15), `get_launch_at_login` and
+// `set_launch_at_login`, whether Windows starts the app at login (T-3.13),
+// and `open_releases_page`, which opens the releases page (T-6.20).
 
+import { getVersion } from "@tauri-apps/api/app";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
@@ -45,6 +48,16 @@ import type {
 
 /** The Tauri event under which the Rust side forwards service events. */
 export const SERVICE_EVENT = "service-event";
+
+/** The running app's version, such as `0.1.0-beta.1`. */
+export function getAppVersion(): Promise<string> {
+  return getVersion();
+}
+
+/** Opens the project's releases page in the user's browser. */
+export function openReleasesPage(): Promise<void> {
+  return invoke<void>("open_releases_page");
+}
 
 /** The state of the session. */
 export function getState(): Promise<SessionState> {

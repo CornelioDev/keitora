@@ -25,6 +25,8 @@
 //    login), and nothing else: no command takes a time, a clock, a pipe name
 //    or a raw frame. Amended in T-3.8, T-3.11, T-3.12, T-3.13 and
 //    T-6.15, which added the local commands, and in T-4.6 and T-6.18.
+//    Amended in T-6.20: `openReleasesPage` → `open_releases_page`, which
+//    opens the project's releases page and takes no argument.
 //      the_generated_commands_are_the_protocol_requests_and_the_local_commands
 //  - AC-11b each generated command invokes the snake_case Tauri command with
 //    the camelCase arguments of ADR-0016, in the request's field order
@@ -323,9 +325,10 @@ const PROTOCOL_COMMANDS: Record<string, string> = {
  * for .exe…", which opens the native open-file dialog, T-3.11's
  * `set_tray_texts`, which gives the tray its texts, T-3.12's
  * `set_notification_texts`, which gives the notifications their texts and
- * the alarm, T-6.15's `play_alarm`, which plays an alarm in Settings, and
+ * the alarm, T-6.15's `play_alarm`, which plays an alarm in Settings,
  * T-3.13's `get_launch_at_login` and `set_launch_at_login`, which read and
- * change whether Windows starts the app at login.
+ * change whether Windows starts the app at login, and T-6.20's
+ * `open_releases_page`, which opens the releases page in the browser.
  */
 const LOCAL_COMMANDS: Record<string, string> = {
   pickExecutable: "pick_executable",
@@ -334,6 +337,7 @@ const LOCAL_COMMANDS: Record<string, string> = {
   playAlarm: "play_alarm",
   getLaunchAtLogin: "get_launch_at_login",
   setLaunchAtLogin: "set_launch_at_login",
+  openReleasesPage: "open_releases_page",
 };
 
 /** Command name in the bindings → Tauri command it must invoke. */
@@ -351,7 +355,7 @@ describe("generated bindings (T-3.1)", () => {
   it("the_generated_commands_are_the_protocol_requests_and_the_local_commands", () => {
     expect(
       Object.keys(commands).sort(),
-      "one command per request of the protocol but Subscribe and ReportExtension, plus pickExecutable, setTrayTexts, setNotificationTexts, playAlarm, getLaunchAtLogin and setLaunchAtLogin, and no other",
+      "one command per request of the protocol but Subscribe and ReportExtension, plus pickExecutable, setTrayTexts, setNotificationTexts, playAlarm, getLaunchAtLogin, setLaunchAtLogin and openReleasesPage, and no other",
     ).toEqual(Object.keys(COMMANDS).sort());
   });
 
@@ -420,6 +424,7 @@ describe("generated bindings (T-3.1)", () => {
         () => commands.setLaunchAtLogin(LAUNCH_AT_LOGIN),
         { enabled: LAUNCH_AT_LOGIN },
       ],
+      ["openReleasesPage", () => commands.openReleasesPage(), {}],
     ];
 
     for (const [name, call, args] of calls) {

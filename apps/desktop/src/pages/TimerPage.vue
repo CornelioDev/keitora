@@ -40,7 +40,7 @@
 <script setup lang="ts">
 import { LockIcon, PlayIcon } from "@lucide/vue";
 import { useIntervalFn, useNow } from "@vueuse/core";
-import { computed, ref, useId, watch } from "vue";
+import { computed, ref, shallowRef, useId, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { useRouter } from "vue-router";
 
@@ -65,8 +65,7 @@ import {
   type PresetOption,
 } from "@/composables/usePresetChoice";
 import { useStartSession } from "@/composables/useStartSession";
-import { useTimeFormat } from "@/composables/useTimeFormat";
-import { estimatedEnd, samePreset, sessionMinutes } from "@/lib/presets";
+import { estimatedEnd, samePreset } from "@/lib/presets";
 import type {
   LockKind,
   PomodoroPreset,
@@ -77,6 +76,7 @@ import { useUiStore } from "@/stores/ui";
 import ActiveSession from "./timer/ActiveSession.vue";
 import CloseAppsDialog from "./timer/CloseAppsDialog.vue";
 import StrictConfirmDialog from "./timer/StrictConfirmDialog.vue";
+import EstimatedEnd from "./timer/EstimatedEnd.vue";
 import TodayTotals from "./timer/TodayTotals.vue";
 
 const { t } = useI18n();
@@ -106,7 +106,6 @@ const {
   ask: askAppsToClose,
   stop: stopAskingApps,
 } = useAppsToClose();
-const { formatDuration, formatTimeOfDay, shownHour } = useTimeFormat();
 
 /** Ids that tie the labels and explanations to their controls. */
 const ids = {
@@ -132,23 +131,6 @@ const view = computed<"checking" | "unavailable" | "running" | "idle">(() => {
 
 const preset = computed<PomodoroPreset>(() => selectedPreset.value.preset);
 const focusMs = computed(() => preset.value.focus_min * 60_000);
-
-// The wall clock, for the estimated end only, read once a second (rather
-// than on every animation frame, useNow's default): fine enough for a time
-// shown to the minute.
-const now = useNow({ scheduler: (tick) => useIntervalFn(tick, 1000) });
-const endsAt = computed(() => estimatedEnd(now.value, preset.value));
-const totalLength = computed(() =>
-  formatDuration(sessionMinutes(preset.value)),
-);
-// The hour is the plural count, for Spanish "a la 1:05" but "a las 14:10".
-const estimatedEndText = computed(() =>
-  t(
-    "timer.estimatedEnd",
-    { time: formatTimeOfDay(endsAt.value), duration: totalLength.value },
-    shownHour(endsAt.value),
-  ),
-);
 
 /** A preset's name: a built-in one's, or "Your default". */
 function presetName(option: PresetOption): string {
@@ -247,6 +229,22 @@ async function startWith(choice: SessionChoice, lock: LockKind): Promise<void> {
 
 /** The dialog that is open: the strict confirmation or the apps' warning. */
 const openDialog = ref<"strict" | "apps" | null>(null);
+
+// When the session would end, for the strict confirmation; the line under
+// Start keeps its own (timer/EstimatedEnd.vue). The wall clock is read once
+// a second, and the end only follows it while the confirmation is open, so
+// that the passing of time doesn't redraw the whole page.
+const now = useNow({ scheduler: (tick) => useIntervalFn(tick, 1000) });
+const endsAt = shallowRef(estimatedEnd(now.value, preset.value));
+watch(
+  () =>
+    openDialog.value === "strict"
+      ? Math.floor(estimatedEnd(now.value, preset.value).getTime() / 60_000)
+      : null,
+  (minute) => {
+    if (minute !== null) endsAt.value = new Date(minute * 60_000);
+  },
+);
 /** Whether a start was tried since the dialog opened. */
 const dialogTried = ref(false);
 /** What the apps' warning is about, and starts once confirmed. */
@@ -542,9 +540,7 @@ async function startFromDialog(
             >
               {{ pageStartError }}
             </p>
-            <p class="text-muted-foreground text-center text-sm">
-              {{ estimatedEndText }}
-            </p>
+            <EstimatedEnd :preset="preset" />
           </div>
         </CardContent>
       </Card>

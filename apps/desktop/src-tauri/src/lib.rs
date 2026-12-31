@@ -12,13 +12,14 @@
 //!   the app starts (`events`). Every request is checked with `keitora-ipc`'s
 //!   decoder before it is sent, and everything read from the pipe is decoded
 //!   by it before it reaches the interface.
-//! - It also registers six local commands, which send nothing to the
+//! - It also registers seven local commands, which send nothing to the
 //!   service: `pick_executable`, the native open-file dialog behind
 //!   "Browse for .exe…" (`picker`), `set_tray_texts`, the tray's texts in
 //!   the interface's language, `set_notification_texts`, the
 //!   notifications' texts and the alarm, `play_alarm`, which plays one in
-//!   Settings, and `get_launch_at_login` and `set_launch_at_login`, the
-//!   "Launch at login" switch.
+//!   Settings, `get_launch_at_login` and `set_launch_at_login`, the
+//!   "Launch at login" switch, and `open_releases_page`, which opens the
+//!   project's releases page in the browser (`releases`).
 //! - The tray icon (`tray`) shows the phase and the time left, and has a
 //!   menu to open the window, stop a session that has no lock ([`tray_view`]
 //!   says when) and quit the app ([`handle_tray_action`]). Closing the
@@ -56,6 +57,7 @@ mod events;
 mod instance;
 mod notify;
 mod picker;
+mod releases;
 mod tray;
 mod wire;
 
@@ -143,6 +145,7 @@ pub fn configure<R: Runtime>(builder: Builder<R>, config: ClientConfig) -> Build
         config,
         autostart::Backend::real(),
         alarm::Player::new(alarm::Alarm::play),
+        releases::Opener::new(releases::open_in_browser),
     )
 }
 
@@ -159,6 +162,7 @@ pub fn configure_with<R: Runtime>(
         config,
         autostart::Backend::new(launch_at_login),
         alarm::Player::new(alarm::Alarm::play),
+        releases::Opener::new(releases::open_in_browser),
     )
 }
 
@@ -178,22 +182,45 @@ pub fn configure_with_alarm_playback<R: Runtime>(
         config,
         autostart::Backend::real(),
         alarm::Player::new(playback),
+        releases::Opener::new(releases::open_in_browser),
+    )
+}
+
+/// What [`configure`] does, with `open` instead of the user's browser behind
+/// the command `open_releases_page`.
+///
+/// `open` is given the releases page's address, on Tauri's main thread, so it
+/// must not block.
+pub fn configure_with_releases_page<R: Runtime>(
+    builder: Builder<R>,
+    config: ClientConfig,
+    open: impl Fn(&str) + Send + Sync + 'static,
+) -> Builder<R> {
+    with_backends(
+        builder,
+        config,
+        autostart::Backend::real(),
+        alarm::Player::new(alarm::Alarm::play),
+        releases::Opener::new(open),
     )
 }
 
 /// What [`configure`] and its variants share: everything, with `backend`
-/// behind the launch-at-login commands and `player` playing the alarm.
+/// behind the launch-at-login commands, `player` playing the alarm and
+/// `opener` opening the releases page.
 fn with_backends<R: Runtime>(
     builder: Builder<R>,
     config: ClientConfig,
     backend: autostart::Backend,
     player: alarm::Player,
+    opener: releases::Opener,
 ) -> Builder<R> {
     let bindings = bindings_builder::<R>();
     let events_config = config.clone();
     builder
         .manage(backend)
         .manage(player)
+        .manage(opener)
         .manage(client::Client::new(config))
         .manage(tray::TrayModel::default())
         .manage(notify::AppNotifier::default())
@@ -254,6 +281,7 @@ fn bindings_builder<R: Runtime>() -> tauri_specta::Builder<R> {
             alarm::play_alarm,
             autostart::get_launch_at_login,
             autostart::set_launch_at_login,
+            releases::open_releases_page,
         ])
         .events(tauri_specta::collect_events![wire::ServiceEvent])
 }

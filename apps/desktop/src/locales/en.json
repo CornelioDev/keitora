@@ -321,6 +321,8 @@
       "launchAtLoginDescription": "Keitora starts in the tray when you log in to Windows, so your sessions and blocking are ready.",
       "launchAtLoginError": "Windows didn't let Keitora change this setting. Try again.",
       "launchAtLoginReadError": "Keitora couldn't read this setting from Windows.",
+      "updateCheck": "Check for new versions",
+      "updateCheckDescription": "Once a day, Keitora asks GitHub whether there is a newer version. It never downloads or installs anything.",
       "strictByDefault": "Strict mode by default",
       "strictByDefaultDescription": "The Timer page starts with strict mode on. You still confirm each strict session before it starts.",
       "alarm": "Alarm",
@@ -384,6 +386,20 @@
       "noSiteAccess": "No site access",
       "inactive": "Extension inactive",
       "unknown": "Unknown"
+    }
+  },
+  "updates": {
+    "question": {
+      "title": "Check for new versions",
+      "description": "Once a day, Keitora can ask GitHub whether there is a newer version. GitHub sees your IP address, browser details and that Keitora is asking; nothing about your blocklists or sessions is sent. You can change this in Settings.",
+      "yes": "Yes, check",
+      "no": "No, thanks"
+    },
+    "notice": {
+      "title": "New version available",
+      "description": "Keitora {version} is out. Update both the app and the browser extension.",
+      "open": "Open releases page",
+      "dismiss": "Dismiss"
     }
   }
 }

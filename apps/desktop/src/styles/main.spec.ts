@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 /**
- * The stylesheets load nothing from the network. The app makes no network
- * requests at runtime and its Content Security Policy would block them, but
+ * The stylesheets load nothing from the network. The app loads no asset from
+ * it, and its Content Security Policy would block them, but
  * `shadcn-vue init` and `shadcn-vue add` put a Google Fonts `@import` at the
  * top of main.css every time they run (main.css, top comment).
  *
